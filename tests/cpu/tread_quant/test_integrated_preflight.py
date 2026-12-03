@@ -55,7 +55,7 @@ from tread_quant.store import Manifest, read_jsonl
 __all__ = ["modal_double", "train_split"]
 
 FAMILY_RECIPES = {"gpt-oss": ("gpt-oss-20b", "gpt_oss"), "qwen": ("qwen3-4b", "qwen3")}
-METHOD = "Keep the signal and return on their proper decision times."
+METHOD = (REPO_ROOT / "tread_quant/prompts/methodology.txt").read_text(encoding="utf-8")
 CPU = torch.device("cpu")
 PIN = "7f9c0cb6530ac83882d9a125535772941e6d5ff2"
 
@@ -603,8 +603,6 @@ def _assert_episodes(path, expected_ids, n_pass):
 @pytest.mark.parametrize("family", list(FAMILY_RECIPES))
 def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
     dataset, manifest = _eval_fixture("dev", tmp_path)
-    prompt = tmp_path / "method.txt"
-    prompt.write_text(METHOD)
     output = tmp_path / "matrix"
     plan = eval_matrix.build_matrix(
         base_model="fixture/base",
@@ -612,8 +610,6 @@ def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
         family=family,
         dataset=dataset,
         manifest=manifest,
-        prompt=prompt,
-        allow_prompt_override=True,
         output=output,
         split="dev",
         port=free_port(),
@@ -627,8 +623,8 @@ def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
     receipt = json.loads((output / "eval-plan.json").read_text())
     arms = receipt["arm_receipts"]
     assert set(arms) == {"raw-base", "prompted-base", "trained"}
-    assert receipt["methodology"]["source"] == "explicit_override"
-    assert arms["prompted-base"]["methodology_prompt_sha256"] == hashlib.sha256(prompt.read_bytes()).hexdigest()
+    assert receipt["methodology"]["source"] == "frozen_default"
+    assert arms["prompted-base"]["methodology_prompt_sha256"] == eval_matrix.METHODOLOGY_SHA256
     assert all("methodology_prompt_sha256" not in arms[name] for name in ("raw-base", "trained"))
     assert arms["raw-base"]["model"] == arms["prompted-base"]["model"]
     assert arms["trained"]["model"]["id_or_path"] == "fixture/trained"
