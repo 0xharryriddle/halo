@@ -3,23 +3,14 @@
 from __future__ import annotations
 
 import json
-import logging
-import os
-from collections.abc import Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import islice
 from pathlib import Path
-from threading import Condition
 from time import sleep
-from typing import Any, Protocol, cast
+from typing import Any
 from urllib.parse import urlsplit
-
-from httpx import URL
-from openai import APIError, APIStatusError, OpenAI
-from openai.types.chat import ChatCompletion
 
 from halo.environments.episodes.episode_keys import COMPLETED_KEY, SANDBOX_FAULT_INFRA, SANDBOX_FAULT_KEY
 from halo.environments.episodes.messages import EnvStep
@@ -28,61 +19,44 @@ from halo.environments.rollouts.eval_runner import serialize_trajectory
 from tread_quant.families import FAMILIES
 from tread_quant.halo_env import ITEM_ID_FIELD, VERDICT_KEY, TreadQuantEnvironment
 from tread_quant.items import TRAIN, Item
+from tread_quant.openai_compat import (
+    DEFAULT_API_KEY_ENV as DEFAULT_API_KEY_ENV,
+)
+from tread_quant.openai_compat import (
+    DEFAULT_BASE_URL as DEFAULT_BASE_URL,
+)
+from tread_quant.openai_compat import (
+    ChatAbort as TeacherAbort,
+)
+from tread_quant.openai_compat import (
+    ChatTransport as TeacherTransport,
+)
+from tread_quant.openai_compat import (
+    OpenAITransport as OpenAITransport,
+)
+from tread_quant.openai_compat import (
+    ReplayTransport as ReplayTransport,
+)
+from tread_quant.openai_compat import (
+    RequestLimit,
+    RequestUsage,
+    SpendMeter,
+    contains_secret,
+    get_api_key,
+    quiet_http_logs,
+    validate_client,
+)
 from tread_quant.runner import script_digest
 from tread_quant.store import Manifest, allowed, read_jsonl
 from tread_quant.traces import MAX_SFT_TOKENS, TRACKS, TraceRenderer, harmony_assistant, render_check, written_solution
 
-# https://docs.tokenfactory.nebius.com/api-reference/introduction.md
-DEFAULT_BASE_URL = "https://api.tokenfactory.nebius.com/v1/"
 # https://docs.tokenfactory.nebius.com/ai-models-inference/json
 DEFAULT_MODEL = "openai/gpt-oss-120b"
-DEFAULT_API_KEY_ENV = "NEBIUS_API_KEY"
 GPT_OSS_RENDER = TRACKS["ft-gpt-oss"]
 STUDENT_MODEL = GPT_OSS_RENDER.model
 GPT_OSS_CONTEXT_TOKENS = 131_072
 MAX_ATTEMPTS = 4
 MAX_CONCURRENCY = 8
-
-
-class TeacherAbort(RuntimeError):
-    """The run stopped before sending another request; the funnel records observed usage."""
-
-
-class TeacherTransport(Protocol):
-    live: bool
-
-    def complete(self, **request: Any) -> dict[str, Any]: ...
-
-
-@dataclass(frozen=True)
-class OpenAITransport:
-    client: OpenAI = field(repr=False)
-    live = True
-
-    def complete(self, **request: Any) -> dict[str, Any]:
-        response = self.client.chat.completions.create(**request)
-        if not isinstance(response, ChatCompletion):
-            raise TeacherAbort("Teacher API returned a non-Chat-Completion response")
-        # model_dump retains provider extensions such as reasoning_content in SDK 1.109.1.
-        return response.model_dump(mode="json")
-
-
-class ReplayTransport:
-    """Read one raw OpenAI Chat Completion JSON object per request, in request order."""
-
-    live = False
-
-    def __init__(self, path: Path):
-        self._records = cast(Generator[dict[str, Any], None, None], read_jsonl(path))
-
-    def complete(self, **request: Any) -> dict[str, Any]:
-        try:
-            return next(self._records)
-        except (StopIteration, OSError, ValueError):
-            raise TeacherAbort("Replay is exhausted or unreadable; supply a complete Chat Completion JSONL") from None
-
-    def close(self) -> None:
-        self._records.close()
 
 
 @dataclass(frozen=True)
@@ -169,31 +143,6 @@ def select_items(
     return items
 
 
-def _contains_secret(value: Any, secret: str) -> bool:
-    if not secret:
-        return False
-    if isinstance(value, str):
-        return secret in value
-    if isinstance(value, dict):
-        return any(_contains_secret(k, secret) or _contains_secret(v, secret) for k, v in value.items())
-    if isinstance(value, list | tuple):
-        return any(_contains_secret(v, secret) for v in value)
-    return False
-
-
-@contextmanager
-def _quiet_http_logs() -> Iterator[None]:
-    # SDK debug logs may include arbitrary provider bodies; log only our sanitized status/accounting.
-    loggers = [(logging.getLogger(name), logging.getLogger(name).level) for name in ("openai", "httpx", "httpcore")]
-    try:
-        for logger, _ in loggers:
-            logger.setLevel(logging.CRITICAL + 1)
-        yield
-    finally:
-        for logger, level in loggers:
-            logger.setLevel(level)
-
-
 @dataclass
 class _Episode:
     item: Item
@@ -201,10 +150,7 @@ class _Episode:
     ids: list[int]
     step: EnvStep
     attempt: int = 1
-    api_errors: int = 0
-    api_retries: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
+    usage: RequestUsage = field(default_factory=RequestUsage)
     raw_reasoning: list[dict[str, Any]] = field(default_factory=list)
     missing_reasoning: bool = False
 
@@ -247,71 +193,17 @@ class _Meter:
     options: TeacherOptions
     funnel: dict[str, Any]
     secret: str = field(repr=False)
-    responses: int = 0
-    cost: Decimal = Decimal(0)
-    uncertain: Decimal = Decimal(0)
-    reserved: Decimal = Decimal(0)
-    stopped: bool = False
-    condition: Condition = field(default_factory=Condition)
+    spend: SpendMeter = field(init=False)
+    limit: RequestLimit = field(init=False)
 
-    @property
-    def prompt_bound(self) -> int:
-        # A hard context limit covers server-side system text and template overhead, unlike a local estimate.
-        return self.options.prompt_token_bound or GPT_OSS_CONTEXT_TOKENS
-
-    def _cost(self, prompt: int, output: int) -> Decimal:
-        return (prompt * (self.options.price_in_per_m or 0) + output * (self.options.price_out_per_m or 0)) / Decimal(
-            1_000_000
+    def __post_init__(self) -> None:
+        self.spend = SpendMeter(self.options.max_usd, self.funnel, self.secret, "Teacher")
+        self.limit = RequestLimit(
+            self.options.prompt_token_bound or GPT_OSS_CONTEXT_TOKENS,
+            MAX_SFT_TOKENS,
+            self.options.price_in_per_m or Decimal(0),
+            self.options.price_out_per_m or Decimal(0),
         )
-
-    def stop(self) -> None:
-        with self.condition:
-            self.stopped = True
-            self.condition.notify_all()
-
-    def _reserve(self) -> Decimal:
-        cap = self.options.max_usd
-        amount = self._cost(self.prompt_bound, MAX_SFT_TOKENS) if cap is not None else Decimal(0)
-        with self.condition:
-            while not self.stopped:
-                committed = self.cost + self.uncertain + amount
-                if cap is not None and committed > cap:
-                    raise TeacherAbort("Teacher budget cannot cover the next worst-case request; request withheld")
-                if cap is None or committed + self.reserved <= cap:
-                    self.reserved += amount
-                    return amount
-                self.condition.wait()
-        raise TeacherAbort("Teacher collection already stopped; request withheld")
-
-    def _settle(self, reservation: Decimal, episode: _Episode, reply: dict[str, Any] | None) -> None:
-        usage = reply.get("usage") if isinstance(reply, dict) else None
-        prompt = usage.get("prompt_tokens") if isinstance(usage, dict) else None
-        output = usage.get("completion_tokens") if isinstance(usage, dict) else None
-        with self.condition:
-            self.reserved -= reservation
-            if type(prompt) is int and type(output) is int and min(prompt, output) >= 0:
-                episode.input_tokens += prompt
-                episode.output_tokens += output
-                self.funnel["input_tokens"] += prompt
-                self.funnel["output_tokens"] += output
-                self.cost += self._cost(prompt, output)
-                self.funnel["est_usd"] = float(self.cost)
-                self.responses += 1
-                if self.options.max_usd is not None and (prompt > self.prompt_bound or output > MAX_SFT_TOKENS):
-                    self.stop()
-                    raise TeacherAbort(
-                        "Teacher usage exceeded the configured per-request token bounds; check provider billing"
-                    )
-                self.condition.notify_all()
-                return
-            if reservation:
-                # A failed dispatch may have been billed. Do not reuse that budget for retries.
-                self.uncertain += reservation
-                self.funnel["unconfirmed_usd_reserved"] = float(self.uncertain)
-            if reply is not None:
-                self.stop()
-                raise TeacherAbort("Teacher response lacks valid usage tokens; cannot enforce the budget")
-            self.condition.notify_all()
 
     def complete(self, transport: TeacherTransport, episode: _Episode, tools: list[dict]) -> TurnGeneration:
         request = {
@@ -325,43 +217,21 @@ class _Meter:
             "stream": False,
         }
         try:
-            if _contains_secret(request, self.secret):
-                raise TeacherAbort("Credential detected in the episode request; payload withheld")
-            for retry in range(3):
-                reservation = self._reserve()
-                reply = None
-                try:
-                    reply = transport.complete(**request)
-                except APIError as exc:
-                    episode.api_errors += 1
-                    with self.condition:
-                        self.funnel["api_errors"] += 1
-                    status = exc.status_code if isinstance(exc, APIStatusError) else None
-                    if retry == 2 or status is None or not (status == 429 or 500 <= status < 600):
-                        reason = f"HTTP {status}" if status is not None else "transport or response failure"
-                        raise TeacherAbort(f"Teacher API {reason}; no further requests sent") from None
-                finally:
-                    self._settle(reservation, episode, reply)
-                if reply is not None:
-                    return self._turn(episode, reply)
-                episode.api_retries += 1
-                sleep(2**retry)
-            raise AssertionError("API retry loop exhausted without a verdict")
+            reply = self.spend.complete(transport, request, self.limit, episode.usage, backoff=sleep)
+            return self._turn(episode, reply)
         except BaseException:
-            self.stop()
+            self.spend.stop()
             raise
 
     def _turn(self, episode: _Episode, reply: dict[str, Any]) -> TurnGeneration:
-        if _contains_secret(reply.get("choices"), self.secret):
-            raise TeacherAbort("Credential detected in the teacher response; payload withheld")
         turn, raw = assistant_turn(reply, reply["usage"]["completion_tokens"])
         episode.raw_reasoning.append(raw)
         if not turn.reasoning:
             episode.missing_reasoning = True
-            with self.condition:
+            with self.spend.condition:
                 self.funnel["missing_reasoning"] += 1
-                if self.responses <= self.options.probe_responses:
-                    raise TeacherAbort(f"Missing teacher reasoning text in probe response {self.responses}")
+                if self.spend.responses <= self.options.probe_responses:
+                    raise TeacherAbort(f"Missing teacher reasoning text in probe response {self.spend.responses}")
         return turn
 
 
@@ -426,10 +296,10 @@ def _episode_log(episode: _Episode, status: str) -> dict[str, Any]:
         "status": status,
         "turns": len(episode.raw_reasoning),
         "raw_reasoning": episode.raw_reasoning,
-        "api_errors": episode.api_errors,
-        "api_retries": episode.api_retries,
-        "input_tokens": episode.input_tokens,
-        "output_tokens": episode.output_tokens,
+        "api_errors": episode.usage.api_errors,
+        "api_retries": episode.usage.api_retries,
+        "input_tokens": episode.usage.input_tokens,
+        "output_tokens": episode.usage.output_tokens,
         "reward": verdict.get("reward"),
         "solution_sha256": verdict.get("solution") if verdict.get("reward") == 1 else None,
         "probes": verdict.get("probes"),
@@ -450,17 +320,14 @@ def collect(
     """Collect using Halo's reset/step/grading path; take ownership of the environment for this run."""
     try:
         host = options.validate(live=transport.live)
-        secret = os.environ.get(options.api_key_env, "")
+        secret = get_api_key(options.api_key_env)
         if isinstance(transport, OpenAITransport):
-            if not secret or transport.client.api_key != secret or transport.client.max_retries != 0:
-                raise ValueError("Live teacher needs the configured API key env and SDK max_retries=0")
-            if transport.client.base_url != URL(options.base_url.rstrip("/") + "/"):
-                raise ValueError("Live SDK base URL must match the teacher configuration")
+            validate_client(transport, secret, options.base_url)
         if transport.live and not (env.sandbox.isolated and env.grader.confined):
             raise ValueError("Live teacher collection requires an isolated tool sandbox and confined grader")
         if env.max_turns != TreadQuantEnvironment.DEFAULT_MAX_TURNS or env.carry_reasoning:
             raise ValueError("Teacher requires the standard turn cap and an observation without carried reasoning")
-        if _contains_secret([options.model, options.base_url], secret):
+        if contains_secret([options.model, options.base_url], secret):
             raise ValueError("Credential detected in model or endpoint; supply it only through the API key env")
         if not items or len({item.item_id for item in items}) != len(items):
             raise ValueError("Provide distinct train items")
@@ -477,7 +344,7 @@ def collect(
             GPT_OSS_RENDER.packing,
             local_only=True,
         )
-        with _quiet_http_logs():
+        with quiet_http_logs():
             return _collect(
                 transport, env, items, out, _Meter(options, _funnel(options.model, host), secret), renderer
             )
@@ -504,7 +371,7 @@ def _funnel(model: str, host: str) -> dict[str, Any]:
 
 
 def _write_record(handle, record: dict, secret: str) -> None:
-    if _contains_secret(record, secret):
+    if contains_secret(record, secret):
         raise TeacherAbort("Credential detected in an output record; payload withheld")
     handle.write(json.dumps(record, sort_keys=True, allow_nan=False) + "\n")
     handle.flush()
@@ -534,7 +401,7 @@ def _collect(
         try:
             _write_record(traces, {"type": "meta", "model": options.model}, meter.secret)
             while True:
-                serial = meter.responses < options.probe_responses or isinstance(transport, ReplayTransport)
+                serial = meter.spend.responses < options.probe_responses or isinstance(transport, ReplayTransport)
                 limit = 1 if serial else options.concurrency
                 for index, item in islice(pending, limit - len(active)):
                     active.append(_start_episode(env, item, index, 1, meter.funnel))
@@ -565,7 +432,7 @@ def _collect(
                             _start_episode(env, episode.item, episode.index, episode.attempt + 1, meter.funnel)
                         )
         finally:
-            meter.stop()
+            meter.spend.stop()
             pool.shutdown(wait=True)
             for episode in active:
                 _write_record(log, _episode_log(episode, "aborted"), meter.secret)
