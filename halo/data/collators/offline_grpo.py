@@ -41,6 +41,15 @@ def _has_reference_rows(features: list[dict[str, Any]]) -> bool:
     return has_reference
 
 
+def _completion_loss_mask(row: dict[str, Any], completion_length: int) -> list[int]:
+    mask = row.get("completion_loss_mask")
+    return [1] * completion_length if mask is None else mask
+
+
+def _has_completion_loss_mask(features: list[dict[str, Any]]) -> bool:
+    return any("completion_loss_mask" in row for row in features)
+
+
 @dataclass
 class OfflineGRPODataCollatorWithPadding:
     """Pads to the batch's max length, prompts left-padded."""
@@ -84,6 +93,14 @@ class OfflineGRPODataCollatorWithPadding:
             "completion_attention_mask": pad(completion_attention_mask, padding_value=0),
             **_group_tensors(features),
         }
+        if _has_completion_loss_mask(features):
+            output["completion_loss_mask"] = pad(
+                [
+                    torch.tensor(_completion_loss_mask(row, len(row["completion_input_ids"])) or [0], dtype=torch.long)
+                    for row in features
+                ],
+                padding_value=0,
+            )
         if has_ref_logps:
             output[REF_PER_TOKEN_LOGPS_COLUMN] = pad(ref_logps, padding_value=0)
 
@@ -112,9 +129,11 @@ class OfflineGRPOCPDataCollatorWithPadding:
             prompt = row["prompt_input_ids"]
             completion = row["completion_input_ids"]
             rows.append([*prompt, *(completion or [self.pad_token_id])])
-            labels.append(
-                [LABEL_IGNORE_INDEX] * len(prompt) + (list(completion) if completion else [LABEL_IGNORE_INDEX])
-            )
+            targets = [
+                token if train else LABEL_IGNORE_INDEX
+                for token, train in zip(completion, _completion_loss_mask(row, len(completion)), strict=True)
+            ]
+            labels.append([LABEL_IGNORE_INDEX] * len(prompt) + (targets or [LABEL_IGNORE_INDEX]))
             if has_reference:
                 values = row[REF_PER_TOKEN_LOGPS_COLUMN]
                 references.append([0.0] * len(prompt) + list(values or [0.0]))
@@ -142,4 +161,9 @@ class OfflineGRPOCPDataCollatorWithPadding:
         }
         if reference_rows is not None:
             output[REF_PER_TOKEN_LOGPS_COLUMN] = reference_rows
+        elif _has_completion_loss_mask(features):
+            # A run-start KL sweep scores the raw completion grid, including untrained context tokens.
+            starts = torch.tensor([len(row["prompt_input_ids"]) for row in features])
+            reference_mask = attention.bool() & (torch.arange(width) >= starts[:, None])
+            output["reference_labels"] = token_rows.masked_fill(~reference_mask, LABEL_IGNORE_INDEX)
         return output

@@ -131,7 +131,8 @@ row's.
 ### Offline GRPO
 
 `OfflineGRPODataCollatorWithPadding` and, under CP, `OfflineGRPOCPDataCollatorWithPadding` are built
-by the trainer, not this factory: [Offline GRPO](../training-methods/grpo/offline.md).
+by the trainer, not this factory. They carry the [multi-turn loss mask](../training-methods/grpo/offline.md#dataset)
+separately from attention.
 
 ## Factory `select_data_collator()`
 

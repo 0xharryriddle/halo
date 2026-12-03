@@ -25,7 +25,14 @@ Three conversational columns. A group is one **row**: put every completion of a 
 
 - A singleton or exactly-tied group gets advantage 0 under every method, and so does any group whose IQR is 0 under `robust` (one success among seven failures).
 - A `completions`/`rewards` length mismatch, an empty tokenized prompt, or a non-finite reward raises, naming the row or group.
-- Strict templates (Qwen3.5) work: the script renders `prompt + completion` and strips the prompt.
+- The script renders `prompt + completion` and strips the prompt, including for strict templates such as Qwen3.5.
+- A completion with several messages needs `assistant_message_template`, the same assistant turn marker as in
+  [SFT](../sft.md). The loss covers assistant spans through their turn terminators. Tool, user and system turns
+  stay in the attention context, outside the loss. A message completion without an assistant turn, or a
+  multi-turn completion with no assistant span after tokenization and truncation, raises.
+- A single assistant message keeps the full rendered completion in the loss. When calling the trainer directly
+  with rendered text, use the entry point's `render_offline_grpo_row` for multi-turn rows to retain the turn metadata;
+  without it the trainer treats each rendered completion as one assistant response.
 - A `tools_field` column is passed as `tools=`, and a `reasoning_effort_field` column as `reasoning_effort=`.
 - Every split, one passed to `evaluate()` included, must be a map-style `datasets.Dataset`: the sampler cuts rows by group, and anything else raises.
 

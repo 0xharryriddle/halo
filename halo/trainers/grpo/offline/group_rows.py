@@ -4,14 +4,32 @@ row per completion, carrying its group-relative advantage."""
 import logging
 from typing import Any
 
+from halo.data.completion_spans import (
+    PADDED_SPAN_POLICY,
+    SpanBounds,
+    build_span_labels,
+    resolve_completion_spans,
+    resolve_span_bounds,
+)
 from halo.data.pipeline.coordinated_map import coordinated_map, resolve_map_num_proc
 from halo.data.pipeline.prompt_completion import tokenize_prompt_completions
-from halo.data.turn_markers import resolve_eos_token_ids
+from halo.data.turn_markers import resolve_eos_token_ids, tokenize_response_template
+from halo.kernels.logprobs import LABEL_IGNORE_INDEX
 from halo.model_loading.tokenizer_setup import resolve_tokenizer
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.grpo.objective.advantages import compute_group_advantages
 
 logger = logging.getLogger(__name__)
+
+
+def _completion_loss_mask(
+    completion_ids: list[int], marker_ids: list[int], eos_token_ids: frozenset[int], bounds: SpanBounds
+) -> list[int]:
+    spans = resolve_completion_spans(
+        completion_ids, marker_ids, eos_token_ids, span_bounds=bounds, **PADDED_SPAN_POLICY
+    )
+    labels = build_span_labels(completion_ids, completion_ids, spans)
+    return [int(label != LABEL_IGNORE_INDEX) for label in labels]
 
 
 def tokenize_offline_grpo_rows(
@@ -25,14 +43,25 @@ def tokenize_offline_grpo_rows(
     best_completion_emphasis: float | str,
     eos_token_ids: frozenset[int] = frozenset(),
     drop_degenerate_groups: bool = False,
+    assistant_message_template: str | None = None,
 ) -> dict[str, list]:
     tokenizer = resolve_tokenizer(processing_class)
     columns = {
         name: [] for name in ("prompt_input_ids", "completion_input_ids", "group_id", "group_size", "advantage")
     }
-    for prompt, completions_list, rewards_list, idx in zip(
-        batch["prompt"], batch["completions"], batch["rewards"], indices, strict=True
+    multiturn_flags = batch.get("multiturn_completions")
+    if multiturn_flags is not None:
+        columns["completion_loss_mask"] = []
+    marker_ids = []
+    bounds = SpanBounds()
+    flags_by_group = multiturn_flags if multiturn_flags is not None else [None] * len(indices)
+    for prompt, completions_list, rewards_list, flags, idx in zip(
+        batch["prompt"], batch["completions"], batch["rewards"], flags_by_group, indices, strict=True
     ):
+        if flags is not None and len(flags) != len(completions_list):
+            raise ValueError(
+                f"Offline GRPO row {idx}: multi-turn flags do not match its completions. Render the row again."
+            )
         if len(completions_list) != len(rewards_list):
             raise ValueError(
                 f"Offline GRPO row {idx}: {len(completions_list)} completions but "
@@ -63,7 +92,28 @@ def tokenize_offline_grpo_rows(
                 f"Offline GRPO row {idx}: the prompt tokenizes to no tokens, so its completions "
                 f"would train against no context. Fix or drop the row."
             )
-        for completion_ids, advantage in zip(completion_ids_list, advantages_list, strict=True):
+        for i, (completion_ids, advantage) in enumerate(zip(completion_ids_list, advantages_list, strict=True)):
+            if multiturn_flags is not None:
+                if flags and flags[i]:
+                    if assistant_message_template is None:
+                        raise ValueError(
+                            f"Offline GRPO row {idx}, completion {i}: set assistant_message_template to the chat "
+                            "template's assistant marker so multi-turn completions train only on the assistant."
+                        )
+                    if not marker_ids:
+                        span_eos_ids = eos_token_ids or resolve_eos_token_ids(tokenizer)
+                        marker_ids = tokenize_response_template(assistant_message_template, tokenizer)
+                        bounds = resolve_span_bounds(tokenizer, marker_ids, span_eos_ids)
+                    mask = _completion_loss_mask(completion_ids, marker_ids, span_eos_ids, bounds)
+                    if not any(mask):
+                        raise ValueError(
+                            f"Offline GRPO row {idx}, completion {i} has no assistant tokens in the loss. "
+                            "Check assistant_message_template, turn terminators and max_completion_length, or drop "
+                            "the completion."
+                        )
+                else:
+                    mask = [1] * len(completion_ids)
+                columns["completion_loss_mask"].append(mask)
             columns["prompt_input_ids"].append(prompt_ids)
             columns["completion_input_ids"].append(completion_ids)
             columns["group_id"].append(idx)
@@ -83,6 +133,7 @@ def tokenize_offline_splits(train_dataset, eval_dataset, args, processing_class,
         "best_completion_emphasis": args.best_completion_emphasis,
         "eos_token_ids": resolve_eos_token_ids(resolve_tokenizer(processing_class), model_config, generation_config),
         "drop_degenerate_groups": args.drop_degenerate_groups,
+        "assistant_message_template": args.assistant_message_template,
     }
 
     def tokenize_split(dataset, split: str):
