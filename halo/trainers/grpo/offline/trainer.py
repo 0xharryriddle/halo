@@ -324,7 +324,7 @@ class OfflineGRPOTrainer(
         """Each row's supervised-token count, as the loss counts it: from the full-row labels every CP rank holds."""
         if self.parallelism_config.is_cp_mode:
             return loss_token_counts_per_row(batch["labels"]).float()
-        return batch["completion_attention_mask"].sum(dim=1, dtype=torch.float32)
+        return batch.get("completion_loss_mask", batch["completion_attention_mask"]).sum(dim=1, dtype=torch.float32)
 
     def training_step(self, model, inputs, num_items_in_batch=None):
         """Refuses a micro-batch the train loop hands no step share, which would normalize over its own rows alone."""
@@ -348,7 +348,7 @@ class OfflineGRPOTrainer(
         if self.parallelism_config.is_cp_mode:
             return self._compute_cp_loss_inner(model, inputs, normalizer)
         input_ids, attention_mask, logits_to_keep = self._joined_rows(inputs)
-        completion_mask = inputs["completion_attention_mask"]
+        completion_mask = inputs.get("completion_loss_mask", inputs["completion_attention_mask"])
         advantages = inputs["advantage"]  # [B], pre-computed at tokenization (no gather needed)
         logps = self._get_per_token_logps(model, input_ids, attention_mask, logits_to_keep)
 
@@ -503,14 +503,15 @@ class OfflineGRPOTrainer(
         ]
 
     def _cp_score_reference_batch(self, batch) -> list[torch.Tensor]:
-        local_logps, _ = self._cp_chunked_logps(
-            self.model, batch["input_ids"], batch["attention_mask"], batch["labels"]
-        )
+        # The reference sidecar keeps one score per real completion token, independent of supervision.
+        attention = batch["attention_mask"]
+        labels = batch.get("reference_labels", batch["labels"])
+        local_logps, _ = self._cp_chunked_logps(self.model, batch["input_ids"], attention, labels)
         start, end = cp_chunk_bounds(batch["input_ids"].size(1), self.cp_config.cp_rank, self.cp_config.cp_size)
         local_logps = F.pad(local_logps.float(), (0, end - start - local_logps.size(1)))
         full_logps = all_gather_cat(local_logps, 1, self.cp_config.process_group, self.cp_config.cp_size)
         # Every rank holds the full labels; the shards' shifted targets tile this grid.
-        full_valid = F.pad(batch["labels"][:, 1:] != LABEL_IGNORE_INDEX, (0, 1))
+        full_valid = F.pad(labels[:, 1:] != LABEL_IGNORE_INDEX, (0, 1))
         return [logps[valid].cpu() for logps, valid in zip(full_logps, full_valid, strict=True)]
 
     def prediction_step(self, model, inputs, prediction_loss_only, ignore_keys: list[str] | None = None):

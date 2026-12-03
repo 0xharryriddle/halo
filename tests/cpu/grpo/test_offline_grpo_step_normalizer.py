@@ -131,6 +131,18 @@ def test_row_gradients_do_not_depend_on_the_micro_batch_split(path, loss_type, b
 
 
 @pytest.mark.parametrize("path", PATHS)
+def test_masked_context_contributes_neither_gradient_nor_dapo_denominator(path):
+    rows = _rows([3, 3], [2, 2])
+    for row in rows:
+        row["advantage"] = 1.0
+        row["completion_loss_mask"] = [1, 0, 1]
+    gradients = _step_gradient(path, "dapo", rows, [[0], [1]])
+    expected = torch.zeros_like(gradients)
+    expected[:, [0, 2]] = -0.25
+    torch.testing.assert_close(gradients, expected)
+
+
+@pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("loss_type", LOSS_TYPES)
 @pytest.mark.parametrize("split", SPLITS)
 def test_groups_whose_rows_share_a_step_count_equally(path, loss_type, split):

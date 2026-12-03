@@ -42,6 +42,13 @@ class OfflineGRPOConfig(
             "cap, which loss_type='dr_grpo' (its normalizer) and pipeline parallelism refuse."
         },
     )
+    assistant_message_template: str | None = field(
+        default=None,
+        metadata={
+            "help": "Assistant marker for multi-turn completions; required if a completion contains several "
+            "messages. Single assistant turns and rendered text keep their full completion loss."
+        },
+    )
     # Not a key: the trainer writes pipeline parallelism's fixed row length here, and the attribute's presence is how a
     # config declares rows to the EP capacity gate.
     max_length: int | None = field(default=None, init=False)

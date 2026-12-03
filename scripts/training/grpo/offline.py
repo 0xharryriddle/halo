@@ -39,17 +39,28 @@ from halo.trainers.grpo.offline.trainer import OfflineGRPOTrainer
 
 
 def render_offline_grpo_row(row, tokenizer, tools_field: str | None, reasoning_effort_field: str | None):
-    reject_image_content(row["prompt"], "offline GRPO field 'prompt'")
-    for completion in row["completions"]:
+    completions = row["completions"]
+    multiturn = [len(completion) > 1 for completion in completions]
+    for index, completion in enumerate(completions):
+        if not any(message.get("role") == "assistant" for message in completion):
+            raise ValueError(f"Offline GRPO completion {index} has no assistant turn. Fix or drop the completion.")
         reject_image_content(completion, "offline GRPO field 'completions'")
+    prompt = row["prompt"]
+    reject_image_content(prompt, "offline GRPO field 'prompt'")
+    if any(multiturn):
+        # Arrow fills absent message keys with nulls, but some templates branch on key presence.
+        completions = [[{k: v for k, v in message.items() if v is not None} for message in c] for c in completions]
     template_kwargs = chat_template_kwargs(
         row, interleaved_thinking=False, tools_field=tools_field, reasoning_effort_field=reasoning_effort_field
     )
     row["prompt"], row["completions"] = render_prompt_completions(
         partial(render_chat_template, tokenizer, **template_kwargs),
-        row["prompt"],
-        [("completions", completion) for completion in row["completions"]],
+        prompt,
+        [("completions", completion) for completion in completions],
     )
+    if any(not text for text in row["completions"]):
+        raise ValueError("Offline GRPO chat template rendered a completion with no assistant tokens. Fix or drop it.")
+    row["multiturn_completions"] = multiturn
     return row
 
 

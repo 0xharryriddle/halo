@@ -227,6 +227,7 @@ Reference-model shapes for vision rows: [DPO → Vision-language](../training-me
 - Variable group sizes allowed (1 to 1000+ completions per prompt).
 - Provide one reward per completion. A length mismatch raises `ValueError` naming the offending row.
 - Each group's rewards become group-relative advantages via `advantage_method`.
+- See [Offline GRPO → Dataset](../training-methods/grpo/offline.md#dataset) for multi-turn completions and masking.
 
 Config in `OfflineGRPOConfig` (`halo/configs/grpo_offline.py`); defaults: [Offline GRPO → Configuration](../training-methods/grpo/offline.md#configuration).
 
