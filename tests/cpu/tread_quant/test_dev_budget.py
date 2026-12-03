@@ -219,3 +219,7 @@ def test_trajectory_token_accounting_includes_system_and_final_reply(tokenizer):
         )
         == rendered
     )
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

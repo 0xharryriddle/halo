@@ -126,3 +126,7 @@ def test_plan_requires_final_admission_and_no_family_override(tmp_path, args):
         generate.main([*args, "--plan", str(_write_plan(tmp_path, _plan())), "--out", str(tmp_path / "final")])
     assert exc.value.code == 2
     assert not (tmp_path / "final").exists()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

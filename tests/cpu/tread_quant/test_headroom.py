@@ -346,3 +346,7 @@ def test_pilot_runbook_reads_the_live_turn_and_token_contract(tmp_path, monkeypa
     commands = [args for _, args in _runbook_commands() if args[:3] == ["python", "-m", "tread_quant.headroom"]]
     (command,) = commands
     assert _parse_module(headroom, command[3:], monkeypatch).round == 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
