@@ -22,12 +22,14 @@ from contextvars import ContextVar
 from typing import Any
 
 from halo.config_validation import require_bool, require_finite
+from halo.env import env_str
 from halo.environments.episodes.episode_keys import COMPLETED_KEY, CONTEXT_KEY, EPISODE_SLICES_KEY, SOLVE_RATE_KEY
 from halo.environments.episodes.episode_scoring import EpisodeGrade
 from halo.environments.episodes.messages import Trajectory
 from halo.environments.protocols.native_tool_use import NativeToolUseEnvironment
 from halo.environments.sandbox.base import SandboxExecutor, SandboxSession
 from halo.environments.sandbox.factory import build_sandbox, warn_if_unisolated
+from halo.environments.sandbox.modal_sandbox import require_modal
 from halo.environments.sandbox.repl import format_sandbox_repl_output
 from halo.environments.sandbox.results import SandboxInfraError
 from halo.environments.tools.definitions import NativeTool, NativeToolRegistry, ToolParameter
@@ -123,8 +125,9 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
     still builds, as the registry's checks build every environment from its defaults, but no episode starts: the
     first reset says the manifest is missing rather than falling back to any bundled items. ``grader_backend`` is
     ``auto`` (the unprivileged bubblewrap jail when it runs here, else a fresh session of the agent's sandbox backend
-    when that backend isolates), ``bwrap``, ``halo:<backend>`` or ``local``; ``local`` is unconfined and is refused
-    unless ``allow_unconfined_grader`` is set, since the graded script is model-written."""
+    when that backend isolates), ``sandbox`` (always use a fresh session of the agent's backend), ``bwrap``,
+    ``halo:<backend>`` or ``local``. Unconfined grading is refused unless ``allow_unconfined_grader`` is set.
+    The Modal workspace image includes NumPy and pandas unless an image is supplied in ``sandbox_options``."""
 
     DEFAULT_MAX_TURNS = 24
     # Per-tool shaping off: the episode's reward is the oracle verdict, exactly 0 or 1. Halo's default pays each
@@ -149,7 +152,20 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         require_finite(type(self).__name__, gt=0, code_timeout=code_timeout, grader_timeout=grader_timeout)
         require_bool(type(self).__name__, allow_unconfined_grader=allow_unconfined_grader)
         self._manifest = None if manifest is None else self._load_manifest(manifest)
-        self.sandbox = sandbox or build_sandbox(backend=sandbox_backend, url=sandbox_url, **(sandbox_options or {}))
+        launch_backend = env_str("HALO_SANDBOX_BACKEND")
+        if sandbox_backend and launch_backend and sandbox_backend.lower() != launch_backend.lower():
+            raise ValueError(
+                f"sandbox_backend={sandbox_backend!r} conflicts with HALO_SANDBOX_BACKEND={launch_backend!r}; "
+                "match them or unset the launch override (--halo-rollout-backend)."
+            )
+        backend = sandbox_backend or launch_backend
+        options = dict(sandbox_options or {})
+        if sandbox is None and (backend or "").lower() == "modal" and options.get("image") is None:
+            # Halo's default Modal image has no NumPy/pandas; the workspace and fresh replay both need them.
+            options["image"] = (
+                require_modal().Image.debian_slim(python_version="3.12").pip_install("numpy==2.4.6", "pandas==2.3.3")
+            )
+        self.sandbox = sandbox or build_sandbox(backend=backend, url=sandbox_url, **options)
         self._owns_sandbox = sandbox is None
         warn_if_unisolated(self.sandbox, type(self).__name__)
         self.grader = self._build_grader(grader_backend, allow_unconfined_grader)
@@ -199,7 +215,7 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
                 )
             logger.warning("tread_quant: bubblewrap jail unavailable (%s); grading in the agent's backend", reason)
             return HaloSandboxExecutor(self.sandbox)
-        grader = build_executor(backend)
+        grader = HaloSandboxExecutor(self.sandbox) if backend == "sandbox" else build_executor(backend)
         if not grader.confined and not allow_unconfined:
             raise ValueError(
                 f"{type(self).__name__}: grader_backend {backend!r} is unconfined and would run model-written code on "
