@@ -668,7 +668,7 @@ def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
         assert r["system"] == (SYSTEM_PROMPT + "\n\n" + METHOD if r["arm"] == "prompted-base" else SYSTEM_PROMPT)
         assert r["model"] == ("fixture/trained" if r["arm"] == "trained" else "fixture/base")
         assert (r["reasoning_effort"], r["temperature"], r["max_tokens"], r["stop_token_ids"]) == (
-            ("medium", 0.3, 2048, [200012]) if family == "gpt-oss" else (None, 0.7, 1536, None)
+            ("medium", 1.0, 2048, [200012]) if family == "gpt-oss" else (None, 0.7, 1536, None)
         )
 
 

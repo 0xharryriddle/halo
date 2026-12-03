@@ -148,7 +148,7 @@ def test_tool_and_final_shapes_through_eval(wire, case):
 @pytest.mark.parametrize(
     ("wire", "sampler", "effort", "template_kwargs", "stops"),
     [
-        ("gpt-oss", (0.3, 1.0, -1, 2048), "medium", None, [200012]),
+        ("gpt-oss", (1.0, 1.0, -1, 2048), "medium", None, [200012]),
         ("qwen", (0.7, 0.8, 20, 1536), None, {"enable_thinking": False}, None),
     ],
     indirect=["wire"],

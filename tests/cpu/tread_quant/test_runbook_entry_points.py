@@ -523,7 +523,6 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                     module_name, args = ".".join(Path(argv[1]).with_suffix("").parts), argv[2:]
                 numeric = {
                     "DEV_PAIRS": "2",
-                    "FINAL_PAIRS": "2",
                     "TEACHER_ITEMS": "2",
                     "TEACHER_USD": "1",
                     "INPUT_PRICE": "2",
@@ -533,11 +532,12 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                     "SEED": "0",
                     "PANEL": "dev",
                 }
-                _parse_module(
-                    importlib.import_module(module_name),
-                    [numeric.get(arg.removeprefix("$"), arg) for arg in args],
-                    monkeypatch,
-                )
+                module = importlib.import_module(module_name)
+                parsed = _parse_module(module, [numeric.get(arg.removeprefix("$"), arg) for arg in args], monkeypatch)
+                if module_name == "tread_quant.generate" and parsed.split == "final":
+                    assert parsed.plan == Path("tread_quant/configs/final-split.yaml")
+                    assert parsed.admit and parsed.backend == "bwrap" and parsed.start == 0 and parsed.family is None
+                    module.load_final_split(parsed.plan)
                 modules.add(module_name)
             elif argv[0] == "bash":
                 assert Path(argv[1]).is_file()
