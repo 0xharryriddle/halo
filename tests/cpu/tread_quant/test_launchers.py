@@ -35,6 +35,7 @@ def test_matrix_uses_same_items_and_seeds_with_a_prompt_on_one_arm(tmp_path):
         dataset=dataset,
         manifest=manifest,
         prompt=prompt,
+        allow_prompt_override=True,
         output=output,
         split="dev",
     )

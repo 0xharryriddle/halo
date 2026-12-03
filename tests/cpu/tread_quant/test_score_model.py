@@ -42,12 +42,12 @@ def test_server_commands_use_the_same_family_contract(family, parser, tmp_path):
     run = score_model.build_server("vllm", model, family, 9001, tmp_path, tmp_path / "hf")
     assert run.argv == native
     assert native[native.index("--tool-call-parser") + 1] == parser
+    assert native[native.index("--max-model-len") + 1] == "12288"
+    assert native[native.index("--dtype") + 1] == "bfloat16"
     if family == "gpt-oss":
-        assert native[native.index("--max-model-len") + 1] == "32768"
-        assert (
-            native[native.index("--chat-template") + 1]
-            == (score_model.ROOT / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja").read_text()
-        )
+        assert native[native.index("--chat-template") + 1] == (
+            score_model.ROOT / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
+        ).read_text().replace('strftime_now("%Y-%m-%d")', '"2026-12-03"')
         assert native[native.index("--reasoning-parser") + 1] == "openai_gptoss"
         assert native[native.index("--tool-parser-plugin") + 1] == "/opt/gpt_oss_text_tool_parser.py"
         assert native[native.index("--reasoning-parser-plugin") + 1] == "/opt/gpt_oss_reasoning_parser.py"
@@ -189,6 +189,9 @@ def test_path_gpt_oss_refuses_stock_vllm_before_loading_a_model(tmp_path, monkey
 @pytest.mark.parametrize("engine", ["vllm", "docker"])
 def test_failed_worker_stops_server(engine, tmp_path, monkeypatch):
     plan = score_model.build_server(engine, "org/model", "qwen", 9001, tmp_path, tmp_path / "hf")
+    receipt = {"arm_receipts": {"model": {}}}
+    score_model.save_receipt(tmp_path, receipt)
+    monkeypatch.setattr(score_model, "record_served_arm", lambda *args: None)
     process = SimpleNamespace(pid=123)
     stopped = []
     cleaned = []
@@ -204,7 +207,9 @@ def test_failed_worker_stops_server(engine, tmp_path, monkeypatch):
 
     monkeypatch.setattr(score_model.subprocess, "run", run)
     with pytest.raises(subprocess.CalledProcessError):
-        score_model.run_server(plan, ["python", "worker"], "http://127.0.0.1:9001", tmp_path, {})
+        score_model.run_server(
+            plan, ["python", "worker"], "http://127.0.0.1:9001", tmp_path, {"HF_HUB_CACHE": str(tmp_path / "hf")}
+        )
     assert stopped == [process]
     assert cleaned == ([plan.cleanup] if engine == "docker" else [])
 
@@ -247,7 +252,12 @@ def test_local_bundle_and_worker_score_one_json_line(tmp_path, monkeypatch, caps
     records = list(read_jsonl(source / manifest.name))
     assert len(records) == 4
 
-    def eval_run(argv, *, env, **kwargs):
+    actual_run = score_model.subprocess.run
+
+    def eval_run(argv, **kwargs):
+        if argv[0] == "git":
+            return actual_run(argv, **kwargs)
+        env = kwargs["env"]
         options = dict(zip(argv[2::2], argv[3::2], strict=True))
         assert options["--split"] == "final" and options["--num_samples"] == "1"
         assert options["--api_key"] == "EMPTY"
