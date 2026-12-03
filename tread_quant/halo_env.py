@@ -119,7 +119,9 @@ def build_run_solution_tool(session_getter, timeout: float) -> NativeToolRegistr
 
 
 class TreadQuantEnvironment(NativeToolUseEnvironment):
-    """``manifest`` names one or more manifest JSONL files (:mod:`tread_quant.generate`). ``grader_backend`` is
+    """``manifest`` names one or more manifest JSONL files (:mod:`tread_quant.generate`). Without one the environment
+    still builds, as the registry's checks build every environment from its defaults, but no episode starts: the
+    first reset says the manifest is missing rather than falling back to any bundled items. ``grader_backend`` is
     ``auto`` (the unprivileged bubblewrap jail when it runs here, else a fresh session of the agent's sandbox backend
     when that backend isolates), ``bwrap``, ``halo:<backend>`` or ``local``; ``local`` is unconfined and is refused
     unless ``allow_unconfined_grader`` is set, since the graded script is model-written."""
@@ -132,7 +134,7 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
 
     def __init__(
         self,
-        manifest: str | list[str],
+        manifest: str | list[str] | None = None,
         system_prompt: str | None = None,
         code_timeout: float = 60.0,
         grader_backend: str = "auto",
@@ -146,15 +148,7 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
     ):
         require_finite(type(self).__name__, gt=0, code_timeout=code_timeout, grader_timeout=grader_timeout)
         require_bool(type(self).__name__, allow_unconfined_grader=allow_unconfined_grader)
-        if isinstance(manifest, str):
-            paths = [manifest]
-        elif isinstance(manifest, list | tuple) and manifest and all(isinstance(p, str) for p in manifest):
-            paths = list(manifest)
-        else:
-            raise ValueError(f"{type(self).__name__}: manifest must be a path or a list of paths, got {manifest!r}")
-        self.manifest = Manifest.load(*paths)
-        if not len(self.manifest):
-            raise ValueError(f"{type(self).__name__}: the manifest {paths} holds no items")
+        self._manifest = None if manifest is None else self._load_manifest(manifest)
         self.sandbox = sandbox or build_sandbox(backend=sandbox_backend, url=sandbox_url, **(sandbox_options or {}))
         self._owns_sandbox = sandbox is None
         warn_if_unisolated(self.sandbox, type(self).__name__)
@@ -165,6 +159,27 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         super().__init__(
             tool_registry=build_tools(code_timeout), system_prompt=system_prompt or SYSTEM_PROMPT, **kwargs
         )
+
+    def _load_manifest(self, manifest: str | list[str]) -> Manifest:
+        if isinstance(manifest, str):
+            paths = [manifest]
+        elif isinstance(manifest, list | tuple) and manifest and all(isinstance(p, str) for p in manifest):
+            paths = list(manifest)
+        else:
+            raise ValueError(f"{type(self).__name__}: manifest must be a path or a list of paths, got {manifest!r}")
+        loaded = Manifest.load(*paths)
+        if not len(loaded):
+            raise ValueError(f"{type(self).__name__}: the manifest {paths} holds no items")
+        return loaded
+
+    @property
+    def manifest(self) -> Manifest:
+        if self._manifest is None:
+            raise ValueError(
+                f"{type(self).__name__} has no items: set the manifest environment kwarg to the manifest JSONL that "
+                "python -m tread_quant.generate wrote"
+            )
+        return self._manifest
 
     def _build_grader(self, backend: str, allow_unconfined: bool) -> Executor:
         if backend == "auto":
