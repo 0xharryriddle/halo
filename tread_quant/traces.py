@@ -38,8 +38,11 @@ from typing import Any
 
 import torch
 from datasets import Dataset, DatasetDict, Features, Value
+from jinja2 import TemplateError
+from ruamel.yaml import YAML, YAMLError
 from transformers import AutoConfig, AutoTokenizer, GenerationConfig
 
+from halo.checkpoint.reading import detect_model_type
 from halo.data.chat_render import render_chat_template
 from halo.data.completion_spans import (
     PACKED_SPAN_POLICY,
@@ -50,14 +53,17 @@ from halo.data.completion_spans import (
     resolve_span_bounds,
 )
 from halo.data.pipeline.text_rows import tokenize_training_row
+from halo.environments.episodes.episode_keys import EPISODE_ERROR_KEY, EPISODE_INVALID_KEY, SANDBOX_FAULT_KEY
 from halo.environments.episodes.messages import REASONING_KEYS, Message, engine_view
+from halo.environments.episodes.turn_recovery import EMPTY_TURNS_KEY, LENGTH_CUTOFF_TURNS_KEY
+from halo.rewards.samples import CUT_TOOL_CALLS_KEY, REFUSED_CALL_IDS_KEY
 from tread_quant.families import get_family
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, grade_seed, tool_schemas
 from tread_quant.items import TRAIN
 from tread_quant.oracles import grade
 from tread_quant.runner import SCRIPT_NAME, script_digest
 from tread_quant.sandbox import build_executor
-from tread_quant.store import Manifest, StoreError, read_jsonl
+from tread_quant.store import Manifest, StoreError, read_jsonl, write_jsonl
 
 MAX_SFT_TOKENS = 16_384
 HARMONY_TEMPLATE = Path(__file__).resolve().parents[1] / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
@@ -68,14 +74,25 @@ _KEPT_MESSAGE_KEYS = ("role", "tool_calls", "tool_call_id", "name", *REASONING_K
 @dataclass(frozen=True)
 class TrackRender:
     model: str
+    model_type: str
     chat_template: str | None
     marker: str
     packing: bool
+    sft_recipe: str
 
 
 TRACKS = {
-    "ft-gpt-oss": TrackRender("openai/gpt-oss-20b", str(HARMONY_TEMPLATE), "<|start|>assistant", False),
-    "ft-hf": TrackRender("Qwen/Qwen3-4B-Instruct-2507", None, "<|im_start|>assistant\n", True),
+    "ft-gpt-oss": TrackRender(
+        "openai/gpt-oss-20b",
+        "gpt_oss",
+        str(HARMONY_TEMPLATE),
+        "<|start|>assistant",
+        False,
+        "sft-gpt-oss-20b-lora.yaml",
+    ),
+    "ft-hf": TrackRender(
+        "Qwen/Qwen3-4B-Instruct-2507", "qwen3", None, "<|im_start|>assistant\n", True, "sft-qwen3-4b-lora.yaml"
+    ),
 }
 
 
@@ -188,7 +205,11 @@ def build(
     allow_unconfined_grader: bool = False,
     grader_timeout: float = 60.0,
     source: str | None = None,
+    renderer: TraceRenderer | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Regrade train trajectories; with a renderer, require every row to pass the track's mask and prefix checks."""
+    if per_item < 1:
+        raise ValueError("--per-item must be positive")
     grader = build_executor(grader_backend)
     if not grader.confined and not allow_unconfined_grader:
         raise ValueError(f"grader backend {grader_backend!r} is unconfined; pass allow_unconfined_grader to use it")
@@ -200,6 +221,9 @@ def build(
     seen = 0
     for path, meta, record in _episodes(trajectories):
         seen += 1
+        if (split := meta.get("split")) is not None and split != TRAIN:
+            drops[f"trajectory file is on the {split} split, not train"] += 1
+            continue
         info = record.get("info") or {}
         verdict = info.get(VERDICT_KEY) or {}
         messages = record.get("messages") or []
@@ -220,6 +244,14 @@ def build(
         if item.split != TRAIN:
             drops[f"item is on the {item.split} split, not train"] += 1
             continue
+        family = get_family(item.family)
+        if family.protected:
+            drops["protected family"] += 1
+            continue
+        users = [m.get("content") for m in messages if m.get("role") == "user"]
+        if len(users) != 1 or not isinstance(users[0], str) or users[0].strip() != item.prompt.strip():
+            drops["trajectory does not carry its manifest prompt"] += 1
+            continue
         solution = written_solution(messages)
         if solution is None or script_digest(solution) != verdict.get("solution"):
             drops["graded solution is not the last write_file of solution.py"] += 1
@@ -233,7 +265,7 @@ def build(
             grader,
             solution,
             item,
-            get_family(item.family),
+            family,
             message=message,
             seed=grade_seed(item_id),
             timeout=grader_timeout,
@@ -246,28 +278,40 @@ def build(
             continue
         clean = [_clean_message(message) for message in messages]
         try:
-            canonical = training_messages(clean)
+            canonical = training_messages(
+                clean, drop_reasoning=renderer is not None and renderer.chat_template is None
+            )
         except ValueError:
             drops["tool arguments or analysis annotations cannot be rendered"] += 1
             continue
+        row = {
+            "messages": canonical,
+            "tools": tools,
+            "item_id": item_id,
+            "family": item.family,
+            "variant": item.variant,
+            "source": source or str(meta.get("model") or meta.get("served_model") or "unknown"),
+            "solution_sha256": digest,
+            "trace_sha256": hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).hexdigest(),
+            "lineage": {
+                "file": Path(path).name,
+                "index": record.get("index"),
+                "sample": record.get("sample_index"),
+            },
+        }
+        if renderer is not None:
+            try:
+                checked = render_check(
+                    [row], renderer.model, renderer.chat_template, renderer.marker, renderer.packing, renderer=renderer
+                )
+            except (TemplateError, TypeError, ValueError) as exc:
+                drops[f"unrenderable episode: {type(exc).__name__}"] += 1
+                continue
+            if checked["problems"] or checked["tokens"]["max"] > MAX_SFT_TOKENS:
+                drops["episode failed track mask, prefix or length check"] += 1
+                continue
         kept_per_item[item_id].add(digest)
-        rows.append(
-            {
-                "messages": canonical,
-                "tools": tools,
-                "item_id": item_id,
-                "family": item.family,
-                "variant": item.variant,
-                "source": source or str(meta.get("model") or meta.get("served_model") or "unknown"),
-                "solution_sha256": digest,
-                "trace_sha256": hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).hexdigest(),
-                "lineage": {
-                    "file": Path(path).name,
-                    "index": record.get("index"),
-                    "sample": record.get("sample_index"),
-                },
-            }
-        )
+        rows.append(row)
     report = {
         "episodes_read": seen,
         "rows_kept": len(rows),
@@ -282,19 +326,38 @@ def build(
 
 
 def _first_failure(record, info, verdict, messages) -> str | None:
-    if record.get("generation_error"):
+    if record.get("generation_error") or info.get(EPISODE_ERROR_KEY):
         return "generation error"
-    if info.get("episode_invalid"):
+    if info.get(EPISODE_INVALID_KEY) or info.get(SANDBOX_FAULT_KEY):
         return "episode invalid"
-    if not record.get("done") or record.get("truncated"):
+    if record.get("done") is not True or record.get("truncated") is not False:
         return "did not finish untruncated"
     if not verdict:
         return "no tread_quant verdict (not a tread_quant episode)"
-    if verdict.get("reward") != 1:
+    reward = verdict.get("reward")
+    if type(reward) not in (int, float) or reward != 1:
         return "verdict reward 0"
-    if final_message(messages) is None:
+    if not (final_message(messages) or "").strip():
         return "no final assistant message"
+    if has_untrainable_turn(info, messages):
+        return "episode contains an untrainable turn"
     return None
+
+
+def has_untrainable_turn(info: dict, messages: list[dict]) -> bool:
+    """A saved trajectory contains a recovery turn or a turn flagged as unfit for supervision."""
+    return bool(info.get(EMPTY_TURNS_KEY) or info.get(LENGTH_CUTOFF_TURNS_KEY)) or any(
+        m.get(CUT_TOOL_CALLS_KEY)
+        or m.get(REFUSED_CALL_IDS_KEY)
+        or m.get("untrainable")
+        or m.get("role") not in {"system", "user", "assistant", "tool"}
+        or (
+            m.get("thinking_cap") is not None
+            and m.get("reasoning_tokens") is not None
+            and m["reasoning_tokens"] >= m["thinking_cap"]
+        )
+        for m in messages
+    )
 
 
 # --- render check ---
@@ -568,18 +631,46 @@ def bundle(
     }
 
 
+def write_refresh_config(track: str, dataset: Path, warm_start: Path, output: Path) -> None:
+    """Copy the track recipe with only the dataset and new LoRA base changed."""
+    spec = TRACKS[track]
+    if not (dataset / "dataset_dict.json").is_file():
+        raise ValueError("--dataset must be a completed traces bundle")
+    if detect_model_type(str(warm_start)) != spec.model_type or (warm_start / "adapter_config.json").exists():
+        raise ValueError(f"--warm-start must be the standalone {spec.model_type} export")
+    recipe = Path(__file__).with_name("configs") / spec.sft_recipe
+    yaml = YAML(typ="safe")
+    config = yaml.load(recipe)
+    config.update(dataset=[str(dataset)], model_name_or_path=str(warm_start))
+    config.pop("model_revision", None)
+    if output.suffix not in (".yaml", ".yml"):
+        raise ValueError("--out must name a new YAML file")
+    with output.open("x", encoding="utf-8") as f:
+        yaml.dump(config, f)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tread_quant.traces", description="Verified SFT traces and render checks.")
     commands = parser.add_subparsers(dest="command", required=True)
-    b = commands.add_parser("build")
-    b.add_argument("--trajectories", nargs="+", required=True)
-    b.add_argument("--manifest", nargs="+", required=True)
-    b.add_argument("--out", required=True)
-    b.add_argument("--report", required=True)
-    b.add_argument("--per-item", type=int, default=2)
-    b.add_argument("--grader", default="bwrap")
-    b.add_argument("--allow-unconfined-grader", action="store_true")
-    b.add_argument("--source", default=None)
+    for command in ("build", "refresh"):
+        b = commands.add_parser(command, help=f"{command.capitalize()} SFT rows from oracle-verified train episodes")
+        b.add_argument("--trajectories", nargs="+", required=True, help="Structured Halo episode JSONL input files")
+        b.add_argument("--manifest", nargs="+", required=True, help="Trusted item manifest JSONL files")
+        b.add_argument("--out", required=True, help="Output SFT row JSONL")
+        b.add_argument("--report", required=True, help="Output JSON with accepted counts and drop reasons")
+        b.add_argument("--per-item", type=int, default=2, help="Maximum distinct passing solutions per item")
+        b.add_argument("--grader", default="bwrap", help="Confined oracle replay backend (default: bwrap)")
+        if command == "build":
+            b.add_argument("--allow-unconfined-grader", action="store_true", help="Allow trusted local fixtures only")
+            b.add_argument("--source", help="Override source attribution from the trajectory metadata")
+        else:
+            b.add_argument("--track", choices=TRACKS, required=True, help="Use this track's SFT template and mask")
+            b.add_argument("--tokenizer", required=True, help="Local tokenizer snapshot for the target SFT track")
+    config = commands.add_parser("refresh-config", help="Write the Halo SFT recipe for a refresh bundle")
+    config.add_argument("--track", choices=TRACKS, required=True, help="SFT track to copy")
+    config.add_argument("--dataset", type=Path, required=True, help="Completed refresh bundle directory")
+    config.add_argument("--warm-start", type=Path, required=True, help="Standalone SFT checkpoint used as the base")
+    config.add_argument("--out", type=Path, required=True, help="New training YAML path")
     d = commands.add_parser("bundle")
     d.add_argument("--rows", nargs="+", required=True, help="trace rows, then any replay rows in the same format")
     d.add_argument("--out", required=True)
@@ -595,20 +686,41 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--padded", action="store_true", help="check the padded span policy instead of the packed one")
     r.add_argument("--limit", type=int, default=0)
     args = parser.parse_args(argv)
-    if args.command == "build":
-        rows, report = build(
-            args.trajectories,
-            args.manifest,
-            per_item=args.per_item,
-            grader_backend=args.grader,
-            allow_unconfined_grader=args.allow_unconfined_grader,
-            source=args.source,
-        )
-        with open(args.out, "w", encoding="utf-8") as handle:
-            for row in rows:
-                handle.write(json.dumps(row) + "\n")
-        Path(args.report).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    if args.command in ("build", "refresh"):
+        try:
+            sources = {Path(path).resolve(strict=True) for path in (*args.trajectories, *args.manifest)}
+            output, report_path = (Path(path).resolve() for path in (args.out, args.report))
+            if output == report_path or {output, report_path} & sources:
+                raise ValueError("--out and --report must be distinct and not overwrite inputs")
+            renderer = None
+            if args.command == "refresh":
+                spec = TRACKS[args.track]
+                tokenizer = str(Path(args.tokenizer).resolve(strict=True))
+                if detect_model_type(tokenizer) != spec.model_type:
+                    raise ValueError(f"--tokenizer must be a local {spec.model_type} snapshot for {args.track}")
+                renderer = TraceRenderer(tokenizer, spec.chat_template, spec.marker, spec.packing, local_only=True)
+            rows, report = build(
+                args.trajectories,
+                args.manifest,
+                per_item=args.per_item,
+                grader_backend=args.grader,
+                allow_unconfined_grader=getattr(args, "allow_unconfined_grader", False),
+                source=getattr(args, "source", None),
+                renderer=renderer,
+            )
+            report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            if not rows:
+                raise ValueError(f"no verified train rows survived; see {report_path}")
+            write_jsonl(output, rows)
+        except (OSError, RuntimeError, ValueError) as exc:
+            parser.error(str(exc))
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        return 0
+    if args.command == "refresh-config":
+        try:
+            write_refresh_config(args.track, args.dataset.resolve(), args.warm_start.resolve(), args.out)
+        except (OSError, ValueError, YAMLError) as exc:
+            parser.error(str(exc))
         return 0
     if args.command == "bundle":
         try:

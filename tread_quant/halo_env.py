@@ -15,10 +15,14 @@ split never reach the model: they are rebuilt on the grader's side only.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import Any
 
 from halo.config_validation import require_bool, require_finite
@@ -27,6 +31,7 @@ from halo.environments.episodes.episode_keys import COMPLETED_KEY, CONTEXT_KEY, 
 from halo.environments.episodes.episode_scoring import EpisodeGrade
 from halo.environments.episodes.messages import Trajectory
 from halo.environments.protocols.native_tool_use import NativeToolUseEnvironment
+from halo.environments.rollouts.eval_runner import serialize_trajectory
 from halo.environments.sandbox.base import SandboxExecutor, SandboxSession
 from halo.environments.sandbox.factory import build_sandbox, warn_if_unisolated
 from halo.environments.sandbox.modal_sandbox import require_modal
@@ -39,7 +44,7 @@ from halo.environments.tools.toolsets import (
     build_session_file_tools,
 )
 from tread_quant.families import get_family
-from tread_quant.items import Item
+from tread_quant.items import TRAIN, Item
 from tread_quant.oracles import FAIL, PROBES, Grade, grade
 from tread_quant.runner import SCRIPT_NAME, Executor
 from tread_quant.sandbox import BwrapExecutor, HaloSandboxExecutor, build_executor
@@ -127,7 +132,8 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
     ``auto`` (the unprivileged bubblewrap jail when it runs here, else a fresh session of the agent's sandbox backend
     when that backend isolates), ``sandbox`` (always use a fresh session of the agent's backend), ``bwrap``,
     ``halo:<backend>`` or ``local``. Unconfined grading is refused unless ``allow_unconfined_grader`` is set.
-    The Modal workspace image includes NumPy and pandas unless an image is supplied in ``sandbox_options``."""
+    The Modal workspace image includes NumPy and pandas unless an image is supplied in ``sandbox_options``.
+    ``train_trajectory_dir`` optionally records structured trajectories of train items to absolute scratch storage."""
 
     DEFAULT_MAX_TURNS = 24
     # Per-tool shaping off: the episode's reward is the oracle verdict, exactly 0 or 1. Halo's default pays each
@@ -147,6 +153,7 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         sandbox_backend: str | None = None,
         sandbox_url: str | None = None,
         sandbox_options: dict | None = None,
+        train_trajectory_dir: str | None = None,
         **kwargs,
     ):
         require_finite(type(self).__name__, gt=0, code_timeout=code_timeout, grader_timeout=grader_timeout)
@@ -171,6 +178,11 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         self.grader = self._build_grader(grader_backend, allow_unconfined_grader)
         self.grader_timeout = grader_timeout
         self._sessions: dict[int, SandboxSession] = {}
+        self._trajectory_dir = Path(train_trajectory_dir) if train_trajectory_dir else None
+        if self._trajectory_dir is not None and not self._trajectory_dir.is_absolute():
+            raise ValueError("train_trajectory_dir must be an absolute scratch path")
+        self._trajectory_file: Path | None = None
+        self._trajectory_lock = Lock()
 
         super().__init__(
             tool_registry=build_tools(code_timeout), system_prompt=system_prompt or SYSTEM_PROMPT, **kwargs
@@ -327,8 +339,28 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
             return self._invalid_grade(trajectory, f"grader infrastructure: {result.infra_error}")
         return EpisodeGrade(float(result.reward))
 
+    def _save_train_trajectory(self, trajectory: Trajectory) -> None:
+        directory = self._trajectory_dir
+        if directory is None or not trajectory.done or self._item(trajectory).split != TRAIN:
+            return
+        episode = serialize_trajectory(trajectory, include_reasoning=True)
+        for saved, message in zip(episode["messages"], trajectory.messages, strict=True):
+            if message.untrainable or message.reasoning_capped or message.refused_call_ids:
+                saved["untrainable"] = True
+        with self._trajectory_lock:
+            if self._trajectory_file is None:
+                directory.mkdir(parents=True, exist_ok=True)
+                with NamedTemporaryFile(
+                    mode="w", suffix=".jsonl", prefix="rollout-", dir=directory, delete=False
+                ) as f:
+                    f.write(json.dumps({"type": "meta", "split": TRAIN, "env_type": "tread_quant"}) + "\n")
+                    self._trajectory_file = Path(f.name)
+            with self._trajectory_file.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "episode", "id": trajectory.info[ITEM_KEY], **episode}) + "\n")
+
     def rollout_metrics(self, trajectory: Trajectory) -> dict[str, float]:
         metrics = super().rollout_metrics(trajectory)
+        self._save_train_trajectory(trajectory)
         verdict = trajectory.info.get(VERDICT_KEY) or {}
         probes = verdict.get("probes") or {}
         metrics[SOLVE_RATE_KEY] = float(verdict.get("reward", 0) == 1)

@@ -1,0 +1,27 @@
+# Start from the standalone SFT export with --model_name_or_path.
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+
+dataset: data/tread_quant/offline-qwen3.jsonl
+tools_field: tools
+assistant_message_template: "<|im_start|>assistant\n"
+max_prompt_length: 4096
+max_completion_length: 12288
+use_chunked_grpo_logprobs: true
+advantage_method: z_norm
+drop_degenerate_groups: true
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+learning_rate: 1.0e-06
+num_train_epochs: 1
+seed: 42
+output_dir: checkpoints/grpo-offline-qwen3
+eval_strategy: "no"
+save_strategy: epoch
+save_only_model: true
+logging_steps: 1
+report_to: none
