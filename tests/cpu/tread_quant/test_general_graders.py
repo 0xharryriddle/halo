@@ -86,3 +86,7 @@ def test_python_compares_hidden_expected_on_host_and_distinguishes_execution_out
     result = grade_repair(response, grade, _FakeExecutor(RunResult(0, inputs_changed=("data/candidate.py",))), 1)
     assert result.score == 0 and result.critical == "sandbox"
     assert grade_repair("prose only", grade, None, 1).critical == "format"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

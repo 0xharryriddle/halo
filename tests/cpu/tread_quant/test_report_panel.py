@@ -303,3 +303,7 @@ def test_module_cli_replays_unstamped_halo_files_with_explicit_seeds(tmp_path, m
     )
     assert result.returncode == 0, result.stderr
     assert _log(tmp_path)[0]["seed"] == 7
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

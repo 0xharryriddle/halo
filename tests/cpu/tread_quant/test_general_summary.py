@@ -100,3 +100,7 @@ def test_summary_cli_reads_halo_trace_and_rejects_unmatched_settings(tmp_path):
     candidate = _trajectories(tmp_path, "candidate", temperature=0.5)
     with pytest.raises(ValueError, match="settings"):
         summarize("dev", [DEFAULT_SEED], [base], [candidate], draws=120)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
