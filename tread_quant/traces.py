@@ -57,6 +57,7 @@ from halo.environments.episodes.episode_keys import EPISODE_ERROR_KEY, EPISODE_I
 from halo.environments.episodes.messages import REASONING_KEYS, Message, engine_view
 from halo.environments.episodes.turn_recovery import EMPTY_TURNS_KEY, LENGTH_CUTOFF_TURNS_KEY
 from halo.rewards.samples import CUT_TOOL_CALLS_KEY, REFUSED_CALL_IDS_KEY
+from tread_quant.budgets import BUDGET_PREREGISTRATION, TRACK_FAMILIES, EpisodeBudget, load_budget_preregistration
 from tread_quant.families import get_family
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, grade_seed, tool_schemas
 from tread_quant.items import TRAIN
@@ -71,7 +72,8 @@ from tread_quant.runner import SCRIPT_NAME, script_digest
 from tread_quant.sandbox import build_executor
 from tread_quant.store import Manifest, StoreError, read_jsonl, write_jsonl
 
-MAX_SFT_TOKENS = 16_384
+MAX_SFT_TOKENS = 16_384  # Full SFT row, including prompt and tool outputs, not the generation budget.
+BUDGET_DROP_REASONS = ("max_turns", "rollout_max_tokens", "rollout_max_episode_tokens")
 HARMONY_TEMPLATE = Path(__file__).resolve().parents[1] / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
 ANALYSIS_CONTENT = "content_is_analysis"
 _KEPT_MESSAGE_KEYS = ("role", "tool_calls", "tool_call_id", "name", *REASONING_KEYS, "reasoning", ANALYSIS_CONTENT)
@@ -217,6 +219,7 @@ def _build(
     grader_timeout: float = 60.0,
     source: str | None = None,
     renderer: TraceRenderer | None = None,
+    budget: EpisodeBudget | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if per_item < 1:
         raise ValueError("--per-item must be positive")
@@ -225,6 +228,7 @@ def _build(
         raise ValueError(f"grader backend {grader_backend!r} is unconfined; pass allow_unconfined_grader to use it")
     tools = json.dumps(tool_schemas())
     drops: Counter[str] = Counter()
+    budget_drops: dict[str, int] = dict.fromkeys(BUDGET_DROP_REASONS, 0)
     kept_per_item: dict[str, set[str]] = defaultdict(set)
     rows: list[dict[str, Any]] = []
     seen = 0
@@ -311,13 +315,24 @@ def _build(
         if renderer is not None:
             try:
                 checked = render_check(
-                    [row], renderer.model, renderer.chat_template, renderer.marker, renderer.packing, renderer=renderer
+                    [row],
+                    renderer.model,
+                    renderer.chat_template,
+                    renderer.marker,
+                    renderer.packing,
+                    renderer=renderer,
+                    budget=budget,
                 )
             except (TemplateError, TypeError, ValueError) as exc:
                 drops[f"unrenderable episode: {type(exc).__name__}"] += 1
                 continue
             if checked["problems"] or checked["tokens"]["max"] > MAX_SFT_TOKENS:
                 drops["episode failed track mask, prefix or length check"] += 1
+                continue
+            if budget is not None and checked["budget_dropped"]:
+                drops["episode exceeded frozen generation budget"] += 1
+                for reason, count in checked["budget_drops"].items():
+                    budget_drops[reason] += count
                 continue
         kept_per_item[item_id].add(digest)
         rows.append(row)
@@ -331,6 +346,8 @@ def _build(
         "by_source": dict(Counter(row["source"] for row in rows)),
         "per_item_cap": per_item,
     }
+    if budget is not None:
+        report["budget_drops"] = budget_drops
     return rows, report
 
 
@@ -360,6 +377,7 @@ def build(
 
 def _refresh(args: argparse.Namespace, renderer: TraceRenderer) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     preregistration = load_refresh_preregistration()
+    budget = load_budget_preregistration().families[TRACK_FAMILIES[args.track]]
     manifest = Manifest.load(*args.manifest)
     lineages = build_lineages(manifest.records(), preregistration)
     attempts = Counter(
@@ -384,7 +402,12 @@ def _refresh(args: argparse.Namespace, renderer: TraceRenderer) -> tuple[list[di
             raise ValueError("train trajectory inputs changed during refresh")
 
     rows, report = _build(
-        attempt_bounded_episodes(), manifest, per_item=args.per_item, grader_backend=args.grader, renderer=renderer
+        attempt_bounded_episodes(),
+        manifest,
+        per_item=args.per_item,
+        grader_backend=args.grader,
+        renderer=renderer,
+        budget=budget,
     )
     if over_cap:
         refused = sum(over_cap.values())
@@ -466,6 +489,47 @@ class TraceRenderer:
         return ids, labels
 
 
+def render_assistant_turn_lengths(tokenizer, messages: list[dict], tools: Any, *, harmony: bool) -> list[int]:
+    """Count sampled tokens after the generation prompt, through the rendered stop, for each assistant turn."""
+    schemas = json.loads(tools) if isinstance(tools, str) else tools
+    lengths = []
+    for i, message in enumerate(messages):
+        if message.get("role") != "assistant":
+            continue
+        history = messages[:i]
+        if harmony and len(message.get("tool_calls") or []) > 1:
+            raise ValueError("Harmony renders at most one tool call per assistant turn")
+        prompt = render_chat_template(tokenizer, history, tools=schemas, add_generation_prompt=True)
+        completed = render_chat_template(tokenizer, [*history, message], tools=schemas)
+        if not completed.startswith(prompt):
+            raise ValueError("completed assistant turn does not extend its generation prompt")
+        # Qwen's template inserts a separator after the sampled stop token.
+        if not harmony:
+            completed = completed.removesuffix("\n")
+        prefix = tokenizer(prompt, add_special_tokens=False)["input_ids"]
+        tokens = tokenizer(completed, add_special_tokens=False)["input_ids"]
+        if tokens[: len(prefix)] != prefix:
+            raise ValueError("completed assistant turn does not preserve the generation prompt token prefix")
+        lengths.append(len(tokens) - len(prefix))
+    return lengths
+
+
+def budget_violations(lengths: list[int], budget: EpisodeBudget) -> tuple[str, ...]:
+    return tuple(
+        name
+        for name, exceeded in zip(
+            BUDGET_DROP_REASONS,
+            (
+                len(lengths) > budget.max_turns,
+                max(lengths, default=0) > budget.rollout_max_tokens,
+                sum(lengths) > budget.rollout_max_episode_tokens,
+            ),
+            strict=True,
+        )
+        if exceeded
+    )
+
+
 def render_check(
     rows: list[dict[str, Any]],
     model: str,
@@ -474,6 +538,7 @@ def render_check(
     packing: bool = True,
     *,
     renderer: TraceRenderer | None = None,
+    budget: EpisodeBudget | None = None,
 ) -> dict[str, Any]:
     renderer = renderer or TraceRenderer(model, chat_template, marker, packing)
     if (model, chat_template, marker, packing) != (
@@ -489,7 +554,8 @@ def render_check(
     examples: dict[str, str] = {}
     openers: Counter[str] = Counter()
     served_turns = served_mismatches = 0
-    flagged = 0
+    flagged = budget_dropped = 0
+    budget_drops: dict[str, int] = dict.fromkeys(BUDGET_DROP_REASONS, 0)
     harmony = chat_template is not None and Path(chat_template).resolve() == HARMONY_TEMPLATE
     for row in rows:
         messages = training_messages(row["messages"], drop_reasoning=marker == TRACKS["ft-hf"].marker)
@@ -511,12 +577,20 @@ def render_check(
             native = tokenize_training_row(halo_row, builtin, eos, conversation_field="messages", tools_field="tools")
             if _final_opener(builtin.decode(native["input_ids"]), marker, messages) != opener:
                 failed.add("final answer opens unlike the checkpoint's own template")
+        if budget is not None and not failed:
+            violations = budget_violations(
+                render_assistant_turn_lengths(tokenizer, messages, row.get("tools"), harmony=harmony), budget
+            )
+            budget_dropped += bool(violations)
+            for name in violations:
+                budget_drops[name] += 1
         flagged += bool(failed)
         for name in failed:
             problems[name] += 1
             examples.setdefault(name, row["item_id"])
     lengths.sort()
     return {
+        **({"budget_drops": budget_drops, "budget_dropped": budget_dropped} if budget is not None else {}),
         "model": model,
         "chat_template": chat_template,
         "marker": marker,
@@ -637,7 +711,11 @@ def bundle(
     if not 0 <= min_replay_share <= 1:
         raise ValueError("min_replay_share must be between 0 and 1")
     min_replay_share = Fraction(str(min_replay_share))
-    spec = TRACKS["ft-hf" if drop_reasoning else "ft-gpt-oss"]
+    track = "ft-hf" if drop_reasoning else "ft-gpt-oss"
+    spec = TRACKS[track]
+    budget = load_budget_preregistration().families[TRACK_FAMILIES[track]]
+    budget_drops: dict[str, int] = dict.fromkeys(BUDGET_DROP_REASONS, 0)
+    budget_dropped = 0
     renderer = TraceRenderer(str(tokenizer), spec.chat_template, spec.marker, spec.packing, local_only=True)
     splits: dict[str, list[dict[str, Any]]] = {"train": [], "test": []}
     train_tokens = replay_rows = replay_tokens = 0
@@ -650,6 +728,14 @@ def bundle(
             split = "test" if bucket < test_fraction else "train"
             tools = row.get("tools")
             messages = training_messages(row["messages"], drop_reasoning=drop_reasoning)
+            violations = budget_violations(
+                render_assistant_turn_lengths(renderer.tokenizer, messages, tools, harmony=not drop_reasoning), budget
+            )
+            if violations:
+                budget_dropped += 1
+                for reason in violations:
+                    budget_drops[reason] += 1
+                continue
             saved = {
                 "messages": json.dumps(messages),
                 "tools": tools if isinstance(tools, str) or tools is None else json.dumps(tools),
@@ -677,7 +763,8 @@ def bundle(
         raise ValueError(
             f"Train replay below minimum {float(min_replay_share):.2%}: "
             f"episodes {replay_rows}/{train_rows} ({float(episode_share):.2%}), "
-            f"supervised target tokens {replay_tokens}/{train_tokens} ({float(token_share):.2%})"
+            f"supervised target tokens {replay_tokens}/{train_tokens} ({float(token_share):.2%}); "
+            f"frozen budget excluded {budget_dropped} rows: {budget_drops}"
         )
     features = Features({field: Value("string") for field in splits["train"][0]})
     DatasetDict(
@@ -691,6 +778,8 @@ def bundle(
     return {
         "train": train_rows,
         "test": len(splits["test"]),
+        "budget_dropped": budget_dropped,
+        "budget_drops": budget_drops,
         "train_target_tokens": train_tokens,
         "replay_episodes": replay_rows,
         "replay_target_tokens": replay_tokens,
@@ -759,7 +848,7 @@ def main(argv: list[str] | None = None) -> int:
             sources = {Path(path).resolve(strict=True) for path in (*args.trajectories, *args.manifest)}
             output, report_path = (Path(path).resolve() for path in (args.out, args.report))
             if args.command == "refresh":
-                sources.add(REFRESH_PREREGISTRATION.resolve())
+                sources.update((REFRESH_PREREGISTRATION.resolve(), BUDGET_PREREGISTRATION.resolve()))
             if output == report_path or {output, report_path} & sources:
                 raise ValueError("--out and --report must be distinct and not overwrite inputs")
             if args.command == "refresh":

@@ -18,7 +18,7 @@ from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.controls import controls_for
 from tread_quant.families import get_family
 from tread_quant.generate import generate
-from tread_quant.halo_env import VERDICT_KEY, TreadQuantEnvironment
+from tread_quant.halo_env import SYSTEM_PROMPT, VERDICT_KEY, TreadQuantEnvironment
 from tread_quant.runner import RunResult
 from tread_quant.selfcheck import canonical_message
 from tread_quant.store import Manifest, read_jsonl
@@ -75,7 +75,7 @@ def test_tread_quant_is_registered_and_refuses_an_unconfined_grader(split):
             "allow_unconfined_grader": True,
         },
     )
-    assert isinstance(env, TreadQuantEnvironment) and env.max_turns == 24 and not env.requires_answer
+    assert isinstance(env, TreadQuantEnvironment) and env.max_turns == 6 and not env.requires_answer
     assert {"run_solution", "run_python", "run_bash_command", "write_file", "read_file", "list_files"} <= set(
         env.registry.names()
     )
@@ -83,6 +83,45 @@ def test_tread_quant_is_registered_and_refuses_an_unconfined_grader(split):
         _env(manifest_path, allow_unconfined_grader=False)
     with pytest.raises(ValueError, match="manifest must be"):
         TreadQuantEnvironment(manifest=[], sandbox=WorkdirSandbox(), grader_backend="local")
+
+
+@pytest.mark.parametrize("method", ["", "\n\nUse the documented assumptions."])
+@pytest.mark.parametrize(
+    "options,call_cap,limit",
+    [
+        ({}, 1, "You have at most 2 turns, with one tool call per turn."),
+        ({"max_tool_calls_per_turn": 3}, 3, "You have at most 2 turns, with at most 3 tool calls per turn."),
+    ],
+    ids=["default-call-cap", "explicit-call-cap"],
+)
+def test_shared_task_prompt_uses_the_resolved_budgets(split, method, options, call_cap, limit):
+    manifest, _, rows = split
+    row = rows["trap"]
+    env = _env(manifest, max_turns=2, system_prompt=SYSTEM_PROMPT + method if method else None, **options)
+    try:
+        ids, (step,) = env.reset([row["prompt"]], [{"item_id": row["item_id"]}])
+        default_limit = "You have at most 6 turns, with one tool call per turn."
+        assert env.max_tool_calls_per_turn == call_cap
+        assert SYSTEM_PROMPT.endswith(default_limit)
+        assert step.observation[0]["content"] == SYSTEM_PROMPT.removesuffix(default_limit) + limit + method
+        env.step(ids, [""], [_call("list_files")])
+        (end,) = env.step(ids, [""], [_call("list_files")])
+        assert end.truncated
+    finally:
+        env.close()
+
+
+def test_custom_task_prompt_appends_the_resolved_budgets(split):
+    manifest, _, rows = split
+    row = rows["trap"]
+    env = _env(manifest, system_prompt="Use the documented assumptions.", max_tool_calls_per_turn=3)
+    try:
+        _, (step,) = env.reset([row["prompt"]], [{"item_id": row["item_id"]}])
+        assert step.observation[0]["content"] == (
+            "Use the documented assumptions.\n\nYou have at most 6 turns, with at most 3 tool calls per turn."
+        )
+    finally:
+        env.close()
 
 
 def test_without_a_manifest_the_environment_builds_but_refuses_every_episode(split):

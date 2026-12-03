@@ -7,7 +7,7 @@ import pytest
 
 from tests.common.repo import REPO_ROOT
 from tests.common.tokenizers import load_cached_tokenizer
-from tread_quant.halo_env import tool_schemas
+from tread_quant.halo_env import SYSTEM_PROMPT, tool_schemas
 from tread_quant.traces import render_check
 
 GPT_OSS = "openai/gpt-oss-20b"
@@ -28,7 +28,7 @@ def _row(final_reasoning: str | None = None) -> dict:
     if final_reasoning:
         final["thinking"] = final["reasoning_content"] = final_reasoning
     messages = [
-        {"role": "system", "content": "You are a quantitative research engineer working in a sandboxed workspace."},
+        {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": "Compute the Sharpe ratio of the strategy described in data/README.md exactly."},
         {
             "role": "assistant",

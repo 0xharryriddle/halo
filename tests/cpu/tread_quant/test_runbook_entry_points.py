@@ -271,6 +271,8 @@ def test_refresh_reuses_render_and_refuses_bad_rows(
     cut = _episode(train)
     cut["messages"][1]["untrainable"] = True
     good = _episode(train)
+    over_budget = deepcopy(good)
+    over_budget["messages"][-1]["content"] = "x" * 1536
     write_jsonl(
         path,
         [
@@ -278,6 +280,7 @@ def test_refresh_reuses_render_and_refuses_bad_rows(
             bad,
             cut,
             invalid_mask,
+            over_budget,
             good,
             deepcopy(good),
             _episode(dev),
@@ -302,11 +305,13 @@ def test_refresh_reuses_render_and_refuses_bad_rows(
     data = json.loads(report.read_text())
     assert error.value.code == 2 and not out.exists()
     assert data["verdict"] == "skip" and data["rows_kept_after_lineage_bound"] == 1
-    assert len(graded) == 2
+    assert len(graded) == 3
+    assert data["budget_drops"] == {"max_turns": 0, "rollout_max_tokens": 1, "rollout_max_episode_tokens": 0}
     assert data["drops"] == {
         "trajectory does not carry its manifest prompt": 1,
         "episode contains an untrainable turn": 1,
         "episode failed track mask, prefix or length check": 1,
+        "episode exceeded frozen generation budget": 1,
         "duplicate solution or per-item cap reached": 1,
         "item is on the dev split, not train": 1,
         "item is on the final split, not train": 1,
@@ -559,6 +564,7 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
             pytest.fail(f"{line}\n{exc}")
     assert trained == {"sft.py", "grpo/environmental.py", "grpo/offline.py"}
     assert {"scripts.tread.export_checkpoint", "tread_quant.traces", "tread_quant.general.summary"} <= modules
+    assert "scripts.tread.dev_budget" in modules
     assert ("bash", "scripts/tread/score_model.sh") in tool_calls
 
 

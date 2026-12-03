@@ -381,7 +381,7 @@ def test_gpt_oss_upstream_harmony_differs_from_halo(episodes, gpt_oss, goldens, 
             with subtests.test(turn=key):
                 ids = _harmony_prompt(harmony, encoding, [m.to_dict() for m in history], tools)
                 halo = goldens["gpt_oss"][key]
-                assert next(i for i, (a, b) in enumerate(zip(halo, ids, strict=False)) if a != b) == 274
+                assert next(i for i, (a, b) in enumerate(zip(halo, ids, strict=False)) if a != b) == 289
     history = episodes["tools"]
     diagnostic = [m.to_dict() for m in history]
     for entry, message in zip(diagnostic, history, strict=True):

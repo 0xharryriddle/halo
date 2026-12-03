@@ -25,6 +25,8 @@ from tread_quant.store import read_jsonl, write_jsonl
 from tread_quant.teacher import (
     DEFAULT_BASE_URL,
     DEFAULT_MODEL,
+    TEACHER_MAX_EPISODE_TOKENS,
+    TEACHER_MAX_TURN_TOKENS,
     OpenAITransport,
     ReplayTransport,
     TeacherAbort,
@@ -32,7 +34,7 @@ from tread_quant.teacher import (
     collect,
     select_items,
 )
-from tread_quant.traces import ANALYSIS_CONTENT, MAX_SFT_TOKENS, TRACKS, TraceRenderer, build, bundle, render_check
+from tread_quant.traces import ANALYSIS_CONTENT, TRACKS, TraceRenderer, build, bundle, render_check
 
 
 @pytest.fixture(scope="module")
@@ -283,7 +285,7 @@ def test_paid_transport_counts_retries_and_does_not_expose_error_body(
             collect(OpenAITransport(sdk), env, select_items(dataset), out, options)
     stats = json.loads((out / "teacher_funnel.json").read_text())
     assert (stats["attempted"], stats["api_errors"], stats["input_tokens"]) == (1, 3, 0)
-    assert stats["unconfirmed_usd_reserved"] == float(Decimal(3 * (131_072 + MAX_SFT_TOKENS)) / 1_000_000)
+    assert stats["unconfirmed_usd_reserved"] == float(Decimal(3 * (131_072 + TEACHER_MAX_TURN_TOKENS)) / 1_000_000)
     (attempt,) = read_jsonl(out / "teacher_episodes.jsonl")
     assert attempt["api_retries"] == 2
     assert not sandbox.opened
@@ -364,6 +366,45 @@ def test_turn_cap_matches_environment(dataset, tokenizer_dir, tmp_path):
     assert (episode["status"], episode["turns"], stats["accepted"]) == ("incomplete", cap, 0)
 
 
+@pytest.mark.parametrize("finish", ["answer", "tool"])
+def test_teacher_caps_requests_and_keeps_a_complete_episode_at_the_storage_ceiling(
+    dataset, tokenizer_dir, tmp_path, finish
+):
+    (item,) = select_items(dataset, max_items=1)
+    script = get_family(item.family).reference(item.variant).render(item)
+    last = (
+        _reply(content=canonical_message(item)) if finish == "answer" else _reply(calls=[_call("more", "list_files")])
+    )
+    replies = iter(
+        [
+            (_reply(calls=[_call("save", "write_file", path="solution.py", content=script)]), 4086),
+            (_reply(calls=[_call("ls", "list_files")]), 4096),
+            (_reply(calls=[_call("check", "run_solution")]), 4096),
+            (last, 10),
+        ]
+    )
+    caps = []
+
+    class Fixture:
+        live = False
+
+        def complete(self, **request):
+            caps.append(request["max_completion_tokens"])
+            reply, completion = next(replies)
+            return {**reply, "usage": {"prompt_tokens": 100, "completion_tokens": completion}}
+
+    out = tmp_path / "out"
+    result = collect(Fixture(), _env(dataset), [item], out, TeacherOptions(tokenizer=tokenizer_dir))
+    assert caps == [TEACHER_MAX_TURN_TOKENS] * 3 + [10]
+    assert result["output_tokens"] == TEACHER_MAX_EPISODE_TOKENS == 12_288
+    (episode,) = read_jsonl(out / "teacher_episodes.jsonl")
+    assert episode["status"] == ("accepted" if finish == "answer" else "incomplete")
+    _, *saved = read_jsonl(out / "teacher_traces.jsonl")
+    assert len(saved) == (1 if finish == "answer" else 0)
+    if saved:
+        assert saved[0]["stats"]["completion_tokens"] == 12_288
+
+
 class _ConcurrentFixture:
     live = False
 
@@ -401,7 +442,7 @@ def test_concurrent_maximum_usage_is_reserved_before_dispatch(tokenizer_dir, tmp
     generate(data, "train", 4, ["signal-timing"])
     manifest = data / "train.manifest.jsonl"
     transport = _ConcurrentFixture(overlap=True, maximum=True)
-    cap = Decimal(5 * (100 + MAX_SFT_TOKENS)) / 1_000_000
+    cap = Decimal(5 * (100 + TEACHER_MAX_TURN_TOKENS)) / 1_000_000
     options = TeacherOptions(
         tokenizer=tokenizer_dir,
         concurrency=4,
@@ -419,7 +460,7 @@ def test_concurrent_maximum_usage_is_reserved_before_dispatch(tokenizer_dir, tmp
     episodes = list(read_jsonl(out / "teacher_episodes.jsonl"))
     assert len(episodes) == funnel["attempted"]
     assert sum(e["input_tokens"] for e in episodes) == funnel["input_tokens"] == 500
-    assert sum(e["output_tokens"] for e in episodes) == funnel["output_tokens"] == 5 * MAX_SFT_TOKENS
+    assert sum(e["output_tokens"] for e in episodes) == funnel["output_tokens"] == 5 * TEACHER_MAX_TURN_TOKENS
 
 
 def test_concurrent_fixture_has_same_funnel_as_serial_replay(tokenizer_dir, tmp_path):

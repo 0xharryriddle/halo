@@ -61,7 +61,19 @@ VERDICT_KEY = (
 # Per episode, so concurrent episodes on one environment instance each work in their own session.
 _ACTIVE_SESSION: ContextVar = ContextVar("tread_quant_active_session", default=None)
 
-SYSTEM_PROMPT = """You are a quantitative research engineer. Each task gives you data files in your workspace and \
+_DEFAULT_MAX_TURNS = 6
+_DEFAULT_MAX_TOOL_CALLS_PER_TURN = 1
+
+
+def _format_task_limits(max_turns: int, max_tool_calls_per_turn: int) -> str:
+    turns = "turn" if max_turns == 1 else "turns"
+    calls = "one tool call" if max_tool_calls_per_turn == 1 else f"at most {max_tool_calls_per_turn} tool calls"
+    return f"You have at most {max_turns} {turns}, with {calls} per turn."
+
+
+_DEFAULT_TASK_LIMITS = _format_task_limits(_DEFAULT_MAX_TURNS, _DEFAULT_MAX_TOOL_CALLS_PER_TURN)
+SYSTEM_PROMPT = (
+    """You are a quantitative research engineer. Each task gives you data files in your workspace and \
 asks for a research script, `solution.py`, and a final answer.
 
 Work in the workspace with the tools: read and write files, run shell commands and Python, and run your solution the \
@@ -71,6 +83,9 @@ and your final answer. A solution that is not saved in the workspace earns nothi
 
 Follow the task's conventions exactly. When the data cannot support a requested result, say so in the final answer \
 in the form the task gives instead of inventing a value."""
+    + "\n\n"
+    + _DEFAULT_TASK_LIMITS
+)
 
 # Runs solution.py as `python solution.py [stage]` from a clean out/, as the grader does. For the predict stage, the
 # fit stage's out/fit.json is committed to state/fit.json first, as the grader commits it.
@@ -135,7 +150,8 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
     The Modal workspace image includes NumPy and pandas unless an image is supplied in ``sandbox_options``.
     ``train_trajectory_dir`` optionally records structured trajectories of train items to absolute scratch storage."""
 
-    DEFAULT_MAX_TURNS = 24
+    DEFAULT_MAX_TURNS = _DEFAULT_MAX_TURNS
+    DEFAULT_MAX_TOOL_CALLS_PER_TURN = _DEFAULT_MAX_TOOL_CALLS_PER_TURN
     # Per-tool shaping off: the episode's reward is the oracle verdict, exactly 0 or 1. Halo's default pays each
     # successful call, capped at one paid call per turn, which could out-earn a solved task here.
     DEFAULT_TOOL_SUCCESS_REWARD = 0.0
@@ -184,9 +200,18 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         self._trajectory_file: Path | None = None
         self._trajectory_lock = Lock()
 
-        super().__init__(
-            tool_registry=build_tools(code_timeout), system_prompt=system_prompt or SYSTEM_PROMPT, **kwargs
-        )
+        kwargs.setdefault("max_tool_calls_per_turn", self.DEFAULT_MAX_TOOL_CALLS_PER_TURN)
+        super().__init__(tool_registry=build_tools(code_timeout), **kwargs)
+        assert self.max_tool_calls_per_turn is not None
+        actual_limit = _format_task_limits(self.max_turns, self.max_tool_calls_per_turn)
+        prompt = system_prompt or SYSTEM_PROMPT
+        if prompt.startswith(SYSTEM_PROMPT):
+            # The eval launcher appends methodology to the default prompt verbatim.
+            self.system_prompt = (
+                SYSTEM_PROMPT.removesuffix(_DEFAULT_TASK_LIMITS) + actual_limit + prompt[len(SYSTEM_PROMPT) :]
+            )
+        else:
+            self.system_prompt = f"{prompt}\n\n{actual_limit}"
 
     def _load_manifest(self, manifest: str | list[str]) -> Manifest:
         if isinstance(manifest, str):

@@ -56,7 +56,7 @@ lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_up_proj, down_proj]
 merge_expert_lora_on_save: true
 
 environment_type: tread_quant
-max_turns: 24
+max_turns: 6
 context_fields: [item_id]
 dataset: data/tread_quant/train.jsonl
 eval_strategy: "no"
@@ -89,10 +89,8 @@ request_timeout: 600.0  # initial value, unmeasured
 max_retries: 1
 episode_timeout: 1800.0  # initial value, unmeasured
 rollout_stop_tokens: ["<|call|>"]
-rollout_max_tokens: 8192  # initial value, unmeasured
-rollout_max_answer_tokens: 4096  # initial value, unmeasured
-rollout_reasoning_end_token: "<|end|><|start|>assistant<|channel|>final<|message|>"
-rollout_max_episode_tokens: 16384  # initial value, unmeasured
+rollout_max_tokens: 2048
+rollout_max_episode_tokens: 6144
 use_chunked_grpo_logprobs: true
 routing_replay: rollout
 enable_prefetch: true
@@ -112,7 +110,7 @@ early_stop_on_skipped_updates: true
 num_generations: 8
 scale_rewards: batch
 drop_degenerate_groups: true
-mask_truncated_completions: true
+mask_truncated_completions: false
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 8  # initial value, unmeasured; 8 episodes per rank, one whole generation group
 learning_rate: 3.0e-06  # Halo's GPT-OSS environmental LoRA value; unmeasured on Tread-Quant

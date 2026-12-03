@@ -266,14 +266,25 @@ def test_local_bundle_and_worker_score_one_json_line(tmp_path, monkeypatch, caps
         assert json.loads(env["HALO_EVAL_EXTRA_BODY"]) == {"seed": 17}
         assert json.loads(options["--env_kwargs"])["manifest"] == str(manifest)
         assert Path(options["--training_config"]).is_file()
-        rows = [{"type": "meta", "env_type": "tread_quant", "split": "final", "num_samples": 1}]
+        rows = [
+            {
+                "type": "meta",
+                "env_type": "tread_quant",
+                "split": "final",
+                "num_samples": 1,
+                "max_turns": int(options["--max_turns"]),
+            }
+        ]
         for i, row in enumerate(records):
             rows.append(
                 {
                     "type": "episode",
                     "id": row["item_id"],
                     "sample_index": 0,
+                    "done": True,
+                    "truncated": False,
                     "info": {
+                        "completed": True,
                         "episode_invalid": i == 1,
                         "tread_quant_verdict": {
                             "family": row["family"],
@@ -326,7 +337,18 @@ def test_local_bundle_and_worker_score_one_json_line(tmp_path, monkeypatch, caps
         "trap": 1 / 2,
         "twin": 0,
     }
-    assert json.loads((out / "seed-17.summary.json").read_text())["schema"] == "tread-eval-summary/1"
+    summary = json.loads((out / "seed-17.summary.json").read_text())
+    assert summary["schema"] == "tread-eval-summary/1"
+    assert summary["end_reasons"] == [
+        {
+            "arm": "model",
+            "seed": 17,
+            "final_answer": 3,
+            "output_budget_exhausted": 0,
+            "turn_cap": 0,
+            "invalid_or_error": 1,
+        }
+    ]
 
 
 if __name__ == "__main__":

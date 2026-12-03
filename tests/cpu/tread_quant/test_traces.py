@@ -11,13 +11,25 @@ from transformers import PreTrainedTokenizerFast
 
 from halo.environments.rollouts.eval_runner import serialize_trajectory, write_trajectories_jsonl
 from tests.common.repo import REPO_ROOT
+from tests.common.tokenizers import load_cached_tokenizer
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
+from tread_quant.budgets import EpisodeBudget, load_budget_preregistration
 from tread_quant.families import get_family
 from tread_quant.generate import generate
 from tread_quant.halo_env import TreadQuantEnvironment, tool_schemas
 from tread_quant.selfcheck import canonical_message
 from tread_quant.store import Manifest, read_jsonl, write_jsonl
-from tread_quant.traces import build, bundle, final_message, written_solution
+from tread_quant.traces import (
+    TRACKS,
+    TraceRenderer,
+    budget_violations,
+    build,
+    bundle,
+    final_message,
+    render_assistant_turn_lengths,
+    training_messages,
+    written_solution,
+)
 
 _ids = count()
 
@@ -158,6 +170,55 @@ def test_bundle_uses_both_replay_floors(tmp_path, qwen_tokenizer_dir, replay_siz
         with pytest.raises(ValueError, match=expected):
             bundle([path], out, 0, True, tokenizer=qwen_tokenizer_dir)
         assert not out.exists()
+
+
+def test_bundle_counts_each_exclusion_before_the_replay_floor(tmp_path, qwen_tokenizer_dir):
+    def row(name, sizes, source="research"):
+        messages = []
+        for size in sizes:
+            messages.extend(
+                ({"role": "user", "content": "prompt context " * 10}, {"role": "assistant", "content": "x" * size})
+            )
+        return {"item_id": name, "messages": messages, "source": source}
+
+    # Byte-level fixture: one token per x, plus the rendered stop token.
+    records = [
+        row("boundary", [1535] * 3),
+        row("too-many", [1] * 7),
+        row("long-turn", [1536]),
+        row("long-episode", [1535] * 3 + [1]),
+        row("multiple", [1536] * 7),
+        row("replay", [1535] * 3, "replay:fixture"),
+    ]
+    path, out = tmp_path / "mixed.jsonl", tmp_path / "sft"
+    write_jsonl(path, records)
+    report = bundle([path], out, 0, True, tokenizer=qwen_tokenizer_dir, min_replay_share=0.5)
+    assert report["budget_dropped"] == 4
+    assert report["budget_drops"] == {"max_turns": 2, "rollout_max_tokens": 2, "rollout_max_episode_tokens": 2}
+    assert list(load_from_disk(out)["train"]["item_id"]) == ["boundary", "replay"]
+    assert report["replay_episode_share"] == report["replay_token_share"] == 0.5
+
+
+@pytest.mark.parametrize("track,family", [("ft-gpt-oss", "gpt-oss"), ("ft-hf", "qwen")])
+def test_student_render_counts_generated_reasoning_and_not_prompt_or_tool_tokens(track, family):
+    spec = TRACKS[track]
+    load_cached_tokenizer(spec.model)
+    renderer = TraceRenderer(spec.model, spec.chat_template, spec.marker, spec.packing, local_only=True)
+    harmony = family == "gpt-oss"
+    call = _call("list_files")["tool_calls"][0]
+    messages = [
+        {"role": "user", "content": "very long prompt " * 3000},
+        {"role": "assistant", "content": "", "thinking": "check inputs " * 1200, "tool_calls": [call]},
+        {"role": "tool", "name": "list_files", "tool_call_id": call["id"], "content": "many files " * 3000},
+        {"role": "assistant", "content": "Done."},
+    ]
+    normalized = training_messages(messages, drop_reasoning=not harmony)
+    tools = tool_schemas()
+    lengths = render_assistant_turn_lengths(renderer.tokenizer, normalized, tools, harmony=harmony)
+    budget = load_budget_preregistration().families[family]
+    assert len(lengths) == 2 and lengths[-1] < 20
+    assert budget_violations(lengths, budget) == (("rollout_max_tokens",) if harmony else ())
+    assert not budget_violations(lengths, EpisodeBudget(2, max(lengths), sum(lengths)))
 
 
 if __name__ == "__main__":

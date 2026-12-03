@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from itertools import islice
 from pathlib import Path
@@ -48,13 +48,16 @@ from tread_quant.openai_compat import (
 )
 from tread_quant.runner import script_digest
 from tread_quant.store import Manifest, allowed, read_jsonl
-from tread_quant.traces import MAX_SFT_TOKENS, TRACKS, TraceRenderer, render_check, training_messages, written_solution
+from tread_quant.traces import TRACKS, TraceRenderer, render_check, training_messages, written_solution
 
 # https://docs.tokenfactory.nebius.com/ai-models-inference/json
 DEFAULT_MODEL = "openai/gpt-oss-120b"
 GPT_OSS_RENDER = TRACKS["ft-gpt-oss"]
 STUDENT_MODEL = GPT_OSS_RENDER.model
 GPT_OSS_CONTEXT_TOKENS = 131_072
+# Twice the largest student turn cap leaves room for the teacher to finish its reasoning and tool call.
+TEACHER_MAX_TURN_TOKENS = 4_096
+TEACHER_MAX_EPISODE_TOKENS = 12_288
 MAX_ATTEMPTS = 4
 MAX_CONCURRENCY = 8
 
@@ -200,24 +203,28 @@ class _Meter:
         self.spend = SpendMeter(self.options.max_usd, self.funnel, self.secret, "Teacher")
         self.limit = RequestLimit(
             self.options.prompt_token_bound or GPT_OSS_CONTEXT_TOKENS,
-            MAX_SFT_TOKENS,
+            TEACHER_MAX_TURN_TOKENS,
             self.options.price_in_per_m or Decimal(0),
             self.options.price_out_per_m or Decimal(0),
         )
 
     def complete(self, transport: TeacherTransport, episode: _Episode, tools: list[dict]) -> TurnGeneration:
+        remaining = TEACHER_MAX_EPISODE_TOKENS - episode.usage.output_tokens
+        limit = replace(self.limit, output_bound=min(self.limit.output_bound, remaining))
         request = {
             "model": self.options.model,
             "messages": episode.step.observation,
             "tools": tools,
             "tool_choice": "auto",
             "reasoning_effort": self.options.reasoning_effort,
-            "max_completion_tokens": MAX_SFT_TOKENS,
+            "max_completion_tokens": limit.output_bound,
             "n": 1,
             "stream": False,
         }
         try:
-            reply = self.spend.complete(transport, request, self.limit, episode.usage, backoff=sleep)
+            reply = self.spend.complete(transport, request, limit, episode.usage, backoff=sleep)
+            if reply["usage"]["completion_tokens"] > limit.output_bound:
+                raise TeacherAbort("Teacher response exceeded the requested completion-token limit; payload withheld")
             return self._turn(episode, reply)
         except BaseException:
             self.spend.stop()
@@ -264,9 +271,13 @@ def _renderable_episode(episode: _Episode, tools: list[dict], renderer: TraceRen
     )
     if report["rows_with_problems"]:
         return "render_check_failed", None
-    if report["tokens"]["max"] > MAX_SFT_TOKENS:
-        return "row_too_long", None
-    record.update(type="episode", id=episode.item.item_id, index=episode.index, sample_index=episode.attempt - 1)
+    record.update(
+        type="episode",
+        id=episode.item.item_id,
+        index=episode.index,
+        sample_index=episode.attempt - 1,
+        stats={"completion_tokens": episode.usage.output_tokens},
+    )
     return "accepted", record
 
 
@@ -415,7 +426,12 @@ def _collect(
                     futures = [pool.submit(meter.complete, transport, episode, tools) for episode in batch]
                     turns = (future.result() for future in futures)
                 for episode, turn in zip(batch, turns, strict=True):
-                    (episode.step,) = env.step(episode.ids, [turn.text], [step_context_from_generation(None, turn)])
+                    exhausted = episode.usage.output_tokens >= TEACHER_MAX_EPISODE_TOKENS
+                    (episode.step,) = env.step(
+                        episode.ids, [turn.text], [step_context_from_generation(None, turn, last_turn=exhausted)]
+                    )
+                    if exhausted and not episode.step.done:
+                        (episode.step,) = env.finalize_truncated(episode.ids)
                     if not episode.step.done:
                         continue
                     status, record = _disposition(episode, tools, meter, renderer)
