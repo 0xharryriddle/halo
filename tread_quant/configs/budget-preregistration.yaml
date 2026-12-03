@@ -1,0 +1,16 @@
+version: 1
+families:
+  gpt-oss:
+    max_turns: 6
+    rollout_max_tokens: 2048
+    rollout_max_episode_tokens: 6144
+  qwen:
+    max_turns: 6
+    rollout_max_tokens: 1536
+    rollout_max_episode_tokens: 4608
+raise_rule:
+  split: dev
+  max_raises: 1
+  exhaustion_threshold_percent: 10
+  episode_budget_multiplier: 1.5
+  serving_window: 12288

@@ -3,17 +3,27 @@
 import json
 import random
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import fmean
 from typing import TypedDict
 
+from halo.environments.episodes.episode_keys import (
+    COMPLETED_KEY,
+    EPISODE_ERROR_KEY,
+    EPISODE_INVALID_KEY,
+    OUTPUT_BUDGET_EXHAUSTED_KEY,
+    SANDBOX_FAULT_INFRA,
+    SANDBOX_FAULT_KEY,
+)
+from halo.environments.rollouts.eval_runner import GENERATION_ERROR_KEY
 from tread_quant.items import CLEAN_TWIN, DEV, FINAL, TRAP
 from tread_quant.store import read_jsonl
 
 VARIANTS = (TRAP, "twin")
+END_REASONS = ("final_answer", OUTPUT_BUDGET_EXHAUSTED_KEY, "turn_cap", "invalid_or_error")
 
 
 class Arm(TypedDict):
@@ -29,7 +39,7 @@ class EvalItem:
     pair_id: str
 
 
-def _load_items(paths: Sequence[Path], split: str) -> dict[str, EvalItem]:
+def load_eval_items(paths: Sequence[Path], split: str) -> dict[str, EvalItem]:
     items = {}
     worlds: dict[str, tuple[str, int]] = {}
     variants: dict[str, set[str]] = defaultdict(set)
@@ -55,21 +65,52 @@ def _load_items(paths: Sequence[Path], split: str) -> dict[str, EvalItem]:
     return items
 
 
-def _load_verdicts(path: Path, items: Mapping[str, EvalItem], split: str) -> dict[str, bool | None]:
-    """None is infrastructure-invalid, including a Halo error that lost its trajectory (and its error text)."""
+def episode_end_reason(row: dict, max_turns: int) -> str:
+    """Classify the terminal event, not whether a final answer earned a reward."""
+    info = row.get("info") or {}
+    if (
+        row.get(GENERATION_ERROR_KEY) is not None
+        or row.get("error")
+        or info.get(EPISODE_INVALID_KEY)
+        or EPISODE_ERROR_KEY in info
+        or SANDBOX_FAULT_KEY in info
+        or row.get("done") is not True
+    ):
+        return "invalid_or_error"
+    if info.get(COMPLETED_KEY) is True and row.get("truncated") is False:
+        return "final_answer"
+    if row.get("truncated") is True:
+        if info.get(OUTPUT_BUDGET_EXHAUSTED_KEY) is True:
+            return OUTPUT_BUDGET_EXHAUSTED_KEY
+        turns = (row.get("stats") or info.get("eval_stats") or {}).get("generations")
+        if turns is None:
+            turns = sum(m.get("role") == "assistant" for m in row.get("messages") or [])
+        if type(turns) is int and turns >= max_turns:
+            return "turn_cap"
+    return "invalid_or_error"
+
+
+def load_eval_episodes(path: Path, items: Mapping[str, EvalItem], split: str) -> tuple[dict, Iterator[dict]]:
+    """Return the metadata and validated iterator for a complete one-sample eval file."""
     rows = read_jsonl(path)
     meta = next(rows, {})
     expected = {"type": "meta", "env_type": "tread_quant", "split": split, "num_samples": 1}
     if any(meta.get(key) != value for key, value in expected.items()):
         raise ValueError(f"{path}: expected one Tread-Quant sample per {split} item")
-    verdicts = {}
+    if type(meta.get("max_turns")) is not int or meta["max_turns"] <= 0:
+        raise ValueError(f"{path}: expected Halo metadata with a positive max_turns")
+    return meta, _validated_episodes(path, rows, items)
+
+
+def _validated_episodes(path, rows, items):
+    seen = set()
     for row in rows:
         item_id = row.get("id")
         if (
             not isinstance(item_id, str)
             or row.get("type") != "episode"
             or row.get("sample_index") != 0
-            or item_id in verdicts
+            or item_id in seen
         ):
             raise ValueError(f"{path}: unexpected or duplicate episode for {item_id!r}")
         if item_id not in items:
@@ -77,7 +118,28 @@ def _load_verdicts(path: Path, items: Mapping[str, EvalItem], split: str) -> dic
         info = row.get("info") or {}
         if info.get("tread_quant_item_id", item_id) != item_id:
             raise ValueError(f"{path}: trajectory item ID disagrees with row {item_id}")
-        if row.get("generation_error") is not None or row.get("error") or info.get("episode_invalid") or not info:
+        seen.add(item_id)
+        yield row
+    if seen != items.keys():
+        raise ValueError(f"{path}: item set differs from the manifest ({len(items.keys() - seen)} missing)")
+
+
+def _load_verdicts(path: Path, items: Mapping[str, EvalItem], split: str) -> tuple[dict[str, bool | None], dict]:
+    """None is infrastructure-invalid, including a Halo error that lost its trajectory (and its error text)."""
+    meta, rows = load_eval_episodes(path, items, split)
+    verdicts = {}
+    ends: dict[str, int] = dict.fromkeys(END_REASONS, 0)
+    for row in rows:
+        item_id = row["id"]
+        info = row.get("info") or {}
+        ends[episode_end_reason(row, meta["max_turns"])] += 1
+        if (
+            row.get(GENERATION_ERROR_KEY) is not None
+            or row.get("error")
+            or info.get(EPISODE_INVALID_KEY)
+            or info.get(SANDBOX_FAULT_KEY) == SANDBOX_FAULT_INFRA
+            or not info
+        ):
             verdicts[item_id] = None
             continue
         item = items[item_id]
@@ -94,9 +156,7 @@ def _load_verdicts(path: Path, items: Mapping[str, EvalItem], split: str) -> dic
         ):
             raise ValueError(f"{path}: missing or inconsistent Tread-Quant verdict for {item_id}")
         verdicts[item_id] = verdict["reward"] == 1
-    if verdicts.keys() != items.keys():
-        raise ValueError(f"{path}: item set differs from the manifest ({len(items.keys() - verdicts.keys())} missing)")
-    return verdicts
+    return verdicts, ends
 
 
 def _cells(arm: str, families: Sequence[str], seeds: Sequence[int], items: Mapping[str, EvalItem], scores: Mapping):
@@ -202,9 +262,10 @@ def summarize(
         raise ValueError("bootstrap_draws must be positive and 'all' is reserved for pooled results")
     if set(trajectories) != {(name, seed) for name in names for seed in seeds}:
         raise ValueError("expected exactly one trajectory file per arm and sampling seed")
-    items = _load_items(manifests, split)
+    items = load_eval_items(manifests, split)
     families = sorted(set(families) | {item.family for item in items.values()})
-    scores = {key: _load_verdicts(path, items, split) for key, path in trajectories.items()}
+    per_run = {key: _load_verdicts(path, items, split) for key, path in trajectories.items()}
+    scores = {key: verdicts for key, (verdicts, _) in per_run.items()}
     return {
         "schema": "tread-eval-summary/1",
         "created_utc": datetime.now(UTC).isoformat(),
@@ -212,6 +273,7 @@ def summarize(
         "seeds": list(seeds),
         "arms": [{key: arm[key] for key in ("name", "model", "prompt_sha256")} for arm in arms],
         "families": families,
+        "end_reasons": [{"arm": name, "seed": seed, **per_run[name, seed][1]} for name in names for seed in seeds],
         "cells": [cell for name in names for cell in _cells(name, families, seeds, items, scores)],
         "paired": [
             row

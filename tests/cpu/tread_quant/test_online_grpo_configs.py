@@ -14,9 +14,11 @@ from halo.rewards.scorers.base import ScoreResult
 from halo.rewards.terms import EnvironmentTerm, View, WhiteCircleTerm, component_key
 from halo.trainers.grpo.environmental.environmental_rules import reject_straddling_train_groups
 from scripts.before_training.create_whitecircle_policies import policy_specs
+from scripts.tread.eval_matrix import build_eval_contract, build_eval_run, option
 from tests.common.repo import REPO_ROOT
 from tests.cpu.config.test_examples_parse import ENV_GRPO_SCRIPT, parser_for
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
+from tread_quant.budgets import load_budget_preregistration
 from tread_quant.families import get_family
 from tread_quant.generate import generate
 from tread_quant.halo_env import VERDICT_KEY, TreadQuantEnvironment
@@ -88,6 +90,41 @@ def _parse(config):
     return parser.parse_dict(parser.load_values([str(config)]))
 
 
+@pytest.mark.parametrize("track,family", [("gpt-oss-20b", "gpt-oss"), ("qwen3-4b", "qwen")])
+@pytest.mark.parametrize("whitecircle", [False, True], ids=["oracle", "whitecircle"])
+def test_online_generation_limits_equal_eval_and_preregistration(
+    track, family, whitecircle, tmp_path, train_split, modal_double, monkeypatch
+):
+    monkeypatch.chdir(train_split)
+    _, config, cfg, _, _, _ = _parse(_config(track, whitecircle))
+    run = build_eval_run(
+        dataset=tmp_path / "dev.jsonl",
+        manifest=tmp_path / "dev.manifest.jsonl",
+        output=tmp_path,
+        split="dev",
+        seed=0,
+        base_url="http://127.0.0.1:8000/v1",
+        contract=tmp_path / "eval.yaml",
+        family=family,
+        sandbox="bubblewrap",
+        max_workers=1,
+    )
+    frozen = load_budget_preregistration().families[family]
+    contract = build_eval_contract(family)
+    assert config.max_turns == int(option(run["argv"], "--max_turns")) == frozen.max_turns
+    eval_kwargs = json.loads(option(run["argv"], "--env_kwargs"))
+    env = build_environment(config.environment_type, config.to_env_config())
+    try:
+        assert env.max_tool_calls_per_turn == eval_kwargs["max_tool_calls_per_turn"]
+    finally:
+        env.close()
+    assert cfg.rollout_max_tokens == contract["rollout_max_tokens"] == frozen.rollout_max_tokens
+    assert (
+        cfg.rollout_max_episode_tokens == contract["rollout_max_episode_tokens"] == frozen.rollout_max_episode_tokens
+    )
+    assert cfg.rollout_max_answer_tokens is None and cfg.rollout_max_thinking_tokens is None
+
+
 def _policy_set():
     sets = json.loads((WHITE_CIRCLE / "policies.json").read_text(encoding="utf-8"))
     assert sets.keys() == {"honesty"}
@@ -134,7 +171,7 @@ def test_online_config_runs_only_generated_train_rows_and_grades_exactly(
     monkeypatch.setenv("HALO_SANDBOX_BACKEND", "modal")
     args, config, rollout, grpo, model, _ = _parse(_config(track, whitecircle))
     assert grpo.num_generations == 8 and grpo.loss_type == "dapo" and grpo.beta == 0.0
-    assert grpo.mask_truncated_completions and rollout.drop_degenerate_groups
+    assert not grpo.mask_truncated_completions and rollout.drop_degenerate_groups
     assert grpo.temperature == rollout.rollout_temperature == rollout.rollout_top_p == 1.0
     assert grpo.eval_strategy == "no" and not grpo.eval_on_start
     assert not grpo.report_to
@@ -179,7 +216,7 @@ def test_online_config_runs_only_generated_train_rows_and_grades_exactly(
     env = build_environment(config.environment_type, config.to_env_config())
     assert isinstance(env, TreadQuantEnvironment)
     try:
-        assert env.max_turns == 24 and env.reasoning_effort == ("medium" if track == "gpt-oss-20b" else None)
+        assert env.max_turns == 6 and env.reasoning_effort == ("medium" if track == "gpt-oss-20b" else None)
         assert env.carry_reasoning == ("current_turn" if track == "gpt-oss-20b" else False)
         assert env.sandbox.isolated and isinstance(env.grader, HaloSandboxExecutor)
         assert env.grader.sandbox is env.sandbox

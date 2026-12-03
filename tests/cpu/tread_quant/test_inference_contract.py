@@ -10,10 +10,16 @@ from openai import AsyncOpenAI
 from transformers.utils import chat_template_utils
 
 from halo.entrypoints.eval_contract import TrainingContract
-from halo.environments.rollouts.eval_runner import EVAL_STATS_KEY, resolve_eval_extra_body, run_episode
+from halo.environments.rollouts.eval_runner import (
+    EVAL_STATS_KEY,
+    resolve_eval_extra_body,
+    run_episode,
+    serialize_trajectory,
+)
 from scripts.tread.eval_matrix import build_eval_contract, build_eval_run, build_vllm_command
 from tests.common.tokenizers import load_cached_tokenizer
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
+from tread_quant.evalsum import episode_end_reason
 from tread_quant.generate import generate
 from tread_quant.halo_env import TreadQuantEnvironment, tool_schemas
 from tread_quant.store import read_jsonl
@@ -162,6 +168,21 @@ def test_family_sampler_and_seeds_reach_the_http_body(wire, sampler, effort, tem
         assert body.get("chat_template_kwargs") == template_kwargs and body.get("stop_token_ids") == stops
         assert body["min_p"] == 0.0 and body["repetition_penalty"] == 1.0
         assert body["tools"] == tool_schemas()
+
+
+@pytest.mark.parametrize("wire", ["gpt-oss", "qwen"], indirect=True)
+@pytest.mark.parametrize("generation_budget", [False, True])
+def test_episode_terminal_events_use_the_halo_budget_stamp(wire, generation_budget):
+    family, play = wire
+    cap = build_eval_contract(family)["rollout_max_tokens"]
+    call = {"id": "call-list", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}
+    tokens = cap - 1 if generation_budget else 1
+    turns = 3 if generation_budget else 6
+    request, traj = asyncio.run(play([({"content": None, "tool_calls": [call]}, "tool_calls", tokens)] * turns))
+    assert len(request) == turns and traj.done and traj.truncated and traj.total_reward == 0
+    assert episode_end_reason(serialize_trajectory(traj), 6) == (
+        "output_budget_exhausted" if generation_budget else "turn_cap"
+    )
 
 
 def test_eval_harmony_prompt_tokens_do_not_follow_wall_clock(monkeypatch):

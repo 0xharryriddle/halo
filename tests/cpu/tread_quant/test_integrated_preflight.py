@@ -321,7 +321,8 @@ def test_profile_constructs_and_masks_replayed_training_turns(
         assert host._rollout_routing_replay is (family == "gpt-oss")
         assert (host._routing_injector.num_ep_layers if host._routing_injector else 0) == int(family == "gpt-oss")
         if family == "gpt-oss":
-            assert host._rollout_stop_token_ids == [200012] and host._forced_close_ids
+            assert host._rollout_stop_token_ids == [200012]
+        assert host._forced_close_ids is None
         assert rollout.sync_weights_every_n_steps == 1 and rollout.drop_degenerate_groups
         reject_unsyncable_config(
             model.config,
@@ -359,7 +360,9 @@ def test_profile_constructs_and_masks_replayed_training_turns(
         stacked = host._stack_rows(rows * grpo.num_generations, CPU)
         valid = torch.ones(grpo.num_generations, dtype=torch.bool)
         for last_reward, expected in ((result.total_reward, 0), (0.0, 3 * grpo.num_generations)):
-            group.rollout_results[-1] = replace(result, total_reward=last_reward)
+            assert result.trajectory is not None
+            cutoff = replace(result.trajectory, truncated=True) if last_reward == 0 else result.trajectory
+            group.rollout_results[-1] = replace(result, total_reward=last_reward, trajectory=cutoff)
             shaped = torch.arange(grpo.num_generations, dtype=torch.float32)
             _, _, advantages = host._step_advantages(shaped, group, 0, grpo.num_generations, "train")
             assert advantages.any()
@@ -620,6 +623,18 @@ def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
     assert destination == output / "eval_summary.json"
     summary = json.loads(destination.read_text())
     assert summary["schema"] == "tread-eval-summary/1" and summary["seeds"] == [0, 1, 2]
+    assert summary["end_reasons"] == [
+        {
+            "arm": arm,
+            "seed": seed,
+            "final_answer": 4,
+            "output_budget_exhausted": 0,
+            "turn_cap": 0,
+            "invalid_or_error": 0,
+        }
+        for arm in ("raw-base", "prompted-base", "trained")
+        for seed in (0, 1, 2)
+    ]
     receipt = json.loads((output / "eval-plan.json").read_text())
     arms = receipt["arm_receipts"]
     assert set(arms) == {"raw-base", "prompted-base", "trained"}

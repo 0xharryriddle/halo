@@ -24,7 +24,7 @@ lora_alpha: 64
 lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
 
 environment_type: tread_quant
-max_turns: 24
+max_turns: 6
 context_fields: [item_id]
 dataset: data/tread_quant/train.jsonl
 eval_strategy: "no"
@@ -45,8 +45,8 @@ rollout_actor_budget: 4  # initial value, unmeasured
 rollout_connection_timeout: 180.0
 request_timeout: 300.0  # initial value, unmeasured
 episode_timeout: 1800.0  # initial value, unmeasured
-rollout_max_tokens: 4096  # initial value, unmeasured for environmental GRPO
-rollout_max_episode_tokens: 12288  # initial value, unmeasured
+rollout_max_tokens: 1536
+rollout_max_episode_tokens: 4608
 use_chunked_grpo_logprobs: true  # initial choice for long completions, unmeasured
 rollout_temperature: 1.0
 temperature: 1.0
@@ -64,7 +64,7 @@ early_stop_on_skipped_updates: true
 num_generations: 8
 scale_rewards: batch
 drop_degenerate_groups: true
-mask_truncated_completions: true
+mask_truncated_completions: false
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 8  # initial value, unmeasured; 8 episodes per rank, one whole generation group
 learning_rate: 1.0e-06  # Halo's Qwen3-4B cookbook value; unmeasured on Tread-Quant
