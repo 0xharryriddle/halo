@@ -213,6 +213,7 @@ def run_code_contests_eval(args: argparse.Namespace) -> None:
                 num_samples=args.num_samples,
                 max_workers=args.max_workers,
                 collect_trajectories=bool(traj_path),
+                keep_reasoning=args.keep_reasoning,
             )
         )
     finally:

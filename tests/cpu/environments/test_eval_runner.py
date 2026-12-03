@@ -360,6 +360,24 @@ async def test_eval_records_the_reasoning_channel_without_writing_it_to_the_json
     assert "secret CoT" not in json.dumps(serialize_trajectory(traj))
 
 
+async def test_a_run_that_asks_for_the_reasoning_writes_it_where_a_chat_template_reads_it(monkeypatch):
+    """Supervised traces train on the reasoning, so ``--keep_reasoning`` opts into writing it; the opt-in puts it under
+    the keys the chat templates read, and the default still writes none."""
+    env = _tooled_env()
+    script = [chat_reply(answer="done", finish_reason="stop", completion_tokens=2, tool_calls=None, reasoning="CoT")]
+    monkeypatch.setattr(eval_runner, "chat_completion", scripted_chat(script))
+    rollout = RolloutConfig(model_name="m", temperature=0.0, max_tokens=16)
+    examples = [{"prompt": "q", "context": {}}]
+    (row,) = await collect_results(
+        env, examples, client=object(), rollout=rollout, collect_trajectories=True, keep_reasoning=True
+    )
+    (answer,) = [m for m in row["samples"][0]["trajectory"]["messages"] if m["role"] == "assistant"]
+    assert answer["thinking"] == answer["reasoning_content"] == "CoT"
+    traj = await _run_scripted_episode(env, [chat_reply(answer="done", reasoning="CoT")], monkeypatch)
+    assert "CoT" not in json.dumps(serialize_trajectory(traj))
+    assert serialize_trajectory(traj, include_reasoning=True)["messages"][-1]["thinking"] == "CoT"
+
+
 async def test_run_episode_reads_the_tool_schema_after_reset(monkeypatch):
     """An MCP environment registers its tools at the first reset, so an earlier read sends ``tools=None`` and scores
     a toolless episode as the model's failure."""
