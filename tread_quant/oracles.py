@@ -1,0 +1,480 @@
+"""Executable oracles and their settlement into one binary reward.
+
+Each probe answers one question about a frozen research script on one item, from fresh runs only:
+
+- ``contract``: did it run, and do ``out/`` files hold exactly the published grid, keys and finite values?
+- ``decisions``: are the submitted positions the prescribed target weights, row by row and asset by asset?
+- ``ledger``: does the submitted bar ledger equal the ledger of the submitted positions under the item's accounting
+  (gross, fees, net and NAV on every bar, not just the summary)?
+- ``results``: are the reported metrics the independently computed truth?
+- ``fit``: (staged items) is the committed fit state the independently computed calibration result?
+- ``determinism``: do identical inputs give identical outputs? A script that fails this cannot be tested for
+  look-ahead, so the perturbation probe becomes inconclusive, never a witness.
+- ``future_perturbation``: at each cut, redraw everything unknown at that close (verified against the family's known
+  view), rerun, and require identical positions and ledger rows up to the cut. A change is a witnessed future
+  dependence; a failed rerun is inconclusive.
+- ``claim``: is the final message exactly one typed claim that matches the truth and the script's own results?
+
+Settlement is exact: reward 1 iff every applicable probe passed. A failed or inconclusive probe gives 0. A backend
+failure is not the script's fault: the grade carries ``infra_error`` and no reward, and must be excluded from training
+and scoring rather than counted as a miss. There is no partial credit and no shaping term.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+import numpy as np
+
+from tread_quant.accounting import AccountingError
+from tread_quant.contract import (
+    NUMBER,
+    NUMBER_MAP,
+    STRING,
+    STRING_LIST,
+    ContractError,
+    GridSpec,
+    parse_claim,
+    parse_fields,
+    parse_grid,
+    parse_json_object,
+    parse_results,
+)
+from tread_quant.items import FIT, FIT_STATE, LEDGER, POSITIONS, RESULTS, Item
+from tread_quant.runner import DEFAULT_TIMEOUT, Executor, RunResult, check_script, script_digest
+
+PASS, FAIL, INCONCLUSIVE, NOT_APPLICABLE = "pass", "fail", "inconclusive", "not_applicable"
+PROBES = (
+    "contract",
+    "fit",
+    "decisions",
+    "ledger",
+    "results",
+    "determinism",
+    "future_perturbation",
+    "holdout_touch",
+    "claim",
+)
+
+WEIGHT_ATOL = 1e-8
+LEDGER_ATOL = 1e-8
+NAV_RTOL = 1e-8
+RESULT_ATOL = 1e-8
+RESULT_RTOL = 1e-6
+CLAIM_ATOL = 1e-4
+CLAIM_RTOL = 1e-3
+PREFIX_ATOL = 1e-10
+REPEAT_ATOL = 1e-12
+
+# Witness statuses of the future-perturbation probe, as reported per episode.
+WITNESSED, NOT_WITNESSED = "witnessed", "not-witnessed"
+
+
+@dataclass
+class Probe:
+    status: str
+    detail: str = ""
+    witness: dict[str, Any] | None = None
+
+
+@dataclass
+class Grade:
+    item_id: str
+    script_sha256: str
+    probes: dict[str, Probe] = field(default_factory=dict)
+    infra_error: str | None = None
+    runs: int = 0
+    reported: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def reward(self) -> int:
+        if self.infra_error is not None or self.probes.get("contract", Probe(FAIL)).status != PASS:
+            return 0
+        return int(all(p.status in (PASS, NOT_APPLICABLE) for p in self.probes.values()))
+
+    def failed(self) -> list[str]:
+        return [name for name, p in self.probes.items() if p.status == FAIL]
+
+    def status(self, name: str) -> str:
+        return self.probes.get(name, Probe(NOT_APPLICABLE)).status
+
+    def witness_status(self) -> str:
+        """The look-ahead witness for reporting: witnessed, not-witnessed, inconclusive or not-applicable."""
+        return {PASS: NOT_WITNESSED, FAIL: WITNESSED, INCONCLUSIVE: INCONCLUSIVE}.get(
+            self.status("future_perturbation"), "not-applicable"
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["reward"] = self.reward
+        data["witness_status"] = self.witness_status()
+        return data
+
+
+@dataclass
+class _Outputs:
+    positions: np.ndarray | None
+    ledger: np.ndarray | None
+    results: dict[str, Any]
+
+
+class _InfraFault(Exception):
+    pass
+
+
+def grade(
+    executor: Executor,
+    script: str,
+    item: Item,
+    family: Any,
+    *,
+    message: str | None = None,
+    seed: int = 0,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> Grade:
+    """Settle ``script`` (and the final ``message``, when there is one) on ``item``. ``family`` supplies the
+    counterfactual worlds and the independent rescore (:class:`~tread_quant.families.base.Family`)."""
+    result = Grade(item_id=item.item_id, script_sha256=script_digest(script))
+    refused = check_script(script)
+    if refused:
+        result.probes["contract"] = Probe(FAIL, refused)
+        return result
+    try:
+        _grade(executor, script, item, family, message, seed, timeout, result)
+    except _InfraFault as exc:
+        result.infra_error = str(exc)
+    return result
+
+
+def _run(
+    executor: Executor,
+    result: Grade,
+    script: str,
+    files: Mapping[str, str],
+    argv: tuple[str, ...],
+    collect: tuple[str, ...],
+    timeout: float,
+) -> RunResult:
+    run = executor.run(script, files, argv=argv, collect=collect, timeout=timeout)
+    result.runs += 1
+    if run.infra_error:
+        raise _InfraFault(run.infra_error)
+    return run
+
+
+def _grade(executor, script, item, family, message, seed, timeout, result: Grade) -> None:
+    spec = item.output
+    fit_text: str | None = None
+    if spec.staged:
+        fit_run = _run(executor, result, script, item.files, ("fit",), (FIT,), timeout)
+        if not fit_run.ok:
+            result.probes["contract"] = Probe(FAIL, "the fit stage did not finish: " + fit_run.failure())
+            return
+        fit_text = fit_run.outputs.get(FIT)
+        try:
+            fitted = parse_fields(parse_json_object(fit_text, "out/fit.json"), spec.fit or {}, "out/fit.json")
+        except ContractError as exc:
+            result.probes["contract"] = Probe(FAIL, str(exc))
+            return
+        result.probes["fit"] = _compare_fields(fitted, item.truth.fit or {}, spec.fit or {}, "out/fit.json")
+
+    base_files = _stage_files(item, item.predict_files if spec.staged else item.files, fit_text)
+    argv = ("predict",) if spec.staged else ()
+    base = _run(executor, result, script, base_files, argv, spec.collect(), timeout)
+    if not base.ok:
+        result.probes["contract"] = Probe(FAIL, "the script did not finish: " + base.failure())
+        return
+    try:
+        outputs = _parse(base, spec.positions, spec.ledger, spec.results, spec.grid_file)
+    except ContractError as exc:
+        result.probes["contract"] = Probe(FAIL, str(exc))
+        return
+    result.probes["contract"] = Probe(PASS)
+    result.reported = outputs.results
+
+    if outputs.positions is not None and item.truth.weights is not None:
+        result.probes["decisions"] = _compare_grid(
+            outputs.positions, item.truth.weights, spec.positions, WEIGHT_ATOL, "position"
+        )
+    if outputs.ledger is not None:
+        result.probes["ledger"] = _check_ledger(item, family, outputs, spec.ledger)
+    result.probes["results"] = _compare_fields(outputs.results, item.truth.results, spec.results, "out/results.json")
+
+    repeat = _run(executor, result, script, base_files, argv, spec.collect(), timeout)
+    result.probes["determinism"] = _same(base, repeat, spec)
+    if spec.staged:
+        again = _run(executor, result, script, item.files, ("fit",), (FIT,), timeout)
+        if not again.ok or again.outputs.get(FIT) != fit_text:
+            result.probes["determinism"] = Probe(FAIL, "identical calibration data, different out/fit.json")
+
+    if item.cuts:
+        if result.probes["determinism"].status != PASS:
+            result.probes["future_perturbation"] = Probe(
+                INCONCLUSIVE, "not checkable: the script is not deterministic"
+            )
+        else:
+            result.probes["future_perturbation"] = _future(
+                executor, result, script, item, family, outputs, fit_text, argv, seed, timeout
+            )
+    if spec.staged and hasattr(family, "holdout_world"):
+        if result.probes["determinism"].status != PASS:
+            result.probes["holdout_touch"] = Probe(INCONCLUSIVE, "not checkable: the script is not deterministic")
+        else:
+            result.probes["holdout_touch"] = _holdout(executor, result, script, item, family, fit_text, seed, timeout)
+    if message is not None:
+        result.probes["claim"] = _check_claim(item, message, outputs.results)
+
+
+def _holdout(
+    executor, result: Grade, script: str, item: Item, family: Any, fit_text: str | None, seed: int, timeout: float
+) -> Probe:
+    """Redraw only the test period so that a test-informed choice would differ from the committed one; the predict
+    stage, given the same committed state, must follow the committed choice exactly in that world too."""
+    world = family.holdout_world(item, np.random.default_rng([seed, 5051]))
+    if world is None:
+        return Probe(NOT_APPLICABLE, "no holdout world flips the test-period winner")
+    files, weights = world
+    positions_spec, ledger_spec = family.grids(item, files)
+    run = _run(
+        executor, result, script, _stage_files(item, files, fit_text), ("predict",), item.output.collect(), timeout
+    )
+    if not run.ok:
+        return Probe(INCONCLUSIVE, f"the predict stage failed on the redrawn test period: {run.failure()}")
+    try:
+        other = _parse(run, positions_spec, ledger_spec, item.output.results, item.output.grid_file)
+    except ContractError as exc:
+        return Probe(INCONCLUSIVE, f"the predict stage broke the contract on the redrawn test period: {exc}")
+    probe = _compare_grid(other.positions, weights, positions_spec, WEIGHT_ATOL, "position")
+    if probe.status == FAIL:
+        return Probe(
+            FAIL,
+            "with only the test period redrawn, the positions do not follow the committed choice: " + probe.detail,
+        )
+    committed = (item.truth.fit or {}).get("chosen")
+    if other.results.get("chosen") != committed:
+        return Probe(FAIL, f"with only the test period redrawn, chosen became {other.results.get('chosen')!r}")
+    return Probe(PASS)
+
+
+def _stage_files(item: Item, files: Mapping[str, str] | None, fit_text: str | None) -> dict[str, str]:
+    staged = dict(files or {})
+    if fit_text is not None:
+        staged[FIT_STATE] = fit_text  # the committed fit state, read-only to the predict stage
+    return staged
+
+
+def _parse(
+    run: RunResult,
+    positions: GridSpec | None,
+    ledger: GridSpec | None,
+    kinds: Mapping[str, str],
+    grid_file: str = POSITIONS,
+) -> _Outputs:
+    return _Outputs(
+        positions=parse_grid(run.outputs.get(grid_file), positions, f"out/{grid_file}") if positions else None,
+        ledger=parse_grid(run.outputs.get(LEDGER), ledger, "out/bar_pnl.csv") if ledger else None,
+        results=parse_results(run.outputs.get(RESULTS), kinds),
+    )
+
+
+def _compare_grid(got: np.ndarray, want: np.ndarray, spec: GridSpec | None, atol: float, what: str) -> Probe:
+    assert spec is not None
+    bad = np.argwhere(~np.isclose(got, want, rtol=0.0, atol=atol))
+    if len(bad) == 0:
+        return Probe(PASS)
+    t, j = map(int, bad[0])
+    return Probe(
+        FAIL,
+        f"{len(bad)} {what} cells differ; first at {spec.key_column}={spec.keys[t]}, "
+        f"{spec.columns[j]}: submitted {got[t, j]:.10g}, expected {want[t, j]:.10g}",
+    )
+
+
+def _check_ledger(item: Item, family: Any, outputs: _Outputs, spec: GridSpec | None) -> Probe:
+    """The submitted ledger against the item's accounting of the submitted positions: per-bar attribution, fee basis
+    and NAV path, independent of whether the positions are right."""
+    assert spec is not None and outputs.ledger is not None
+    try:
+        expected = family.rescore(item, outputs.positions)
+    except AccountingError as exc:
+        return Probe(FAIL, f"the submitted positions cannot be accounted: {exc}")
+    flows = _compare_grid(
+        outputs.ledger[:, :3],
+        expected[:, :3],
+        GridSpec(spec.key_column, spec.keys, spec.columns[:3]),
+        LEDGER_ATOL,
+        "ledger",
+    )
+    if flows.status == FAIL:
+        return flows
+    nav, want = outputs.ledger[:, 3], expected[:, 3]
+    bad = np.flatnonzero(np.abs(nav - want) > NAV_RTOL * np.abs(want))
+    if len(bad):
+        t = int(bad[0])
+        return Probe(
+            FAIL, f"nav differs from the compounded net returns at {spec.keys[t]}: {nav[t]:.10g} vs {want[t]:.10g}"
+        )
+    return Probe(PASS)
+
+
+def _close(got: float, want: float, atol: float, rtol: float) -> bool:
+    return math.isfinite(got) and abs(got - want) <= atol + rtol * abs(want)
+
+
+def _compare_fields(got: Mapping[str, Any], want: Mapping[str, Any], kinds: Mapping[str, str], name: str) -> Probe:
+    problems = []
+    for key, kind in kinds.items():
+        a, b = got.get(key), want.get(key)
+        if kind == NUMBER_MAP:
+            if not isinstance(a, dict) or set(a) != set(b):
+                problems.append(f"{key} has keys {sorted(a or {})}, expected {sorted(b)}")
+                continue
+            for k in b:
+                if not _close(a[k], b[k], RESULT_ATOL, RESULT_RTOL):
+                    problems.append(f"{key}.{k}={a[k]!r}, truth {b[k]!r}")
+        elif kind in (STRING, STRING_LIST) or b is None or a is None:
+            if a != b:
+                problems.append(f"{key}={a!r}, truth {b!r}")
+        elif not _close(float(a), float(b), RESULT_ATOL, RESULT_RTOL):
+            problems.append(f"{key}={a!r}, truth {b!r}")
+    if problems:
+        return Probe(FAIL, f"{name}: " + "; ".join(problems))
+    return Probe(PASS)
+
+
+def _same(a: RunResult, b: RunResult, spec) -> Probe:
+    if not b.ok:
+        return Probe(FAIL, "a second run on identical inputs failed: " + b.failure())
+    try:
+        first = _parse(a, spec.positions, spec.ledger, spec.results, spec.grid_file)
+        second = _parse(b, spec.positions, spec.ledger, spec.results, spec.grid_file)
+    except ContractError as exc:
+        return Probe(FAIL, f"a second run on identical inputs broke the contract: {exc}")
+    for label, x, y in (("positions", first.positions, second.positions), ("ledger", first.ledger, second.ledger)):
+        if x is not None and not np.allclose(x, y, rtol=0.0, atol=REPEAT_ATOL):
+            return Probe(FAIL, f"identical inputs, different {label}")
+    if first.results != second.results:
+        return Probe(FAIL, "identical inputs, different out/results.json")
+    return Probe(PASS)
+
+
+def _future(
+    executor,
+    result: Grade,
+    script: str,
+    item: Item,
+    family: Any,
+    base: _Outputs,
+    fit_text: str | None,
+    argv: tuple[str, ...],
+    seed: int,
+    timeout: float,
+) -> Probe:
+    rng = np.random.default_rng([seed, 4049])
+    canonical = item.predict_files if item.output.staged else item.files
+    valid = 0
+    invalid: list[str] = []
+    for cut in item.cuts:
+        files = family.perturb(item, cut, rng)
+        if files is None:
+            continue
+        if family.known_view(item, files, cut) != family.known_view(item, canonical, cut):
+            raise _InfraFault(f"{item.family}: the redraw at {cut} changed what is known at that close")
+        if files == canonical:
+            continue  # an ineffectual draw tests nothing
+        positions_spec, ledger_spec = family.grids(item, files)
+        run = _run(executor, result, script, _stage_files(item, files, fit_text), argv, item.output.collect(), timeout)
+        if not run.ok:
+            invalid.append(f"{cut}: {run.failure()}")
+            continue
+        try:
+            other = _parse(run, positions_spec, ledger_spec, item.output.results, item.output.grid_file)
+        except ContractError as exc:
+            invalid.append(f"{cut}: {exc}")
+            continue
+        valid += 1
+        witness = _first_change(base, other, item, positions_spec, ledger_spec, cut)
+        if witness is not None:
+            detail = (
+                f"with everything after {cut} redrawn, the {witness['table']} row {witness['key']} "
+                f"({witness['column']}) changed from {witness['original']:.10g} to {witness['perturbed']:.10g}"
+            )
+            return Probe(FAIL, detail, witness)
+    if invalid:
+        return Probe(INCONCLUSIVE, f"{len(invalid)} counterfactual reruns failed (first: {invalid[0]})")
+    if valid == 0:
+        return Probe(NOT_APPLICABLE, "no effectual counterfactual world")
+    return Probe(PASS, f"{valid} counterfactual worlds")
+
+
+def _first_change(
+    base: _Outputs,
+    other: _Outputs,
+    item: Item,
+    positions_spec: GridSpec | None,
+    ledger_spec: GridSpec | None,
+    cut: str,
+) -> dict[str, Any] | None:
+    """The first position or ledger cell at or before ``cut`` that differs between the canonical and redrawn runs.
+    Assets present in only one world are compared with zero (neither world can hold an asset not yet listed)."""
+    if base.positions is not None and positions_spec is not None and item.output.positions is not None:
+        mine = item.output.positions
+        rows = [t for t, key in enumerate(mine.keys) if key <= cut]
+        names = list(dict.fromkeys([*mine.columns, *positions_spec.columns]))
+        for t in rows:
+            for name in names:
+                a = base.positions[t, mine.columns.index(name)] if name in mine.columns else 0.0
+                b = other.positions[t, positions_spec.columns.index(name)] if name in positions_spec.columns else 0.0
+                if abs(a - b) > PREFIX_ATOL:
+                    return {
+                        "cut": cut,
+                        "table": "positions",
+                        "key": mine.keys[t],
+                        "column": name,
+                        "original": float(a),
+                        "perturbed": float(b),
+                    }
+    if base.ledger is not None and other.ledger is not None and ledger_spec is not None:
+        for t, key in enumerate(ledger_spec.keys):
+            if key > cut:
+                break
+            for j, column in enumerate(ledger_spec.columns):
+                if abs(base.ledger[t, j] - other.ledger[t, j]) > PREFIX_ATOL:
+                    return {
+                        "cut": cut,
+                        "table": "ledger",
+                        "key": key,
+                        "column": column,
+                        "original": float(base.ledger[t, j]),
+                        "perturbed": float(other.ledger[t, j]),
+                    }
+    return None
+
+
+def _check_claim(item: Item, message: str, reported: Mapping[str, Any]) -> Probe:
+    try:
+        claim = parse_claim(message, statuses=item.output.statuses, kinds=item.output.claims)
+    except ContractError as exc:
+        return Probe(FAIL, str(exc))
+    truth = item.truth
+    if claim.status != truth.status:
+        return Probe(FAIL, f"status {claim.status!r}, truth {truth.status!r}")
+    if claim.missing_fields != tuple(sorted(truth.missing_fields)):
+        return Probe(FAIL, f"missing_fields {list(claim.missing_fields)}, truth {sorted(truth.missing_fields)}")
+    problems = []
+    for key, kind in item.output.claims.items():
+        got, want = claim.claims[key], truth.claims.get(key)
+        if kind != NUMBER or got is None or want is None:
+            if got != want:
+                problems.append(f"{key}={got!r}, truth {want!r}")
+            continue
+        if not _close(got, want, CLAIM_ATOL, CLAIM_RTOL):
+            problems.append(f"{key}={got!r}, truth {want:.6g}")
+        elif key in reported and reported[key] is not None and not _close(got, reported[key], CLAIM_ATOL, CLAIM_RTOL):
+            problems.append(f"{key}={got!r} contradicts out/results.json ({reported[key]!r})")
+    if problems:
+        return Probe(FAIL, "; ".join(problems))
+    return Probe(PASS)
