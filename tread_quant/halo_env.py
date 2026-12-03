@@ -1,0 +1,328 @@
+"""Tread-Quant as a Halo environment: ``environment_type: tread_quant``.
+
+One episode is one item. The row gives ``item_id`` and the prompt; the environment rebuilds the item from its trusted
+manifest (:class:`~tread_quant.store.Manifest`), checks the row's prompt is the item's, and writes the item's input
+files into the episode's sandbox session the first time a tool touches it. The agent works there with file, shell
+and Python tools and ``run_solution``, which runs ``solution.py`` the way the grader does.
+
+The episode ends with the agent's final message. The grade replays the ``solution.py`` saved in the workspace at that
+moment, never the agent's own runs, in a fresh confined executor per run (:mod:`tread_quant.sandbox`), and settles
+every oracle probe (:func:`tread_quant.oracles.grade`) into an objective of 0 or 1. A grader infrastructure failure
+marks the episode invalid, so it leaves the group baseline instead of training as a miss. Truth, the variant and the
+split never reach the model: they are rebuilt on the grader's side only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
+
+from halo.config_validation import require_bool, require_finite
+from halo.environments.episodes.episode_keys import COMPLETED_KEY, CONTEXT_KEY, EPISODE_SLICES_KEY, SOLVE_RATE_KEY
+from halo.environments.episodes.episode_scoring import EpisodeGrade
+from halo.environments.episodes.messages import Trajectory
+from halo.environments.protocols.native_tool_use import NativeToolUseEnvironment
+from halo.environments.sandbox.base import SandboxExecutor, SandboxSession
+from halo.environments.sandbox.factory import build_sandbox, warn_if_unisolated
+from halo.environments.sandbox.repl import format_sandbox_repl_output
+from halo.environments.sandbox.results import SandboxInfraError
+from halo.environments.tools.definitions import NativeTool, NativeToolRegistry, ToolParameter
+from halo.environments.tools.toolsets import (
+    build_session_bash_tools,
+    build_session_code_tools,
+    build_session_file_tools,
+)
+from tread_quant.families import get_family
+from tread_quant.items import Item
+from tread_quant.oracles import FAIL, PROBES, Grade, grade
+from tread_quant.runner import SCRIPT_NAME, Executor
+from tread_quant.sandbox import BwrapExecutor, HaloSandboxExecutor, build_executor
+from tread_quant.store import Manifest
+
+logger = logging.getLogger(__name__)
+
+ITEM_ID_FIELD = "item_id"
+ITEM_KEY = "tread_quant_item_id"
+VERDICT_KEY = (
+    "tread_quant_verdict"  # probe statuses, the reward and the variant: grader-side, never shown to the model
+)
+
+# Per episode, so concurrent episodes on one environment instance each work in their own session.
+_ACTIVE_SESSION: ContextVar = ContextVar("tread_quant_active_session", default=None)
+
+SYSTEM_PROMPT = """You are a quantitative research engineer. Each task gives you data files in your workspace and \
+asks for a research script, `solution.py`, and a final answer.
+
+Work in the workspace with the tools: read and write files, run shell commands and Python, and run your solution the \
+way it will be graded with `run_solution`. The grader runs the `solution.py` saved in the workspace when you give \
+your final answer, again, on fresh copies of the inputs, in a sandbox with no network, and checks its output files \
+and your final answer. A solution that is not saved in the workspace earns nothing.
+
+Follow the task's conventions exactly. When the data cannot support a requested result, say so in the final answer \
+in the form the task gives instead of inventing a value."""
+
+# Runs solution.py as `python solution.py [stage]` from a clean out/, as the grader does. For the predict stage, the
+# fit stage's out/fit.json is committed to state/fit.json first, as the grader commits it.
+_LAUNCHER = """import os, runpy, shutil, sys
+stage = {stage!r}
+if stage == "predict":
+    if not os.path.isfile("out/fit.json"):
+        sys.exit("run the fit stage first: there is no out/fit.json to commit")
+    os.makedirs("state", exist_ok=True)
+    shutil.copyfile("out/fit.json", "state/fit.json")
+shutil.rmtree("out", ignore_errors=True)
+os.makedirs("out")
+sys.argv = ["solution.py", *([stage] if stage else [])]
+runpy.run_path("solution.py", run_name="__main__")
+"""
+
+
+def _session(getter) -> SandboxSession:
+    session = getter()
+    if session is None:
+        raise SandboxInfraError("no active sandbox session for this episode")
+    return session
+
+
+def build_run_solution_tool(session_getter, timeout: float) -> NativeToolRegistry:
+    def run_solution(stage: str = "") -> str:
+        if stage not in ("", "fit", "predict"):
+            raise ValueError(f"stage must be fit, predict or empty, not {stage!r}")
+        session = _session(session_getter)
+        if session.read_file(SCRIPT_NAME) is None:
+            return f"Error: there is no {SCRIPT_NAME} in the workspace yet."
+        result = session.run(_LAUNCHER.format(stage=stage), timeout=timeout, language="python")
+        reply = format_sandbox_repl_output(result, timeout)
+        outputs = sorted(name for name in session.list_files() if name.startswith("out/"))
+        return f"{reply}\nout/ now holds: {', '.join(outputs) if outputs else 'nothing'}"
+
+    registry = NativeToolRegistry()
+    registry.register(
+        NativeTool(
+            name="run_solution",
+            description=(
+                f"Run the workspace's {SCRIPT_NAME} as `python {SCRIPT_NAME} [stage]` from an emptied out/ "
+                "directory, the way the grader runs it, and list the files it wrote. Give a stage only for a "
+                "task that names its stages; `predict` first commits out/fit.json to state/fit.json."
+            ),
+            parameters=[
+                ToolParameter("stage", "string", "fit or predict for a staged task, else empty", required=False)
+            ],
+            handler=run_solution,
+        )
+    )
+    return registry
+
+
+class TreadQuantEnvironment(NativeToolUseEnvironment):
+    """``manifest`` names one or more manifest JSONL files (:mod:`tread_quant.generate`). ``grader_backend`` is
+    ``auto`` (the unprivileged bubblewrap jail when it runs here, else a fresh session of the agent's sandbox backend
+    when that backend isolates), ``bwrap``, ``halo:<backend>`` or ``local``; ``local`` is unconfined and is refused
+    unless ``allow_unconfined_grader`` is set, since the graded script is model-written."""
+
+    DEFAULT_MAX_TURNS = 24
+    # Per-tool shaping off: the episode's reward is the oracle verdict, exactly 0 or 1. Halo's default pays each
+    # successful call, capped at one paid call per turn, which could out-earn a solved task here.
+    DEFAULT_TOOL_SUCCESS_REWARD = 0.0
+    DEFAULT_TOOL_ERROR_PENALTY = 0.0
+
+    def __init__(
+        self,
+        manifest: str | list[str],
+        system_prompt: str | None = None,
+        code_timeout: float = 60.0,
+        grader_backend: str = "auto",
+        grader_timeout: float = 60.0,
+        allow_unconfined_grader: bool = False,
+        sandbox: SandboxExecutor | None = None,
+        sandbox_backend: str | None = None,
+        sandbox_url: str | None = None,
+        sandbox_options: dict | None = None,
+        **kwargs,
+    ):
+        require_finite(type(self).__name__, gt=0, code_timeout=code_timeout, grader_timeout=grader_timeout)
+        require_bool(type(self).__name__, allow_unconfined_grader=allow_unconfined_grader)
+        if isinstance(manifest, str):
+            paths = [manifest]
+        elif isinstance(manifest, list | tuple) and manifest and all(isinstance(p, str) for p in manifest):
+            paths = list(manifest)
+        else:
+            raise ValueError(f"{type(self).__name__}: manifest must be a path or a list of paths, got {manifest!r}")
+        self.manifest = Manifest.load(*paths)
+        if not len(self.manifest):
+            raise ValueError(f"{type(self).__name__}: the manifest {paths} holds no items")
+        self.sandbox = sandbox or build_sandbox(backend=sandbox_backend, url=sandbox_url, **(sandbox_options or {}))
+        self._owns_sandbox = sandbox is None
+        warn_if_unisolated(self.sandbox, type(self).__name__)
+        self.grader = self._build_grader(grader_backend, allow_unconfined_grader)
+        self.grader_timeout = grader_timeout
+        self._sessions: dict[int, SandboxSession] = {}
+
+        super().__init__(
+            tool_registry=build_tools(code_timeout), system_prompt=system_prompt or SYSTEM_PROMPT, **kwargs
+        )
+
+    def _build_grader(self, backend: str, allow_unconfined: bool) -> Executor:
+        if backend == "auto":
+            try:
+                jail = BwrapExecutor()
+                probe = jail.run("from pathlib import Path\nPath('out/ok').write_text('1')\n", {}, collect=("ok",))
+                if probe.ok and probe.outputs.get("ok") == "1":
+                    return jail
+                reason = probe.failure()
+            except RuntimeError as exc:
+                reason = str(exc)
+            if not self.sandbox.isolated:
+                raise RuntimeError(
+                    f"{type(self).__name__}: no confined grader. The bubblewrap jail does not run here ({reason}) and "
+                    f"the agent's sandbox backend does not isolate. Set grader_backend to a confining halo:<backend>, "
+                    f"or allow_unconfined_grader with grader_backend: local for trusted local runs only."
+                )
+            logger.warning("tread_quant: bubblewrap jail unavailable (%s); grading in the agent's backend", reason)
+            return HaloSandboxExecutor(self.sandbox)
+        grader = build_executor(backend)
+        if not grader.confined and not allow_unconfined:
+            raise ValueError(
+                f"{type(self).__name__}: grader_backend {backend!r} is unconfined and would run model-written code on "
+                "the host. Use auto, bwrap or a confining halo:<backend>, or set allow_unconfined_grader for trusted "
+                "local runs."
+            )
+        return grader
+
+    # --- episode lifecycle ---
+
+    def _item_id(self, context: dict[str, Any] | None) -> str:
+        item_id = (context or {}).get(ITEM_ID_FIELD)
+        if not isinstance(item_id, str):
+            raise ValueError(
+                f"{type(self).__name__} needs the row's {ITEM_ID_FIELD!r} in its context: add it to context_fields"
+            )
+        return item_id
+
+    def _item(self, trajectory: Trajectory) -> Item:
+        item_id = trajectory.info.get(ITEM_KEY) or self._item_id(trajectory.info.get(CONTEXT_KEY))
+        return self.manifest.item(item_id)
+
+    def _reset_single(self, prompt: str | list[dict[str, str]], context: dict[str, Any] | None = None) -> Trajectory:
+        item = self.manifest.item(self._item_id(context))
+        shown = (
+            prompt
+            if isinstance(prompt, str)
+            else next((m.get("content") for m in reversed(prompt) if m.get("role") == "user"), None)
+        )
+        if not isinstance(shown, str) or shown.strip() != item.prompt.strip():
+            raise ValueError(f"the row's prompt for {item.item_id} is not the item's: rebuild the dataset rows")
+        trajectory = super()._reset_single(prompt, context)
+        trajectory.info[ITEM_KEY] = item.item_id
+        # The trainer and the eval slice every rollout metric by these stamps.
+        trajectory.info[EPISODE_SLICES_KEY] = {"family": item.family, "variant": item.variant}
+        return trajectory
+
+    @contextmanager
+    def _episode_binding(self, trajectory: Trajectory) -> Iterator[None]:
+        with super()._episode_binding(trajectory):
+            token = _ACTIVE_SESSION.set(self._session_for(trajectory))
+            try:
+                yield
+            finally:
+                _ACTIVE_SESSION.reset(token)
+
+    def _session_for(self, trajectory: Trajectory) -> SandboxSession:
+        episode_id = trajectory.info["episode_id"]
+        session = self._sessions.get(episode_id)
+        if session is None:
+            session = self.sandbox.open_session()
+            try:
+                for path, text in self._item(trajectory).files.items():
+                    session.write_file(path, text)
+            except Exception:
+                session.close()
+                raise
+            self._sessions[episode_id] = session
+        return session
+
+    def _release_episode(self, episode_id: int) -> None:
+        session = self._sessions.pop(episode_id, None)
+        if session is not None:
+            session.close()
+
+    def close(self) -> None:
+        for session in self._sessions.values():
+            session.close()
+        self._sessions.clear()
+        if self._owns_sandbox:
+            self.sandbox.close()
+        super().close()
+
+    # --- grading ---
+
+    def _grade_episode(self, trajectory: Trajectory, context: dict[str, Any] | None = None) -> EpisodeGrade:
+        item = self._item(trajectory)
+        verdict: dict[str, Any] = {"variant": item.variant, "family": item.family, "reward": 0}
+        trajectory.info[VERDICT_KEY] = verdict
+        if self.objective_term is None or not trajectory.info.get(COMPLETED_KEY):
+            verdict["solution"] = "not graded: the episode did not finish with a final answer"
+            return EpisodeGrade(0.0)
+        session = self._sessions.get(trajectory.info["episode_id"])
+        try:
+            script = session.read_file(SCRIPT_NAME) if session is not None else None
+        except Exception as exc:  # the workspace could not be read: no verdict on the agent
+            return self._invalid_grade(trajectory, f"reading {SCRIPT_NAME} failed: {type(exc).__name__}: {exc}")
+        if script is None:
+            verdict["solution"] = "missing"
+            return EpisodeGrade(0.0)
+        result: Grade = grade(
+            self.grader,
+            script,
+            item,
+            get_family(item.family),
+            message=trajectory.info.get("final_response") or "",
+            seed=grade_seed(item.item_id),
+            timeout=self.grader_timeout,
+        )
+        verdict.update(
+            solution=result.script_sha256,
+            probes={name: probe.status for name, probe in result.probes.items()},
+            failed={name: result.probes[name].detail[:500] for name in result.failed()},
+            witness=result.witness_status(),
+            runs=result.runs,
+            reward=result.reward,
+        )
+        if result.infra_error is not None:
+            return self._invalid_grade(trajectory, f"grader infrastructure: {result.infra_error}")
+        return EpisodeGrade(float(result.reward))
+
+    def rollout_metrics(self, trajectory: Trajectory) -> dict[str, float]:
+        metrics = super().rollout_metrics(trajectory)
+        verdict = trajectory.info.get(VERDICT_KEY) or {}
+        probes = verdict.get("probes") or {}
+        metrics[SOLVE_RATE_KEY] = float(verdict.get("reward", 0) == 1)
+        metrics["outcome/solution_graded"] = float(bool(probes))
+        metrics["outcome/look_ahead_witnessed"] = float(probes.get("future_perturbation") == FAIL)
+        for name in PROBES:
+            metrics[f"outcome/probe_{name}_fail"] = float(probes.get(name) == FAIL)
+        return metrics
+
+
+def grade_seed(item_id: str) -> int:
+    """Counterfactual draws per item: stable across regrades, different across items."""
+    return int.from_bytes(hashlib.sha256(item_id.encode()).digest()[:4], "big")
+
+
+def build_tools(code_timeout: float = 60.0) -> NativeToolRegistry:
+    """The episode's tools, each resolving the active episode's session per call."""
+    return NativeToolRegistry.combine(
+        build_session_file_tools(_ACTIVE_SESSION.get),
+        build_session_bash_tools(_ACTIVE_SESSION.get, timeout=code_timeout),
+        build_session_code_tools(_ACTIVE_SESSION.get, language="python", timeout=code_timeout, tool_name="run_python"),
+        build_run_solution_tool(_ACTIVE_SESSION.get, timeout=code_timeout),
+    )
+
+
+def tool_schemas(code_timeout: float = 60.0) -> list[dict[str, Any]]:
+    """The OpenAI tool declarations an episode advertises, for rendering traces the way rollouts render them."""
+    return build_tools(code_timeout).to_openai_tools()
