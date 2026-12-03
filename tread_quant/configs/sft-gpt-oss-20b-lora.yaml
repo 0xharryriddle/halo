@@ -1,0 +1,59 @@
+# Tread-Quant SFT: gpt-oss-20b, LoRA (r=64 on attention and experts), on verified traces.
+# Data: episodes collected with eval_env.py --keep_reasoning, kept by `python -m tread_quant.traces build` (verified
+#   train episodes only), then `python -m tread_quant.traces bundle --rows traces/sft.jsonl <replay rows>
+#   --out data/tread_quant/sft-gpt-oss`.
+# Render: Halo's harmony template, the one its gpt-oss recipes pass to vLLM, so training and serving render the same
+#   prompts. `python -m tread_quant.traces render-check --model openai/gpt-oss-20b --chat-template
+#   jinja-templates/gpt-oss/gpt-oss-harmony.jinja --marker "<|start|>assistant"` must report no problem: every call and
+#   the final answer train, no prompt or tool output does, the final answer sits on the final channel, and every served
+#   prompt is a token prefix of the training render (the checkpoint's own template fails this). Harmony
+#   writes a final turn on that channel only when it carries its reasoning, hence --keep_reasoning; a final without it
+#   is reported. gpt-oss-multiturn.jinja (the general SFT examples') trains no tool call.
+# Untested on a GPU. Launch: python scripts/training/sft.py tread_quant/configs/sft-gpt-oss-20b-lora.yaml
+
+# --- Model ---
+model_name_or_path: openai/gpt-oss-20b
+reset_sinks: false
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+
+# --- Dataset ---
+dataset:
+- data/tread_quant/sft-gpt-oss
+conversation_field: messages
+tools_field: tools
+assistant_message_template: <|start|>assistant
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+- gate_up_proj
+- down_proj
+merge_expert_lora_on_save: true
+
+# --- Sequence length and packing ---
+max_length: 16384
+packing: true
+
+# --- Training schedule ---
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+num_train_epochs: 2.0
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Output ---
+output_dir: checkpoints/tread-quant-sft-gpt-oss-20b-lora
+eval_strategy: steps
+eval_steps: 50
+save_steps: 50
+save_total_limit: 2
+save_only_model: true
+logging_steps: 1  # report_to stays at its default, none

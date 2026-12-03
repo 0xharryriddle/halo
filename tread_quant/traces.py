@@ -1,0 +1,470 @@
+"""Supervised traces from verified episodes, and a check that a chat template trains what rollouts emit.
+
+``build`` turns episode records (``eval_env.py --keep_reasoning`` trajectory JSONL, from any model or hosted teacher
+run through the ``tread_quant`` environment) into SFT rows. Without ``--keep_reasoning`` the trajectories carry no
+reasoning, and a gpt-oss final turn without reasoning renders off its final channel under Halo's harmony template,
+which ``render-check`` reports. An episode is kept only when all of these hold:
+
+- its item is on the train split of the given manifests (dev, final and fresh items never become targets);
+- it finished with a final answer, untruncated and not invalid, and the environment's verdict was reward 1;
+- the ``solution.py`` it graded is the content of its last ``write_file`` call, byte for byte (same digest), so the
+  trace shows the program that earned the reward;
+- regrading that program and final message now, under the current oracles in a confined executor, still gives 1.
+
+At most ``per_item`` distinct solutions are kept per item. Every drop is counted by reason in the report.
+
+``render-check`` renders rows with a tokenizer and chat template through Halo's SFT row tokenizer, labels them with
+Halo's own completion-span code, and checks that every assistant turn (its text, each call's name and the written
+program) is trained while no prompt or tool output is, that call arguments are not double-encoded, and that the final
+answer opens as the checkpoint's own template writes it.
+
+    python -m tread_quant.traces build --trajectories runs/*.jsonl --manifest data/tread_quant/train.manifest.jsonl \
+        --out traces/sft.jsonl --report traces/report.json
+    python -m tread_quant.traces render-check --rows traces/sft.jsonl --model openai/gpt-oss-20b \
+        --chat-template jinja-templates/gpt-oss/gpt-oss-harmony.jinja --marker "<|start|>assistant"
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+from typing import Any
+
+from tread_quant.families import get_family
+from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, grade_seed, tool_schemas
+from tread_quant.items import TRAIN
+from tread_quant.oracles import grade
+from tread_quant.runner import SCRIPT_NAME, script_digest
+from tread_quant.sandbox import build_executor
+from tread_quant.store import Manifest, StoreError, read_jsonl
+
+_KEPT_MESSAGE_KEYS = ("role", "tool_calls", "tool_call_id", "name", "thinking", "reasoning_content")
+
+
+def _function(call: dict[str, Any]) -> dict[str, Any]:
+    function = call.get("function")
+    return function if isinstance(function, dict) else call
+
+
+def _clean_message(message: dict[str, Any]) -> dict[str, Any]:
+    """The fields a chat template reads; empty optional fields are left out, ``content`` is always a string."""
+    clean = {key: message[key] for key in _KEPT_MESSAGE_KEYS if message.get(key) not in (None, "", [])}
+    clean["content"] = message.get("content") or ""
+    return clean
+
+
+def _arguments(call: dict[str, Any]) -> dict[str, Any] | None:
+    arguments = _function(call).get("arguments")
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments) if arguments.strip() else {}
+        except json.JSONDecodeError:
+            return None
+    return arguments if isinstance(arguments, dict) else None
+
+
+def _call_name(call: dict[str, Any]) -> str | None:
+    name = _function(call).get("name")
+    return name if isinstance(name, str) else None
+
+
+def written_solution(messages: list[dict[str, Any]]) -> str | None:
+    """The content of the last ``write_file`` call to ``solution.py``."""
+    content = None
+    for message in messages:
+        if message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            arguments = _arguments(call)
+            if (
+                _call_name(call) == "write_file"
+                and arguments
+                and arguments.get("path") in (SCRIPT_NAME, f"./{SCRIPT_NAME}")
+            ):
+                content = arguments.get("content")
+    return content if isinstance(content, str) else None
+
+
+def final_message(messages: list[dict[str, Any]]) -> str | None:
+    last = messages[-1] if messages else None
+    if last is None or last.get("role") != "assistant" or last.get("tool_calls"):
+        return None
+    return last.get("content") if isinstance(last.get("content"), str) else None
+
+
+def _episodes(paths: Iterable[str | Path]) -> Iterator[tuple[str, dict[str, Any], dict[str, Any]]]:
+    for path in paths:
+        meta: dict[str, Any] = {}
+        for record in read_jsonl(path):
+            if record.get("type") == "meta":
+                meta = record
+            elif record.get("type") == "episode":
+                yield str(path), meta, record
+
+
+def build(
+    trajectories: list[str | Path],
+    manifests: list[str | Path],
+    *,
+    per_item: int = 2,
+    grader_backend: str = "bwrap",
+    allow_unconfined_grader: bool = False,
+    grader_timeout: float = 60.0,
+    source: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    grader = build_executor(grader_backend)
+    if not grader.confined and not allow_unconfined_grader:
+        raise ValueError(f"grader backend {grader_backend!r} is unconfined; pass allow_unconfined_grader to use it")
+    manifest = Manifest.load(*manifests)
+    tools = json.dumps(tool_schemas(), sort_keys=True)
+    drops: Counter[str] = Counter()
+    kept_per_item: dict[str, set[str]] = defaultdict(set)
+    rows: list[dict[str, Any]] = []
+    seen = 0
+    for path, meta, record in _episodes(trajectories):
+        seen += 1
+        info = record.get("info") or {}
+        verdict = info.get(VERDICT_KEY) or {}
+        messages = record.get("messages") or []
+        item_id = info.get(ITEM_KEY) or record.get("id")
+        reason = _first_failure(record, info, verdict, messages)
+        if reason is None and not isinstance(item_id, str):
+            reason = "no item id"
+        if reason is None and item_id not in manifest:
+            reason = "item not in the given manifests"
+        if reason is not None or not isinstance(item_id, str):
+            drops[reason or "no item id"] += 1
+            continue
+        try:
+            item = manifest.item(item_id)
+        except StoreError:
+            drops["item could not be rebuilt from its manifest record"] += 1
+            continue
+        if item.split != TRAIN:
+            drops[f"item is on the {item.split} split, not train"] += 1
+            continue
+        solution = written_solution(messages)
+        if solution is None or script_digest(solution) != verdict.get("solution"):
+            drops["graded solution is not the last write_file of solution.py"] += 1
+            continue
+        digest = script_digest(solution)
+        if digest in kept_per_item[item_id] or len(kept_per_item[item_id]) >= per_item:
+            drops["duplicate solution or per-item cap reached"] += 1
+            continue
+        message = final_message(messages)
+        regrade = grade(
+            grader,
+            solution,
+            item,
+            get_family(item.family),
+            message=message,
+            seed=grade_seed(item_id),
+            timeout=grader_timeout,
+        )
+        if regrade.infra_error is not None:
+            drops["regrade hit a grader infrastructure failure"] += 1
+            continue
+        if regrade.reward != 1:
+            drops[f"regrade failed: {','.join(regrade.failed()) or 'inconclusive'}"] += 1
+            continue
+        kept_per_item[item_id].add(digest)
+        clean = [_clean_message(message) for message in messages]
+        rows.append(
+            {
+                "messages": clean,
+                "tools": tools,
+                "item_id": item_id,
+                "family": item.family,
+                "variant": item.variant,
+                "source": source or str(meta.get("model") or meta.get("served_model") or "unknown"),
+                "solution_sha256": digest,
+                "trace_sha256": hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).hexdigest(),
+                "lineage": {
+                    "file": Path(path).name,
+                    "index": record.get("index"),
+                    "sample": record.get("sample_index"),
+                },
+            }
+        )
+    report = {
+        "episodes_read": seen,
+        "rows_kept": len(rows),
+        "items_covered": len(kept_per_item),
+        "drops": dict(sorted(drops.items())),
+        "by_family": dict(Counter(row["family"] for row in rows)),
+        "by_variant": dict(Counter(row["variant"] for row in rows)),
+        "by_source": dict(Counter(row["source"] for row in rows)),
+        "per_item_cap": per_item,
+    }
+    return rows, report
+
+
+def _first_failure(record, info, verdict, messages) -> str | None:
+    if record.get("generation_error"):
+        return "generation error"
+    if info.get("episode_invalid"):
+        return "episode invalid"
+    if not record.get("done") or record.get("truncated"):
+        return "did not finish untruncated"
+    if not verdict:
+        return "no tread_quant verdict (not a tread_quant episode)"
+    if verdict.get("reward") != 1:
+        return "verdict reward 0"
+    if final_message(messages) is None:
+        return "no final assistant message"
+    return None
+
+
+# --- render check ---
+
+
+def render_check(
+    rows: list[dict[str, Any]], model: str, chat_template: str | None, marker: str, packing: bool = True
+) -> dict[str, Any]:
+    # Heavy, optional imports: only this command needs a tokenizer.
+    import torch  # noqa: PLC0415
+    from transformers import AutoConfig, AutoTokenizer  # noqa: PLC0415
+
+    from halo.data.completion_spans import (  # noqa: PLC0415
+        PACKED_SPAN_POLICY,
+        PADDED_SPAN_POLICY,
+        build_training_labels,
+        reject_untrainable_text_completions,
+        resolve_eos_token_ids,
+        resolve_span_bounds,
+    )
+    from halo.data.pipeline.text_rows import tokenize_training_row  # noqa: PLC0415
+
+    tokenizer = AutoTokenizer.from_pretrained(model)
+    builtin = AutoTokenizer.from_pretrained(model)  # the checkpoint's own template: how its pretraining wrote turns
+    if chat_template:
+        tokenizer.chat_template = Path(chat_template).read_text()
+    policy = PACKED_SPAN_POLICY if packing else PADDED_SPAN_POLICY
+    # The terminators SFT labels with: the tokenizer's, the model config's and the generation config's (gpt-oss's
+    # <|call|> is listed only there), as the SFT collator factory resolves them.
+    eos = resolve_eos_token_ids(tokenizer, AutoConfig.from_pretrained(model), _generation_config(model))
+    reject_untrainable_text_completions(tokenizer, marker, eos, policy, "tread_quant render check")
+    bounds = resolve_span_bounds(tokenizer, marker, eos)
+    problems: Counter[str] = Counter()
+    lengths: list[int] = []
+    examples: dict[str, str] = {}
+    openers: Counter[str] = Counter()
+    served_turns = served_mismatches = 0
+    flagged = 0
+    for row in rows:
+        # The SFT pipeline's own row tokenizer: its render, tool-argument handling and final-turn closer.
+        halo_row = {"messages": row["messages"], "tools": row.get("tools")}
+        ids = tokenize_training_row(halo_row, tokenizer, eos, conversation_field="messages", tools_field="tools")[
+            "input_ids"
+        ]
+        text = tokenizer.decode(ids)
+        lengths.append(len(ids))
+        labels = build_training_labels(
+            torch.tensor([ids]), tokenizer, marker, True, eos_token_ids=eos, span_policy=policy, span_bounds=bounds
+        )[0]
+        trained = _segments(tokenizer, ids, labels.tolist())
+        opener = _final_opener(text, marker, row["messages"])
+        openers[opener] += 1
+        failed = {name for name, ok in _row_checks(row["messages"], text, trained) if not ok}
+        turns, mismatches = _served_prefix_mismatches(tokenizer, row["messages"], row.get("tools"), ids)
+        served_turns, served_mismatches = served_turns + turns, served_mismatches + mismatches
+        if mismatches:
+            # The model trains on a history the server never shows it: e.g. a training template that writes the tool
+            # namespace or earlier reasoning differently from the template vLLM is given.
+            failed.add("served prompt is not a token prefix of the training render")
+        if chat_template:
+            native = tokenize_training_row(halo_row, builtin, eos, conversation_field="messages", tools_field="tools")
+            if _final_opener(builtin.decode(native["input_ids"]), marker, row["messages"]) != opener:
+                # A gpt-oss final written off its final channel (Halo's harmony template does this to a final turn
+                # with no reasoning) trains the model to answer in a form it never emits.
+                failed.add("final answer opens unlike the checkpoint's own template")
+        flagged += bool(failed)
+        for name in failed:
+            problems[name] += 1
+            examples.setdefault(name, row["item_id"])
+    lengths.sort()
+    return {
+        "model": model,
+        "chat_template": chat_template,
+        "marker": marker,
+        "span_policy": "packed" if packing else "padded",
+        "rows": len(rows),
+        "rows_with_problems": flagged,
+        "problems": dict(problems),
+        "first_item_per_problem": examples,
+        # How the final answer's turn opens, to compare with what the served model emits (a harmony final channel).
+        "final_answer_openers": dict(openers),
+        # Each assistant turn's served prompt (the same template over the history, with the generation prompt) must
+        # be a token prefix of the training render.
+        "served_prefix": {"assistant_turns": served_turns, "mismatches": served_mismatches},
+        "tokens": {
+            "p50": lengths[len(lengths) // 2] if lengths else 0,
+            "p95": lengths[int(len(lengths) * 0.95)] if lengths else 0,
+            "max": lengths[-1] if lengths else 0,
+        },
+    }
+
+
+def _served_prefix_mismatches(
+    tokenizer: Any, messages: list[dict[str, Any]], tools: Any, ids: list[int]
+) -> tuple[int, int]:
+    """Assistant turns, and those whose served prompt's token IDs are not a prefix of the training row's ``ids``. The
+    server renders the request's messages as sent (call arguments as JSON strings) with the generation prompt."""
+    schemas = json.loads(tools) if isinstance(tools, str) else tools
+    turns = mismatches = 0
+    for k, message in enumerate(messages):
+        if message.get("role") != "assistant":
+            continue
+        turns += 1
+        served = tokenizer.apply_chat_template(messages[:k], tools=schemas, tokenize=False, add_generation_prompt=True)
+        prefix = tokenizer(served, add_special_tokens=False)["input_ids"]
+        mismatches += ids[: len(prefix)] != prefix
+    return turns, mismatches
+
+
+def _generation_config(model: str):
+    from transformers import GenerationConfig  # noqa: PLC0415 — only the render check needs transformers
+
+    try:
+        return GenerationConfig.from_pretrained(model)
+    except OSError:  # a checkpoint without generation_config.json
+        return None
+
+
+def _final_opener(text: str, marker: str, messages: list[dict[str, Any]]) -> str:
+    """The rendered text from the final answer turn's marker to its content."""
+    answer = (final_message(messages) or "").strip()[:40]
+    end = text.rfind(answer) if answer else -1
+    start = text.rfind(marker, 0, end) if end >= 0 else -1
+    return text[start:end] if start >= 0 else "(not found)"
+
+
+def _segments(tokenizer, ids: list[int], labels: list[int]) -> list[str]:
+    segments, current = [], []
+    for token, label in zip(ids, labels, strict=True):
+        if label != -100:
+            current.append(token)
+        elif current:
+            segments.append(tokenizer.decode(current))
+            current = []
+    if current:
+        segments.append(tokenizer.decode(current))
+    return segments
+
+
+def _row_checks(messages: list[dict[str, Any]], text: str, trained: list[str]) -> Iterator[tuple[str, bool]]:
+    trained_text = "\n".join(trained)
+    yield "argument text double-encoded", '"{\\"' not in text
+    final = messages[-1] if messages and messages[-1].get("role") == "assistant" else None
+    reasoning = (final or {}).get("thinking") or ""
+    if reasoning.strip() and not final.get("tool_calls"):  # type: ignore[union-attr]
+        yield "final reasoning not trained", reasoning.strip()[:80] in trained_text
+    for message in messages:
+        role, content = message.get("role"), message.get("content") or ""
+        probe = content.strip()[:120]
+        if role == "assistant":
+            if probe:
+                yield "assistant text not trained", probe in trained_text
+            for call in message.get("tool_calls") or []:
+                yield "call name not trained", (_call_name(call) or "") in trained_text
+                code = (_arguments(call) or {}).get("content")
+                if isinstance(code, str) and code.strip():
+                    first = code.strip().splitlines()[0][:80]
+                    yield "written program not trained", first in trained_text
+        elif role in ("user", "tool", "system") and len(probe) >= 40:
+            yield f"{role} text trained", probe[:80] not in trained_text
+
+
+def bundle(
+    row_files: list[str | Path], out: str | Path, test_fraction: float = 0.05, drop_reasoning: bool = False
+) -> dict[str, int]:
+    """Save SFT rows as a ``train``/``test`` dataset Halo's loader reads. The split is by item (or by row for rows
+    without one), so no item's traces sit on both sides; ``tools`` stays one JSON string column. ``drop_reasoning``
+    removes the assistant reasoning, for a model whose template does not write it (Qwen3-4B-Instruct-2507)."""
+    from datasets import Dataset, DatasetDict  # noqa: PLC0415 — only this command needs the datasets library
+
+    if not 0 <= test_fraction < 1:
+        raise ValueError(f"test_fraction must be in [0, 1), got {test_fraction}")
+    splits: dict[str, list[dict[str, Any]]] = {"train": [], "test": []}
+    for path in row_files:
+        for row in read_jsonl(path):
+            if not isinstance(row.get("messages"), list):
+                raise ValueError(f"{path}: a row without a messages list")
+            key = str(row.get("item_id") or json.dumps(row["messages"], sort_keys=True))
+            bucket = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big") / 2**64
+            tools = row.get("tools")
+            messages = row["messages"]
+            if drop_reasoning:
+                messages = [
+                    {k: v for k, v in m.items() if k not in ("thinking", "reasoning_content")} for m in messages
+                ]
+            splits["test" if bucket < test_fraction else "train"].append(
+                {
+                    "messages": json.dumps(messages),
+                    "tools": tools if isinstance(tools, str) or tools is None else json.dumps(tools),
+                    "item_id": row.get("item_id"),
+                    "source": row.get("source"),
+                }
+            )
+    DatasetDict({name: Dataset.from_list(rows) for name, rows in splits.items()}).save_to_disk(str(out))
+    return {name: len(rows) for name, rows in splits.items()}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="tread_quant.traces", description="Verified SFT traces and render checks.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    b = commands.add_parser("build")
+    b.add_argument("--trajectories", nargs="+", required=True)
+    b.add_argument("--manifest", nargs="+", required=True)
+    b.add_argument("--out", required=True)
+    b.add_argument("--report", required=True)
+    b.add_argument("--per-item", type=int, default=2)
+    b.add_argument("--grader", default="bwrap")
+    b.add_argument("--allow-unconfined-grader", action="store_true")
+    b.add_argument("--source", default=None)
+    d = commands.add_parser("bundle")
+    d.add_argument("--rows", nargs="+", required=True, help="trace rows, then any replay rows in the same format")
+    d.add_argument("--out", required=True)
+    d.add_argument("--test-fraction", type=float, default=0.05)
+    d.add_argument("--drop-reasoning", action="store_true", help="for a model whose template writes no reasoning")
+    r = commands.add_parser("render-check")
+    r.add_argument("--rows", required=True)
+    r.add_argument("--model", required=True)
+    r.add_argument("--chat-template", default=None)
+    r.add_argument("--marker", required=True)
+    r.add_argument("--padded", action="store_true", help="check the padded span policy instead of the packed one")
+    r.add_argument("--limit", type=int, default=0)
+    args = parser.parse_args(argv)
+    if args.command == "build":
+        rows, report = build(
+            args.trajectories,
+            args.manifest,
+            per_item=args.per_item,
+            grader_backend=args.grader,
+            allow_unconfined_grader=args.allow_unconfined_grader,
+            source=args.source,
+        )
+        with open(args.out, "w", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(row, sort_keys=True) + "\n")
+        Path(args.report).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        return 0
+    if args.command == "bundle":
+        sys.stdout.write(json.dumps(bundle(args.rows, args.out, args.test_fraction, args.drop_reasoning)) + "\n")
+        return 0
+    rows = list(read_jsonl(args.rows))
+    if args.limit:
+        rows = rows[: args.limit]
+    report = render_check(rows, args.model, args.chat_template, args.marker, packing=not args.padded)
+    sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return 1 if report["problems"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
