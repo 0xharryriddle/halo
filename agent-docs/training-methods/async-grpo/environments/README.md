@@ -26,6 +26,7 @@ An episode ends when the environment reports it done, or at `max_turns`.
 | `codeforces` | `CodeContestsEnvironment` | same, graded by token comparison | 15 |
 | `mcp` | `NativeMCPClientEnvironment` | whatever the server advertises | 10 |
 | `tread_quant` | `TreadQuantEnvironment` | workspace file ops, `run_bash_command`, `run_python`, `run_solution` ([Tread-Quant](tasks/tread-quant.md)) | 24 |
+| `tread_general` | `TreadGeneralEnvironment` | `currency_rate`, `unit_converter`, `calendar_lookup`, `catalogue_search` (fixture lookups; general-capability panel in `tread_quant/general/`) | 10 |
 
 The last column is the class's own turn budget, which `max_turns: null` keeps.
 
@@ -39,6 +40,7 @@ Actors run environments on CPU and inherit the `ray start` daemon's environment,
 |---|---|
 | `code_contests`, `codeforces`, `swe` | A sandbox backend and a large `TMPDIR` ([Code Execution Sandboxes](sandbox.md)) |
 | `tread_quant` | A sandbox backend for the agent's workspace, and for grading either `bwrap` on `PATH` with unprivileged user namespaces or a confining sandbox backend ([Tread-Quant](tasks/tread-quant.md#grading)) |
+| `tread_general` | For grading the code-repair items, `bwrap` on `PATH` with unprivileged user namespaces or a confining sandbox backend (`grader_backend: halo:<backend>`); the lookup tools run in process |
 | `react_math`, `native_math`, `native_coding`, closed-book `exam_qa` | Nothing beyond the image (in-process tools) |
 | `react_search`, `qa_search`, `native_combined`, open-book `exam_qa` | Outbound network. `SERPER_API_KEY` / `BRAVE_API_KEY` / `TAVILY_API_KEY` / `KEENABLE_API_KEY` picks a keyed search backend, else keyless DuckDuckGo. `search_backend` names one instead ([QA Benchmarks](tasks/qa-benchmarks.md#configuration)) |
 | `mcp` | The preset's launcher on `PATH` (`npx`; `uvx` for `fetch`) and its credential. An SSE server needs only network to `server_url` |
