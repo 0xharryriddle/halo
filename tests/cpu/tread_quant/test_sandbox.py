@@ -81,3 +81,7 @@ def test_the_unconfined_executor_says_so():
     assert build_executor("local").confined is False
     with pytest.raises(ValueError, match="unknown executor backend"):
         build_executor("docker")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

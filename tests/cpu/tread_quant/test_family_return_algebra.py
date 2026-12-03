@@ -14,8 +14,6 @@ from tread_quant.items import CLEAN_TWIN, TRAIN, TRAP, Item
 from tread_quant.runner import LocalExecutor
 from tread_quant.selfcheck import admit
 
-pytestmark = pytest.mark.cpu
-
 SEEDS = (0, 4, 9)
 METRIC_GAP = 0.005
 
@@ -113,3 +111,7 @@ def test_wrong_return_basis_drawdown_and_annualisation_change_the_metrics(seed: 
 
     assert len(simple_returns) != 252
     assert abs(252 * mean(simple_returns) - expected["annual_return"]) > METRIC_GAP
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

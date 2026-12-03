@@ -1,0 +1,52 @@
+# Tread-Quant SFT: Qwen3-4B-Instruct-2507, LoRA (r=64 on every linear), on verified traces.
+# Data: `python -m tread_quant.traces build` (verified train episodes only), then `python -m tread_quant.traces bundle
+#   --rows traces/sft.jsonl <replay rows> --drop-reasoning --out data/tread_quant/sft-qwen3`: this model's template
+#   writes no reasoning, so a trace's reasoning would be dropped silently.
+# Render: the checkpoint's own template, which vLLM serves by default. `python -m tread_quant.traces render-check
+#   --model Qwen/Qwen3-4B-Instruct-2507 --marker "<|im_start|>assistant\n"` must report no problem: every call and the
+#   final answer train, and no prompt or tool output does.
+# Untested on a GPU. Launch: python scripts/training/sft.py tread_quant/configs/sft-qwen3-4b-lora.yaml
+
+# --- Model ---
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+
+# --- Dataset ---
+dataset:
+- data/tread_quant/sft-qwen3
+conversation_field: messages
+tools_field: tools
+assistant_message_template: "<|im_start|>assistant\n"
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+- gate_proj
+- up_proj
+- down_proj
+
+# --- Sequence length and packing ---
+max_length: 16384
+packing: true
+
+# --- Training schedule ---
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+num_train_epochs: 2.0
+learning_rate: 2.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Output ---
+output_dir: checkpoints/tread-quant-sft-qwen3-4b-lora
+eval_strategy: steps
+eval_steps: 50
+save_steps: 50
+save_total_limit: 2
+save_only_model: true
+logging_steps: 1  # report_to stays at its default, none

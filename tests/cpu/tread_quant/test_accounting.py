@@ -52,3 +52,7 @@ def test_the_summary_statistics_follow_their_stated_formulas():
         sharpe(np.array([0.01, 0.01]), 252)
     np.testing.assert_allclose(simple_returns(np.array([[10.0], [11.0]]))[1], [0.1])
     assert norm_sf(10.0) == pytest.approx(7.619853024160527e-24)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -92,11 +92,12 @@ A score left with no sample reads `nan`.
 
 `--save_trajectories <path.jsonl>` records the full run; `--trajectory_dir <folder>`, which it excludes, auto-names one file per run: `<model>__<env_type>__<split>.jsonl`, or for the coding script `<model>__<adapter>__<split>__<language>.jsonl` plus `__<eval_protocol>` (other than `harness`) and any contest selection.
 
-Line 1 is a `meta` record of the run's contract: model, env type, dataset/config/split, effective `max_turns`, `rollout`, `training_config`, `system_prompt`, tool schemas, and for coding the adapter, contest `selection`, language, `eval_protocol`, effort and `env_grading`.
+Line 1 is a `meta` record of the run's contract: model, env type, dataset/config/split, effective `max_turns`, `keep_reasoning`, `rollout`, `training_config`, `system_prompt`, tool schemas, and for coding the adapter, contest `selection`, language, `eval_protocol`, effort and `env_grading`.
 
 Each later line is an `episode` addressed by `index` and `id`: `reward`, `success`, `generation_error`, `stats`, the messages, `reasoning_effort` and `info`.
 
 - `context`, the `_`-prefixed `info` fields (code contests' hidden tests and checker) and assistant chain-of-thought are stripped. Other `info` keys stay, so `exam_qa` keeps `expected_answer`.
+- `--keep_reasoning` keeps each assistant turn's chain-of-thought, under `thinking` and `reasoning_content` where the chat templates read it, for building supervised traces from the file. Leave it off for files you share.
 - Messages keep their `tool_calls`, which the re-grader replays; a call the engine cut stays as unrun `cut_tool_calls`, which it skips, its arguments decoded as training decodes them ([Cut tool calls](monitoring.md#cut-tool-calls)).
 - Each assistant turn under a reasoning cap keeps its `thinking_cap`, the run's cap (recorded on SGLang too, which does not enforce it; [Thinking-cap metric](reasoning.md#thinking-cap-metric)).
 - A turn counted under a resolved single-token reasoning close (a vLLM `--training_config` run with a reasoning cap, against a server started with `--return-tokens-as-token-ids`) also records `reasoning_tokens`, the reasoning it sampled.

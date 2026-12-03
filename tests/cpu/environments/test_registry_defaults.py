@@ -36,11 +36,18 @@ _ENV_KWARGS = {
     "react_search": {},
     "qa_search": {},
     "mcp": {},
+    # The smoke manifest ships with the package; grading locally is allowed only because no model runs here.
+    "tread_quant": {
+        "sandbox_backend": "local",
+        "manifest": str(REPO_ROOT / "tread_quant/fixtures/smoke.manifest.jsonl"),
+        "grader_backend": "local",
+        "allow_unconfined_grader": True,
+    },
 }
 
 # The turn budget each env class declares; absent means the base 10. Written out, since deriving it from the classes
 # the overview must describe would make the check agree with itself.
-_CLASS_DEFAULT_MAX_TURNS = {"code_contests": 15, "codeforces": 15, "swe": 20, "exam_qa": 8}
+_CLASS_DEFAULT_MAX_TURNS = {"code_contests": 15, "codeforces": 15, "swe": 20, "exam_qa": 8, "tread_quant": 24}
 
 # The environments whose reward grades only against ``context["answer"]``. Written out for the same reason.
 _REQUIRES_ANSWER = {"code_contests", "codeforces", "exam_qa", "qa_search", "react_math", "react_search", "swe"}

@@ -75,3 +75,7 @@ def test_the_fresh_split_never_writes_its_salt(tmp_path):
     text = "".join(path.read_text() for path in tmp_path.iterdir())
     assert "after-freeze" not in text
     assert summary["salt_sha256"] and json.loads((tmp_path / "fresh.summary.json").read_text())["split"] == "fresh"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

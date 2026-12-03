@@ -12,8 +12,6 @@ from tread_quant.items import CLEAN_TWIN, TRAP
 from tread_quant.runner import LocalExecutor
 from tread_quant.selfcheck import admit
 
-pytestmark = pytest.mark.cpu
-
 
 @pytest.mark.parametrize("seed", [0, 7])
 def test_corporate_actions_admission(seed):
@@ -56,3 +54,7 @@ def test_same_day_split_and_dividend_are_paid_on_old_share_basis():
     payouts = dividends.reindex(prices.columns, fill_value=0.0)
     expected = ((held_values + payouts) / previous - 1).mean()
     assert item.truth.ledger[bar, 0] == pytest.approx(expected, abs=1e-12)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
