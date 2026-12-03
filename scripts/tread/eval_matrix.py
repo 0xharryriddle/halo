@@ -17,10 +17,6 @@ import time
 import urllib.request
 from pathlib import Path
 
-import yaml
-
-from tread_quant.evalsum import save_summary, summarize
-
 ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE = Path("/workspace")
 SERVED_MODEL = "tread-quant-eval"
@@ -308,7 +304,7 @@ def wait_for_server(url: str, *, timeout: float, process: subprocess.Popen | Non
     raise TimeoutError(f"vLLM did not become ready within {timeout} seconds")
 
 
-def _stop_server(process: subprocess.Popen) -> None:
+def stop_server(process: subprocess.Popen) -> None:
     # vLLM has worker children; finish the whole process group before the next arm.
     try:
         os.killpg(process.pid, signal.SIGTERM)
@@ -323,6 +319,10 @@ def _stop_server(process: subprocess.Popen) -> None:
 
 
 def run_matrix(plan: dict, *, startup_timeout: float, root: Path = ROOT) -> Path:
+    import yaml  # noqa: PLC0415 — the command builders also run on a stdlib-only Docker host
+
+    from tread_quant.evalsum import save_summary, summarize  # noqa: PLC0415 — evaluation runtime only
+
     output = Path(plan["output"])
     output.mkdir(parents=True, exist_ok=False)
     for key in ("HF_HOME", "TMPDIR"):
@@ -352,7 +352,7 @@ def run_matrix(plan: dict, *, startup_timeout: float, root: Path = ROOT) -> Path
                     subprocess.run(run["argv"], cwd=root, env={**env, **run["env"]}, check=True)
                     files[server["name"], run["seed"]] = Path(run["trajectory"])
             finally:
-                _stop_server(process)
+                stop_server(process)
     summary = summarize(
         files, arms=plan["arms"], split=plan["split"], seeds=plan["seeds"], manifests=[Path(plan["manifest"])]
     )
