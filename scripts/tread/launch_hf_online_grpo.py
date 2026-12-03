@@ -65,6 +65,7 @@ config['rollout_server_configs'] = [
 ]
 config['rollout_sync_topology'] = 'per_server'
 config['rollout_connection_timeout'] = max(900, config.get('rollout_connection_timeout', 0))
+config['environment_kwargs']['train_trajectory_dir'] = str(Path(dst).parent / 'trajectories')
 if revision:
     config['model_revision'] = revision
 else:
@@ -220,6 +221,10 @@ def build_jobs(
     revision = model_revision or (cfg.get("model_revision") if model is None else None)
     if revision is not None and (not isinstance(revision, str) or not revision or revision.startswith("-")):
         raise ValueError("model revision must be a non-empty Hub revision")
+    if family == "gpt-oss" and cfg.get("attn_implementation") == "flash_attention_4":
+        raise ValueError(
+            "HF Jobs uses H200/Hopper, not FlashAttention-4; use the single-node Blackwell GPT-OSS recipe"
+        )
     template = cfg.get("chat_template") or (HARMONY_TEMPLATE if family == "gpt-oss" else None)
     if template is not None and (
         not isinstance(template, str) or Path(template).is_absolute() or ".." in Path(template).parts
@@ -276,7 +281,7 @@ def build_jobs(
     trainer_setup = (
         'export PYTHONPATH="$checkout"\n'
         "if [ ! -e data ] && [ -d /outputs/data ]; then ln -s /outputs/data data; fi\n"
-        f'mkdir -p {output} "$HF_DATASETS_CACHE"\n'
+        f'mkdir {output}\nmkdir -p "$HF_DATASETS_CACHE"\n'
         + shlex.join(
             [
                 "python",
@@ -299,7 +304,7 @@ def build_jobs(
         build_train_command(
             "grpo/environmental.py",
             str(output / "runtime.yaml"),
-            output,
+            output / "training",
             gpus,
             f"--model_name_or_path={start_model}",
             *hopper_attention,
@@ -343,7 +348,7 @@ def main() -> None:
         "--with-hf-secret", action="store_true", help="Pass HF_TOKEN by name for private Hub models/data"
     )
     parser.add_argument(
-        "--execute", action="store_true", help="Submit GPU jobs; cancel remaining rollout jobs after training"
+        "--execute", action="store_true", help="Submit GPU jobs; retain job IDs and cancel rollout jobs when finished"
     )
     kwargs = vars(parser.parse_args())
     execute = kwargs.pop("execute")

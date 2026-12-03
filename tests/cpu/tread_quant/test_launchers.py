@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from halo.entrypoints.run_setup import _validate_output_dir
 from scripts.tread import eval_matrix, modal_app
 from scripts.tread import launch_hf_online_grpo as hf
 from tread_quant.halo_env import SYSTEM_PROMPT
@@ -124,9 +125,24 @@ def test_modal_training_is_pinned_and_runs_checkout_scripts(kind, script):
     assert f"scripts/training/{script}" in job["argv"]
     assert "--report_to=none" in job["argv"]
     assert "--push_to_hub=false" in job["argv"]
-    assert "--output_dir=/outputs/run-01" in job["argv"]
+    assert "--output_dir=/outputs/run-01/training" in job["argv"]
     assert job["env"]["PYTHONPATH"] == "/workspace"
     assert job["secret_names"] == []
+
+
+def test_modal_launch_metadata_does_not_make_halo_output_nonempty(tmp_path, monkeypatch):
+    monkeypatch.setattr(modal_app, "OUTPUTS", str(tmp_path))
+    job = modal_app.build_spec("sft", gpu="B200", gpus=1, commit=PIN, output_name="sft", config="config.yaml")
+    job["cwd"] = str(tmp_path)
+    job["env"]["HF_DATASETS_CACHE"] = str(tmp_path / "cache")
+    with monkeypatch.context() as m:
+        m.chdir(tmp_path)
+        output = modal_app._prepare_remote_output(job, "test-digest")
+    assert (output / "launch.json").is_file()
+    halo_out = next(arg.partition("=")[2] for arg in job["argv"] if arg.startswith("--output_dir="))
+    _validate_output_dir(halo_out)
+    with pytest.raises(ValueError, match="not empty"):
+        _validate_output_dir(str(output))
 
 
 def test_modal_eval_separates_engine_and_evaluator():
@@ -199,7 +215,7 @@ def test_hf_jobs_use_pinned_code_and_disjoint_gpu_allocations(tmp_path, family, 
     assert trainer["gpus"] == trainer_gpus
     assert "scripts/training/grpo/environmental.py" in trainer["argv"][-1]
     assert "--report_to=none" in trainer["argv"][-1]
-    assert "--output_dir=/outputs/tread-test" in trainer["argv"][-1]
+    assert "--output_dir=/outputs/tread-test/training" in trainer["argv"][-1]
     assert "HF_NETWORK_GROUP_PREFIX" in trainer["argv"][-1]
     assert {"MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"} <= set(trainer["secret_names"])
     words = shlex.split(trainer["argv"][-1][trainer["argv"][-1].index("python -c ") :])
@@ -207,6 +223,7 @@ def test_hf_jobs_use_pinned_code_and_disjoint_gpu_allocations(tmp_path, family, 
     rewrite = [sys.executable, "-c", words[2], str(config), str(tmp_path / "runtime.yaml"), *words[5 : 8 + servers]]
     subprocess.run(rewrite, cwd=tmp_path, env={"HF_NETWORK_GROUP_PREFIX": "ng-"}, check=True)
     runtime = yaml.safe_load((tmp_path / "runtime.yaml").read_text())
+    assert runtime["environment_kwargs"]["train_trajectory_dir"] == str(tmp_path / "trajectories")
     assert runtime["rollout_server_configs"] == [
         {"url": f"http://ng-vllm-{i}:8000", "group_host": "ng-trainer"} for i in range(1, servers + 1)
     ]

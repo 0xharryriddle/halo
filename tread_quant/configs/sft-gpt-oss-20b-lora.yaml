@@ -55,7 +55,7 @@ warmup_steps: 0.05
 output_dir: checkpoints/tread-quant-sft-gpt-oss-20b-lora
 eval_strategy: steps
 eval_steps: 50
-save_steps: 50
+save_strategy: epoch
 save_total_limit: 2
 save_only_model: true
 logging_steps: 1

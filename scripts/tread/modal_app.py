@@ -91,7 +91,7 @@ def build_spec(
     if kind != "eval":
         if not config or Path(config).suffix not in (".yaml", ".yml"):
             raise ValueError("training needs a checkout-relative or volume-mounted --config YAML file")
-        job["argv"] = build_train_command(TRAIN_SCRIPTS[kind], config, output, gpus)
+        job["argv"] = build_train_command(TRAIN_SCRIPTS[kind], config, output / "training", gpus)
         return job
     if not model or family not in FAMILIES or not dataset or not manifest:
         raise ValueError("eval needs --model, --family, --dataset and --manifest")

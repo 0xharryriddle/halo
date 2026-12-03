@@ -60,6 +60,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--out", type=Path, help="New or empty directory outside the checkout (default: mkdtemp)")
     parser.add_argument(
+        "--offline", action="store_true", help="Require staged local model and eval assets; disable Hub I/O"
+    )
+    parser.add_argument(
         "--engine",
         default="auto",
         choices=("auto", "vllm", "docker"),
@@ -153,7 +156,9 @@ def resolve_engine(requested: str, env: dict[str, str], family: str = "qwen") ->
     raise RuntimeError(ENGINE_ERROR)
 
 
-def build_server(engine: str, model: str, family: str, port: int, output: Path, cache: Path) -> ServerPlan:
+def build_server(
+    engine: str, model: str, family: str, port: int, output: Path, cache: Path, *, offline: bool = False
+) -> ServerPlan:
     argv = build_vllm_command(model, family, port=port, host="127.0.0.1")
     if engine == "vllm":
         return ServerPlan(argv)
@@ -198,6 +203,9 @@ def build_server(engine: str, model: str, family: str, port: int, output: Path, 
         },
         "restart": "no",
     }
+    if offline:
+        service["pull_policy"] = "never"
+        service["environment"].update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     if local:
         service["volumes"] = [
             {"type": "bind", "source": model.replace("$", "$$"), "target": "/tread-model", "read_only": True}
@@ -232,6 +240,9 @@ def build_server(engine: str, model: str, family: str, port: int, output: Path, 
             {"type": "bind", "source": str(output).replace("$", "$$"), "target": str(DOCKER_OUTPUT)},
         ],
     }
+    if offline:
+        evaluator["pull_policy"] = "never"
+        evaluator["environment"].update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     override = {"services": {"vllm-server": service, "tread-evaluator": evaluator}}
     return ServerPlan(
         [*prefix, "up", "--no-build", "--abort-on-container-exit", "vllm-server"], env, override, [*prefix, "down"]
@@ -385,6 +396,12 @@ def main() -> None:
             raise ValueError("--model must name a local checkpoint directory or public namespace/model ID")
         if Path(model).is_absolute() and not local_model.is_dir():
             raise ValueError(f"--model directory does not exist: {model}")
+        local_data = Path(args.eval_data).expanduser()
+        if args.offline and (
+            not local_model.is_dir()
+            or not (local_data.is_dir() or (local_data.is_file() and local_data.name == BUNDLE_FILES[0]))
+        ):
+            raise ValueError("--offline needs a local checkpoint directory and a local final eval bundle")
         track = resolve_track(model, args.track)
         engine = resolve_engine(args.engine, build_environment(os.environ, ROOT), TRACKS[track])
         temp = Path(os.environ.get("TMPDIR") or "/tmp").resolve()
@@ -393,7 +410,8 @@ def main() -> None:
         env["TMPDIR"] = str(Path("/tmp") if temp.is_relative_to(ROOT) else temp)
         cache = Path(env["HF_HOME"])
         cache.mkdir()
-        local_data = Path(args.eval_data).expanduser()
+        if args.offline:
+            env.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         data = args.eval_data
         if local_data.exists():
             stage_eval_data(str(local_data.resolve()), out)
@@ -402,7 +420,7 @@ def main() -> None:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         endpoint = f"http://127.0.0.1:{port}"
-        plan = build_server(engine, model, TRACKS[track], port, out, cache)
+        plan = build_server(engine, model, TRACKS[track], port, out, cache, offline=args.offline)
         worker = build_worker_command(plan, args.model, track, args.seed, endpoint, out, data)
         print(f"Tread-Quant: {engine} engine; output: {out}", file=sys.stderr)
         run_server(plan, worker, endpoint, out, env)

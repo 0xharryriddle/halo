@@ -20,7 +20,7 @@ from tread_quant.families import FAMILIES, get_family
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, tool_schemas
 from tread_quant.items import TRAIN
 from tread_quant.store import Manifest, write_jsonl
-from tread_quant.traces import _clean_message, _episodes, final_message
+from tread_quant.traces import _clean_message, _episodes, final_message, has_untrainable_turn
 
 
 def build(trajectories: list[str | Path], manifests: list[str | Path]) -> list[dict[str, Any]]:
@@ -32,7 +32,9 @@ def build(trajectories: list[str | Path], manifests: list[str | Path]) -> list[d
     manifest = Manifest.load(*manifests)
     tools = json.dumps(tool_schemas())
     groups: dict[str, dict[str, Any]] = {}
-    for path, _, record in _episodes(trajectories):
+    for path, meta, record in _episodes(trajectories):
+        if (split := meta.get("split")) is not None and split != TRAIN:
+            continue
         info = record.get("info") or {}
         verdict = info.get(VERDICT_KEY) or {}
         family = verdict.get("family")
@@ -53,7 +55,13 @@ def build(trajectories: list[str | Path], manifests: list[str | Path]) -> list[d
         ):
             continue
         messages = record.get("messages") or []
-        if not record.get("done") or record.get("truncated") or final_message(messages) is None or not verdict:
+        if (
+            record.get("done") is not True
+            or record.get("truncated") is not False
+            or not (final_message(messages) or "").strip()
+            or not verdict
+            or has_untrainable_turn(info, messages)
+        ):
             continue
         reward = verdict.get("reward")
         if type(reward) not in (int, float) or reward not in (0, 1):
@@ -102,8 +110,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", nargs="+", required=True, help="Trusted Tread item manifest JSONL files")
     parser.add_argument("--out", required=True, help="Output JSONL: one mixed-reward group per item")
     args = parser.parse_args(argv)
-    rows = build(args.trajectories, args.manifest)
-    sys.stdout.write(f"Wrote {write_jsonl(args.out, rows)} offline GRPO groups to {args.out}\n")
+    try:
+        out = Path(args.out).resolve()
+        if out in {Path(path).resolve(strict=True) for path in (*args.trajectories, *args.manifest)}:
+            raise ValueError("--out cannot overwrite a trajectory or manifest")
+        rows = build(args.trajectories, args.manifest)
+        if not rows:
+            raise ValueError("no mixed-reward train groups survived; collect more train rollouts or use SFT refresh")
+        count = write_jsonl(out, rows)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    sys.stdout.write(f"Wrote {count} offline GRPO groups to {out}\n")
     return 0
 
 
