@@ -74,3 +74,7 @@ def test_hub_metadata_requires_the_pinned_public_redistributable_source():
     ):
         with pytest.raises(ValueError):
             verify_hub_metadata(source, meta | bad)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

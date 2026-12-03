@@ -126,3 +126,7 @@ def test_unconfined_backend_refused_and_real_infra_invalid_never_has_a_score():
     assert step.info[EPISODE_INVALID_KEY]
     with pytest.raises(ValueError, match="exact panel prompt"):
         env.reset([item.prompt + "!"], [{"item_id": item.item_id}])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

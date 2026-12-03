@@ -56,11 +56,22 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--out_dir", type=Path, required=True, help="new or empty output directory")
-    parser.add_argument("--manifest", type=Path, default=Path("data/tread_quant/train.manifest.jsonl"))
-    parser.add_argument("--split", default=TRAIN, choices=[TRAIN])
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=Path("data/tread_quant/train.manifest.jsonl"),
+        help="trusted train manifest that selects and grades the items",
+    )
+    parser.add_argument("--split", default=TRAIN, choices=[TRAIN], help="item split; only train is accepted")
     parser.add_argument("--families", nargs="+", help="space- or comma-separated family names; default: all eligible")
     parser.add_argument("--max_items", type=int, default=1, help="select the first N eligible manifest items")
-    parser.add_argument("--attempts_per_item", type=int, default=1, choices=range(1, MAX_ATTEMPTS + 1))
+    parser.add_argument(
+        "--attempts_per_item",
+        type=int,
+        default=1,
+        choices=range(1, MAX_ATTEMPTS + 1),
+        help="teacher episodes per item; stops at the first accepted trace",
+    )
     parser.add_argument(
         "--concurrency",
         type=int,
@@ -75,11 +86,16 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--price_in_per_m", type=_usd, help="USD per million prompt tokens, before caching discounts")
     parser.add_argument("--price_out_per_m", type=_usd, help="USD per million completion tokens, including reasoning")
     parser.add_argument("--base_url", default=DEFAULT_BASE_URL, help="OpenAI-compatible API root; override for vLLM")
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="teacher model ID at the API")
     parser.add_argument("--api_key_env", default=DEFAULT_API_KEY_ENV, help="environment variable NAME, not the key")
     parser.add_argument("--dry_run", action="store_true", help="offline only; requires --replay PATH")
     parser.add_argument("--replay", type=Path, help="offline Chat Completion JSONL (implies --dry_run)")
-    parser.add_argument("--reasoning_effort", choices=("low", "medium", "high"), default="medium")
+    parser.add_argument(
+        "--reasoning_effort",
+        choices=("low", "medium", "high"),
+        default="medium",
+        help="gpt-oss reasoning effort sent with each request",
+    )
     parser.add_argument("--probe_responses", type=int, default=3, help="initial responses that must contain reasoning")
     parser.add_argument(
         "--tokenizer", type=Path, help=f"local {STUDENT_MODEL} tokenizer snapshot; defaults to HF cache"

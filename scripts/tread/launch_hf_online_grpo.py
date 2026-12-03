@@ -295,7 +295,7 @@ def main() -> None:
     parser.add_argument("--config", required=True, type=Path, help="YAML file in the pinned checkout")
     parser.add_argument("--commit", required=True, help="Full SHA already available on the private origin")
     parser.add_argument("--origin", required=True, help="Private GitHub origin URL without credentials")
-    parser.add_argument("--family", required=True, choices=FAMILIES)
+    parser.add_argument("--family", required=True, choices=FAMILIES, help="Model family; picks the server recipe")
     parser.add_argument(
         "--group", required=True, help="Unique network group and output name; do not reuse across runs"
     )
@@ -303,7 +303,7 @@ def main() -> None:
     parser.add_argument("--model", help="Merged warm-start checkpoint; defaults to config model_name_or_path")
     parser.add_argument("--model-revision", help="Revision of the starting checkpoint (trainer and servers)")
     parser.add_argument("--namespace", help="HF Jobs namespace")
-    parser.add_argument("--trainer-timeout", default="4h")
+    parser.add_argument("--trainer-timeout", default="4h", help="HF Jobs timeout of the trainer job")
     parser.add_argument("--server-timeout", default="5h", help="Leave headroom over the trainer's timeout")
     parser.add_argument(
         "--with-hf-secret", action="store_true", help="Pass HF_TOKEN by name for private Hub models/data"
