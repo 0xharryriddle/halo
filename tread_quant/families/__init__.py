@@ -10,11 +10,13 @@ from tread_quant.families.base import Family
 from tread_quant.families.corporate_actions import CorporateActions
 from tread_quant.families.holdout_selection import HoldoutSelection
 from tread_quant.families.missing_required_data import MissingRequiredData
+from tread_quant.families.no_edge import NoEdge
 from tread_quant.families.point_in_time import PointInTimeFundamentals
 from tread_quant.families.purged_cross_validation import PurgedCrossValidation
 from tread_quant.families.return_algebra import ReturnAlgebra
 from tread_quant.families.signal_timing import SignalTiming
 from tread_quant.families.survivorship import Survivorship
+from tread_quant.families.timestamp_alignment import TimestampAlignment
 
 _ALL: tuple[Family, ...] = (
     # Train and development splits.
@@ -24,9 +26,11 @@ _ALL: tuple[Family, ...] = (
     HoldoutSelection(),
     MissingRequiredData(),
     ReturnAlgebra(),
+    NoEdge(),
     # Protected: final and fresh splits only.
     CorporateActions(),
     PurgedCrossValidation(),
+    TimestampAlignment(),
 )
 
 FAMILIES: dict[str, Family] = {family.name: family for family in _ALL}
