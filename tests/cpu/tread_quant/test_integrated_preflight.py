@@ -1,6 +1,7 @@
 """CPU preflight at the Tread-Quant training, serving and evaluation seams."""
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -61,6 +62,7 @@ PIN = "7f9c0cb6530ac83882d9a125535772941e6d5ff2"
 # The executable is a wire fixture, not a model or a replacement evaluator. It sees only loopback requests.
 _ENGINE = """\
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -72,6 +74,15 @@ name = flag("--served-model-name", model)
 window = int(flag("--max-model-len"))
 fixture = Path(__file__).parent
 cases = json.loads((fixture / "cases.json").read_text())
+if cases and "/" in model:
+    revision = flag("--revision", "a" * 40)
+    repo = Path(os.environ["HF_HUB_CACHE"]) / ("models--" + model.replace("/", "--"))
+    snapshot = repo / "snapshots" / revision
+    snapshot.mkdir(parents=True, exist_ok=True)
+    (repo / "refs").mkdir(exist_ok=True)
+    (repo / "refs/main").write_text(revision)
+    (snapshot / "config.json").write_text("{}")
+    (snapshot / "tokenizer_config.json").write_text(json.dumps({"chat_template": "fixture-native"}))
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self, value, status=200):
@@ -85,6 +96,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health" or self.path.startswith("/is_paused"):
             self.reply({"is_paused": False})
+        elif self.path == "/version":
+            self.reply({"version": "cpu-wire-fixture"})
         elif self.path == "/v1/models":
             self.reply({"object": "list", "data": [{"id": name, "max_model_len": window}]})
         elif self.path.startswith("/server_info"):
@@ -600,6 +613,7 @@ def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
         dataset=dataset,
         manifest=manifest,
         prompt=prompt,
+        allow_prompt_override=True,
         output=output,
         split="dev",
         port=free_port(),
@@ -610,6 +624,34 @@ def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
     assert destination == output / "eval_summary.json"
     summary = json.loads(destination.read_text())
     assert summary["schema"] == "tread-eval-summary/1" and summary["seeds"] == [0, 1, 2]
+    receipt = json.loads((output / "eval-plan.json").read_text())
+    arms = receipt["arm_receipts"]
+    assert set(arms) == {"raw-base", "prompted-base", "trained"}
+    assert receipt["methodology"]["source"] == "explicit_override"
+    assert arms["prompted-base"]["methodology_prompt_sha256"] == hashlib.sha256(prompt.read_bytes()).hexdigest()
+    assert all("methodology_prompt_sha256" not in arms[name] for name in ("raw-base", "trained"))
+    assert arms["raw-base"]["model"] == arms["prompted-base"]["model"]
+    assert arms["trained"]["model"]["id_or_path"] == "fixture/trained"
+    excluded = {"model", "methodology_prompt_sha256"}
+    common = [{k: v for k, v in arm.items() if k not in excluded} for arm in arms.values()]
+    assert common[0] == common[1] == common[2]
+    assert common[0]["engine"] == {"name": "vllm", "image": None, "version": "cpu-wire-fixture"}
+    assert common[0]["budgets"]["max_turns"] == 6
+    assert common[0]["sampler"]["seeds"] == [0, 1, 2]
+    meta = next(read_jsonl(output / "raw-base" / "seed-0.jsonl"))
+    assert (
+        common[0]["tool_schema_sha256"]
+        == hashlib.sha256(json.dumps(meta["tools"], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    )
+    expected_template = (
+        (REPO_ROOT / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja")
+        .read_text()
+        .replace('strftime_now("%Y-%m-%d")', '"2026-12-03"')
+        if family == "gpt-oss"
+        else "fixture-native"
+    )
+    assert common[0]["chat_template"]["sha256"] == hashlib.sha256(expected_template.encode()).hexdigest()
+    assert common[0]["budgets"]["max_episode_tokens"] == (6144 if family == "gpt-oss" else 4608)
     expected_ids = {row["item_id"] for row in read_jsonl(manifest)}
     schedule = {"raw-base": [0, 0, 0], "prompted-base": [2, 0, 0], "trained": [4, 4, 2]}
     for arm, counts in schedule.items():
@@ -676,6 +718,13 @@ def test_judged_shell_command_scores_a_final_bundle(model, track, tmp_path, eval
         "twin": 1.0,
         "success": 0.5,
     }
+    receipt = json.loads((output / "eval-plan.json").read_text())
+    assert receipt["commit"] == subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
+    assert receipt["seeds"] == [17] and receipt["track"] == track
+    (arm,) = receipt["arm_receipts"].values()
+    assert (arm["model"]["id_or_path"], arm["model"]["revision"]) == (model, eval_matrix.BASE_REVISIONS[model])
+    assert arm["engine"]["version"] == "cpu-wire-fixture" and arm["dtype"] == "bfloat16"
+    assert "methodology_prompt_sha256" not in arm
     trajectory = output / "seed-17.jsonl"
     _assert_episodes(trajectory, {row["item_id"] for row in read_jsonl(manifest)}, 1)
     (failed,) = (row["info"][VERDICT_KEY] for row in list(read_jsonl(trajectory))[1:] if not row["success"])

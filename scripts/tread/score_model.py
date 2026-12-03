@@ -20,12 +20,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from scripts.tread.eval_matrix import (
+    HARMONY_DATE,
+    RECEIPT_FILE,
     ROOT,
     VLLM_IMAGE,
+    build_arm_receipt,
     build_eval_contract,
     build_eval_run,
     build_vllm_command,
+    checkout_receipt,
+    record_served_arm,
     require_halo_vllm,
+    save_receipt,
+    schema_sha256,
     stop_server,
     wait_for_server,
 )
@@ -48,6 +55,7 @@ class ServerPlan:
     env: dict[str, str] = field(default_factory=dict)
     override: dict = field(default_factory=dict)
     cleanup: list[str] = field(default_factory=list)
+    vllm_argv: list[str] = field(default_factory=list)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -161,7 +169,7 @@ def build_server(
 ) -> ServerPlan:
     argv = build_vllm_command(model, family, port=port, host="127.0.0.1")
     if engine == "vllm":
-        return ServerPlan(argv)
+        return ServerPlan(argv, vllm_argv=argv)
     if engine != "docker":
         raise ValueError(f"unsupported engine {engine!r}")
     prefix = [
@@ -245,7 +253,11 @@ def build_server(
         evaluator["environment"].update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     override = {"services": {"vllm-server": service, "tread-evaluator": evaluator}}
     return ServerPlan(
-        [*prefix, "up", "--no-build", "--abort-on-container-exit", "vllm-server"], env, override, [*prefix, "down"]
+        [*prefix, "up", "--no-build", "--abort-on-container-exit", "vllm-server"],
+        env,
+        override,
+        [*prefix, "down"],
+        vllm_argv=argv,
     )
 
 
@@ -288,8 +300,12 @@ def stage_eval_data(source: str, out: Path) -> None:
 def run_worker(model: str, track: str, seed: int, endpoint: str, out: Path, data: str = "") -> None:
     from halo.inference.endpoints import LOCAL_SERVER_API_KEY  # noqa: PLC0415 — evaluator runtime only
     from tread_quant.evalsum import VARIANTS, save_summary, summarize  # noqa: PLC0415 — evaluator runtime only
+    from tread_quant.halo_env import tool_schemas  # noqa: PLC0415 — evaluator runtime only
     from tread_quant.store import FINAL, Manifest, read_jsonl  # noqa: PLC0415 — evaluator runtime only
 
+    receipt = json.loads((out / RECEIPT_FILE).read_text(encoding="utf-8"))
+    receipt["arm_receipts"]["model"]["tool_schema_sha256"] = schema_sha256(tool_schemas())
+    save_receipt(out, receipt)
     if data:
         stage_eval_data(data, out)
     dataset, manifest = (out / name for name in BUNDLE_FILES)
@@ -359,6 +375,9 @@ def run_server(plan: ServerPlan, worker: list[str], endpoint: str, out: Path, en
         )
         try:
             wait_for_server(endpoint, timeout=900, process=process)
+            receipt = json.loads((out / RECEIPT_FILE).read_text(encoding="utf-8"))
+            record_served_arm(receipt["arm_receipts"]["model"], endpoint, Path(env["HF_HUB_CACHE"]))
+            save_receipt(out, receipt)
             subprocess.run(worker, cwd=ROOT, env={**env, **plan.env}, stdout=sys.stderr, check=True)
         finally:
             try:
@@ -421,6 +440,34 @@ def main() -> None:
             port = probe.getsockname()[1]
         endpoint = f"http://127.0.0.1:{port}"
         plan = build_server(engine, model, TRACKS[track], port, out, cache, offline=args.offline)
+        family = TRACKS[track]
+        contract = build_eval_contract(family)
+        run = build_eval_run(
+            dataset=out / BUNDLE_FILES[0],
+            manifest=out / BUNDLE_FILES[1],
+            output=out,
+            split="final",
+            seed=args.seed,
+            base_url=endpoint + "/v1",
+            contract=out / "eval-contract.yaml",
+            family=family,
+            sandbox="bubblewrap",
+            max_workers=4,
+        )
+        receipt = {
+            **checkout_receipt(ROOT),
+            "family": family,
+            "track": track,
+            "split": "final",
+            "seeds": [args.seed],
+            "contract": contract,
+            "arm_receipts": {
+                "model": build_arm_receipt(
+                    plan.vllm_argv, [run], contract, image=plan.env.get("VLLM_IMAGE"), harmony_date=HARMONY_DATE
+                )
+            },
+        }
+        save_receipt(out, receipt)
         worker = build_worker_command(plan, args.model, track, args.seed, endpoint, out, data)
         print(f"Tread-Quant: {engine} engine; output: {out}", file=sys.stderr)
         run_server(plan, worker, endpoint, out, env)

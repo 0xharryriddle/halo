@@ -181,7 +181,9 @@ def route(request, tmp_path):
     sft = yaml.safe_load((REPO_ROOT / f"tread_quant/configs/sft-{recipe}-lora.yaml").read_text())
     command = build_vllm_command(sft["model_name_or_path"], family, port=8000, host="127.0.0.1")
     template = {} if qwen else {"chat_template": command[command.index("--chat-template") + 1]}
-    assert qwen or template["chat_template"] == (REPO_ROOT / rl["chat_template"]).read_text()
+    assert qwen or template["chat_template"] == (REPO_ROOT / rl["chat_template"]).read_text().replace(
+        'strftime_now("%Y-%m-%d")', json.dumps(_DATE)
+    )
     run = build_eval_run(
         dataset=tmp_path / "dev.jsonl",
         manifest=tmp_path / "dev.manifest.jsonl",
