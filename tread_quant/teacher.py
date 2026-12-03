@@ -48,7 +48,7 @@ from tread_quant.openai_compat import (
 )
 from tread_quant.runner import script_digest
 from tread_quant.store import Manifest, allowed, read_jsonl
-from tread_quant.traces import MAX_SFT_TOKENS, TRACKS, TraceRenderer, harmony_assistant, render_check, written_solution
+from tread_quant.traces import MAX_SFT_TOKENS, TRACKS, TraceRenderer, render_check, training_messages, written_solution
 
 # https://docs.tokenfactory.nebius.com/ai-models-inference/json
 DEFAULT_MODEL = "openai/gpt-oss-120b"
@@ -247,14 +247,13 @@ def _renderable_episode(episode: _Episode, tools: list[dict], renderer: TraceRen
     script = written_solution(messages)
     if script is None or script_digest(script) != verdict.get("solution"):
         return "written_solution_mismatch", None
-    for message in messages:
-        if calls := message.get("tool_calls"):
-            if len(calls) != 1 or message["content"]:
-                return "unsupported_harmony_tool_turn", None
-            reasoning = message.pop("thinking")
-            message.pop("reasoning_content", None)
-            message.update(harmony_assistant("", calls, reasoning))
-    row = {"messages": messages, "tools": tools, "item_id": episode.item.item_id}
+    if any(len(m["tool_calls"]) != 1 or m["content"] for m in messages if m.get("tool_calls")):
+        return "unsupported_harmony_tool_turn", None
+    try:
+        record["messages"] = training_messages(messages)
+    except ValueError:
+        return "invalid_tool_arguments", None
+    row = {"messages": record["messages"], "tools": tools, "item_id": episode.item.item_id}
     report = render_check(
         [row],
         renderer.model,
@@ -373,7 +372,7 @@ def _funnel(model: str, host: str) -> dict[str, Any]:
 def _write_record(handle, record: dict, secret: str) -> None:
     if contains_secret(record, secret):
         raise TeacherAbort("Credential detected in an output record; payload withheld")
-    handle.write(json.dumps(record, sort_keys=True, allow_nan=False) + "\n")
+    handle.write(json.dumps(record, allow_nan=False) + "\n")
     handle.flush()
 
 

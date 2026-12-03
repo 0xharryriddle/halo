@@ -35,13 +35,25 @@ def test_cli_requires_model_seed_and_eval_data():
         score_model.resolve_track("team/result", None)
 
 
-@pytest.mark.parametrize(("family", "parser"), [("gpt-oss", "openai"), ("qwen", "hermes")])
+@pytest.mark.parametrize(("family", "parser"), [("gpt-oss", "gpt_oss_text"), ("qwen", "hermes")])
 def test_server_commands_use_the_same_family_contract(family, parser, tmp_path):
     model = "org/model"
     native = eval_matrix.build_vllm_command(model, family, port=9001, host="127.0.0.1")
     run = score_model.build_server("vllm", model, family, 9001, tmp_path, tmp_path / "hf")
     assert run.argv == native
     assert native[native.index("--tool-call-parser") + 1] == parser
+    if family == "gpt-oss":
+        assert native[native.index("--max-model-len") + 1] == "32768"
+        assert (
+            native[native.index("--chat-template") + 1]
+            == (score_model.ROOT / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja").read_text()
+        )
+        assert native[native.index("--reasoning-parser") + 1] == "openai_gptoss"
+        assert native[native.index("--tool-parser-plugin") + 1] == "/opt/gpt_oss_text_tool_parser.py"
+        assert native[native.index("--reasoning-parser-plugin") + 1] == "/opt/gpt_oss_reasoning_parser.py"
+        assert "--generation-config" not in native
+    else:
+        assert "--chat-template" not in native and "--reasoning-parser" not in native
     compose = score_model.build_server("docker", model, family, 9001, tmp_path, tmp_path / "hf")
     assert compose.argv[:4] == ["docker", "compose", "--env-file", "/dev/null"]
     assert compose.argv[compose.argv.index("-f") + 1] == "docker-compose.vllm.yml"
@@ -51,7 +63,7 @@ def test_server_commands_use_the_same_family_contract(family, parser, tmp_path):
     assert compose.env["VLLM_PORT"] == "9001"
     assert compose.env["VLLM_TOOL_PARSER"] == parser
     service = compose.override["services"]["vllm-server"]
-    rendered = [compose.env.get(word[2:-1], word) for word in service["command"]]
+    rendered = [compose.env.get(word[2:-1], word.replace("$$", "$")) for word in service["command"]]
     assert rendered == native[2:]
     assert service["environment"]["HF_HUB_DISABLE_TELEMETRY"] == "1"
     assert service["environment"]["HF_TOKEN"] == ""
@@ -151,6 +163,27 @@ def test_engine_preference_and_unavailable_diagnostics(monkeypatch):
     monkeypatch.setattr(score_model.shutil, "which", lambda name, **kw: None)
     with pytest.raises(RuntimeError, match=r"vllm.*Docker Compose"):
         score_model.resolve_engine("auto", {})
+
+
+def test_path_gpt_oss_refuses_stock_vllm_before_loading_a_model(tmp_path, monkeypatch):
+    vllm = tmp_path / "vllm"
+    vllm.write_text(f"#!{sys.executable}\nraise AssertionError('must not launch vLLM')\n")
+    vllm.chmod(0o755)
+    source_check = tmp_path / "patch_vllm_source.py"
+    tool_plugin, reasoning_plugin = (tmp_path / name for name in ("tool.py", "reasoning.py"))
+    tool_plugin.touch()
+    reasoning_plugin.touch()
+    monkeypatch.setattr(eval_matrix, "HARMONY_TOOL_PLUGIN", tool_plugin)
+    monkeypatch.setattr(eval_matrix, "HARMONY_REASONING_PLUGIN", reasoning_plugin)
+    monkeypatch.setattr(eval_matrix, "HALO_VLLM_SOURCE_CHECK", source_check)
+    env = {"PATH": str(tmp_path)}
+    with pytest.raises(RuntimeError, match="stock vLLM ignores the Harmony Jinja template"):
+        score_model.resolve_engine("vllm", env, "gpt-oss")
+    source_check.write_text("raise SystemExit('unpatched source')\n")
+    with pytest.raises(RuntimeError, match="stock vLLM ignores the Harmony Jinja template"):
+        score_model.resolve_engine("vllm", env, "gpt-oss")
+    source_check.write_text("import sys\nassert sys.argv[1:] == ['--verify']\n")
+    assert score_model.resolve_engine("vllm", env, "gpt-oss") == "vllm"
 
 
 @pytest.mark.parametrize("engine", ["vllm", "docker"])

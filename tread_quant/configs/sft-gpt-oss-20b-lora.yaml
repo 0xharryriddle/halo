@@ -6,9 +6,8 @@
 #   prompts. `python -m tread_quant.traces render-check --model openai/gpt-oss-20b --padded --chat-template
 #   jinja-templates/gpt-oss/gpt-oss-harmony.jinja --marker "<|start|>assistant"` must report no problem: every call and
 #   the final answer train, no prompt or tool output does, the final answer sits on the final channel, and every served
-#   prompt is a token prefix of the training render (the checkpoint's own template fails this). Harmony
-#   writes a final turn on that channel only when it carries its reasoning, hence --keep_reasoning; a final without it
-#   is reported. gpt-oss-multiturn.jinja (the general SFT examples') trains no tool call.
+#   prompt is a token prefix within its user turn. --keep_reasoning preserves interleaved analysis through tool
+#   calls; a final clears it from future prompts. gpt-oss-multiturn.jinja trains no tool call.
 # Untested on a GPU. Launch: python scripts/training/sft.py tread_quant/configs/sft-gpt-oss-20b-lora.yaml
 
 # --- Model ---

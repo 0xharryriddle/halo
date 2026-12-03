@@ -1,6 +1,7 @@
 """Preview with `python -m scripts.tread.eval_matrix --help`; add --execute to run three vLLM arms sequentially.
 Use local model directories or --hf-home with pre-cached Hub IDs. Supply the already-installed engine executable
-with --vllm-bin if it is in a separate environment. --allow-download opts in to Hub access (HF_TOKEN optional).
+with --vllm-bin if it is in a separate environment. GPT-OSS requires the Halo vLLM image or its verified Python
+console script. --allow-download opts in to Hub access (HF_TOKEN optional).
 The methodology text is appended to the default system prompt only on the prompted arm. GPU cost is unmeasured.
 """
 
@@ -9,6 +10,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -23,7 +26,16 @@ SERVED_MODEL = "tread-quant-eval"
 EVAL_SCRIPT = "scripts/environments/inference/eval_env.py"
 SEEDS = (0, 1, 2)
 FAMILIES = ("gpt-oss", "qwen")
-VLLM_IMAGE = "vllm/vllm-openai:v0.32.0"
+VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0"
+HARMONY_TEMPLATE = Path("jinja-templates/gpt-oss/gpt-oss-harmony.jinja")
+HARMONY_CALL_TOKEN_ID = 200012
+HARMONY_TOOL_PLUGIN = Path("/opt/gpt_oss_text_tool_parser.py")
+HARMONY_REASONING_PLUGIN = Path("/opt/gpt_oss_reasoning_parser.py")
+HALO_VLLM_SOURCE_CHECK = Path("/opt/halo/patch_vllm_source.py")
+HALO_VLLM_REQUIRED = (
+    f"gpt-oss evaluation requires Halo's patched {VLLM_IMAGE} engine and both gpt-oss parser plugins; "
+    "stock vLLM ignores the Harmony Jinja template. Use the Halo vLLM image."
+)
 
 # Keep the task's matched user text untouched; the environment verifies it against the manifest.
 _PROMPTED_EVAL = """\
@@ -71,7 +83,35 @@ def build_train_command(script: str, config: str, output: Path, gpus: int, *over
     ]
 
 
-def build_vllm_command(model: str, family: str, *, port: int, host: str, tp: int = 1) -> list[str]:
+def require_halo_vllm(executable: str, env: dict[str, str]) -> None:
+    """Check the actual vLLM console script's Python installation before it can load a model."""
+    launcher = shutil.which(executable, path=env.get("PATH", os.defpath))
+    if launcher is None or not all(
+        path.is_file() for path in (HALO_VLLM_SOURCE_CHECK, HARMONY_TOOL_PLUGIN, HARMONY_REASONING_PLUGIN)
+    ):
+        raise RuntimeError(HALO_VLLM_REQUIRED)
+    try:
+        with open(launcher, "rb") as handle:
+            shebang = handle.readline(256).decode("ascii")
+        if not shebang.startswith("#!"):
+            raise ValueError("vLLM executable has no interpreter line")
+        interpreter = shlex.split(shebang[2:])
+        if interpreter and Path(interpreter[0]).name == "env":
+            interpreter = interpreter[1:]
+        if len(interpreter) != 1 or not Path(interpreter[0]).name.startswith("python"):
+            raise ValueError("use the Halo image's vLLM Python console script directly")
+        subprocess.run(
+            [*interpreter, str(HALO_VLLM_SOURCE_CHECK), "--verify"],
+            env=env,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(HALO_VLLM_REQUIRED) from exc
+
+
+def build_vllm_command(model: str, family: str, *, port: int, host: str, tp: int = 1, root: Path = ROOT) -> list[str]:
     if family not in FAMILIES:
         raise ValueError(f"unknown model family: {family}")
     return [
@@ -87,12 +127,26 @@ def build_vllm_command(model: str, family: str, *, port: int, host: str, tp: int
         "--tensor-parallel-size",
         str(tp),
         "--max-model-len",
-        "12288",
-        "--generation-config",
-        "vllm",
+        "32768" if family == "gpt-oss" else "12288",
         "--enable-auto-tool-choice",
         "--tool-call-parser",
-        "openai" if family == "gpt-oss" else "hermes",
+        "gpt_oss_text" if family == "gpt-oss" else "hermes",
+        *(
+            [
+                "--chat-template",
+                (root / HARMONY_TEMPLATE).read_text(encoding="utf-8"),
+                "--tool-parser-plugin",
+                str(HARMONY_TOOL_PLUGIN),
+                "--reasoning-parser-plugin",
+                str(HARMONY_REASONING_PLUGIN),
+                "--reasoning-parser",
+                "openai_gptoss",
+                "--moe-backend",
+                "triton",
+            ]
+            if family == "gpt-oss"
+            else ["--generation-config", "vllm"]
+        ),
     ]
 
 
@@ -137,7 +191,7 @@ def build_eval_run(
     trajectory = output / f"seed-{seed}.jsonl"
     kwargs = {"manifest": str(manifest), "sandbox_backend": sandbox, "max_tool_calls_per_turn": 1}
     if family == "gpt-oss":
-        kwargs["reasoning_effort"] = "medium"
+        kwargs.update(reasoning_effort="medium", carry_reasoning="current_turn")
     argv = [interpreter]
     if prompt is not None:
         if prompt_sha256 is None:
@@ -180,11 +234,15 @@ def build_eval_run(
     )
     if keep_reasoning:
         argv.append("--keep_reasoning")
+    extra_body: dict[str, int | list[int]] = {"seed": seed}
+    if family == "gpt-oss":
+        # The evaluator can run without model files (e.g. in a separate CPU image).
+        extra_body["stop_token_ids"] = [HARMONY_CALL_TOKEN_ID]
     return {
         "seed": seed,
         "trajectory": str(trajectory),
         "argv": argv,
-        "env": {"HALO_EVAL_EXTRA_BODY": json.dumps({"seed": seed})},
+        "env": {"HALO_EVAL_EXTRA_BODY": json.dumps(extra_body)},
     }
 
 
@@ -234,12 +292,13 @@ def build_matrix(
         "XDG_CACHE_HOME": str(cache / "xdg"),
         "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1" if not allow_download else "0",
         "VLLM_SERVER_DEV_MODE": "0",
+        "VLLM_ENFORCE_STRICT_TOOL_CALLING": "0",
         "TMPDIR": str(output / "tmp"),
         "HALO_DATA_ROOT": str(output),
         "HF_HUB_OFFLINE": "0" if allow_download else "1",
         "HF_DATASETS_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "0" if allow_download else "1",
-        "PYTHONPATH": str(root),
+        "PYTHONPATH": os.pathsep.join(filter(None, (str(root), os.environ.get("PYTHONPATH")))),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     endpoint = f"http://127.0.0.1:{port}"
@@ -247,7 +306,7 @@ def build_matrix(
     servers = []
     for arm in arms:
         name, prompted = arm["name"], arm["prompt_sha256"] is not None
-        argv = build_vllm_command(arm["model"], family, port=port, host="127.0.0.1", tp=tp)
+        argv = build_vllm_command(arm["model"], family, port=port, host="127.0.0.1", tp=tp, root=root)
         argv[0] = str(Path(vllm_bin).resolve()) if "/" in vllm_bin else vllm_bin
         servers.append(
             {
@@ -276,6 +335,7 @@ def build_matrix(
         )
     return {
         "arms": arms,
+        "family": family,
         "servers": servers,
         "split": split,
         "seeds": list(SEEDS),
@@ -323,13 +383,15 @@ def run_matrix(plan: dict, *, startup_timeout: float, root: Path = ROOT) -> Path
 
     from tread_quant.evalsum import save_summary, summarize  # noqa: PLC0415 — evaluation runtime only
 
+    env = {**os.environ, **plan["env"], "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+    if plan["family"] == "gpt-oss":
+        require_halo_vllm(plan["servers"][0]["argv"][0], env)
     output = Path(plan["output"])
     output.mkdir(parents=True, exist_ok=False)
     for key in ("HF_HOME", "TMPDIR"):
         Path(plan["env"][key]).mkdir(parents=True, exist_ok=True)
     Path(plan["contract_file"]).write_text(yaml.safe_dump(plan["contract"]), encoding="utf-8")
     (output / "eval-plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
-    env = {**os.environ, **plan["env"], "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
     for key in ("VLLM_API_KEY", "OPENAI_API_KEY", "HALO_SANDBOX_URL"):
         env.pop(key, None)
     if plan["env"]["HF_HUB_OFFLINE"] == "1":
@@ -363,24 +425,30 @@ def run_matrix(plan: dict, *, startup_timeout: float, root: Path = ROOT) -> Path
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--base-model", required=True)
-    parser.add_argument("--trained-model", required=True)
-    parser.add_argument("--family", required=True, choices=FAMILIES)
+    parser.add_argument("--base-model", required=True, help="Untuned checkpoint or Hub ID")
+    parser.add_argument("--trained-model", required=True, help="Post-trained checkpoint or Hub ID")
+    parser.add_argument("--family", required=True, choices=FAMILIES, help="Serving and sampling contract")
     parser.add_argument("--dataset", required=True, type=Path, help="Local rows for exactly one split")
     parser.add_argument("--manifest", required=True, type=Path, help="Trusted manifest for those same rows")
     parser.add_argument("--prompt", required=True, type=Path, help="Frozen UTF-8 methodology text")
     parser.add_argument("--output", required=True, type=Path, help="New directory outside the checkout")
-    parser.add_argument("--split", choices=("dev", "final"), required=True)
-    parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--tp", type=int, default=1)
-    parser.add_argument("--max-workers", type=int, default=4)
-    parser.add_argument("--startup-timeout", type=int, default=900)
-    parser.add_argument("--keep-reasoning", action="store_true")
+    parser.add_argument(
+        "--split", choices=("dev", "final"), required=True, help="Split matching the rows and manifest"
+    )
+    parser.add_argument("--port", type=int, default=8000, help="Loopback port reused across arms")
+    parser.add_argument("--tp", type=int, default=1, help="Tensor parallel size for each server")
+    parser.add_argument("--max-workers", type=int, default=4, help="Maximum concurrent eval episodes")
+    parser.add_argument("--startup-timeout", type=int, default=900, help="Seconds to wait for each server")
+    parser.add_argument(
+        "--keep-reasoning", action="store_true", help="Include assistant reasoning in saved trajectories"
+    )
     parser.add_argument(
         "--hf-home", type=Path, help="Writable HF cache outside the checkout (optional pre-cached models)"
     )
-    parser.add_argument("--vllm-bin", default="vllm", help="Existing vLLM executable or local engine wrapper")
-    parser.add_argument("--allow-download", action="store_true")
+    parser.add_argument(
+        "--vllm-bin", default="vllm", help="Existing vLLM executable (GPT-OSS needs Halo's console script)"
+    )
+    parser.add_argument("--allow-download", action="store_true", help="Allow uncached Hub model downloads")
     parser.add_argument("--execute", action="store_true", help="Launch local GPU work instead of printing the plan")
     kwargs = vars(parser.parse_args())
     execute, timeout = kwargs.pop("execute"), kwargs.pop("startup_timeout")
@@ -391,7 +459,10 @@ def main() -> None:
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if execute:
-        print(run_matrix(plan, startup_timeout=timeout))
+        try:
+            print(run_matrix(plan, startup_timeout=timeout))
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            parser.error(str(exc))
     else:
         print(json.dumps(plan, indent=2))
 

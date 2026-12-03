@@ -5,7 +5,7 @@ is held to the classes."""
 
 import math
 from operator import attrgetter
-from typing import get_type_hints
+from typing import get_args, get_type_hints
 
 import pytest
 
@@ -78,7 +78,7 @@ def _bool_knobs(env_type: str) -> set[str]:
         name
         for constructor in constructors
         for name, hint in get_type_hints(constructor).items()
-        if hint in (bool, bool | None)
+        if hint is bool or bool in get_args(hint)
     }
     return declared | _FACTORY_BOOL_KNOBS.get(env_type, set())
 

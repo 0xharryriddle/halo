@@ -144,7 +144,7 @@ def test_modal_eval_separates_engine_and_evaluator():
         vllm_secret="tread-vllm",
         hf_secret="tread-hub",
     )
-    assert job["server_image"] == "vllm/vllm-openai:v0.32.0"
+    assert job["server_image"] == "public.ecr.aws/whitecircle/halo:vllm-0.32.0"
     assert job["image"].endswith(":blackwell-1.3.0")
     assert job["server_argv"][:3] == ["vllm", "serve", "org/model"]
     assert job["sandbox_secret"] == "tread-sandbox"

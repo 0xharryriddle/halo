@@ -152,10 +152,10 @@ def test_replay_accepts_only_oracle_pass_and_renders_harmony(dataset, tokenizer_
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": items[0].prompt},
     ]
-    assert json.loads(row["tools"]) == tool_schemas()
-    assert row["messages"][2]["content"] == tool_reasoning
-    assert row["messages"][2][ANALYSIS_CONTENT] is True
-    assert not {"thinking", "reasoning_content"} & row["messages"][2].keys()
+    assert row["tools"] == json.dumps(tool_schemas())
+    assert row["messages"][2]["content"] == ""
+    assert row["messages"][2]["thinking"] == tool_reasoning.strip()
+    assert ANALYSIS_CONTENT not in row["messages"][2]
     assert row["messages"][-1]["thinking"] == "Confirm the lagged calculation."
     assert (
         render_check(
@@ -170,10 +170,9 @@ def test_replay_accepts_only_oracle_pass_and_renders_harmony(dataset, tokenizer_
 
     row_path = tmp_path / "rows.jsonl"
     write_jsonl(row_path, rows)
-    legacy_messages = [{k: v for k, v in m.items() if k != ANALYSIS_CONTENT} for m in row["messages"]]
     spec = TRACKS["ft-gpt-oss"]
     renderer = TraceRenderer(str(tokenizer_dir), spec.chat_template, spec.marker, spec.packing)
-    before, before_labels = renderer.render({"messages": legacy_messages, "tools": row["tools"]})
+    before, before_labels = renderer.render({"messages": row["messages"], "tools": row["tools"]})
     for track, tokenizer, drop in (("ft-gpt-oss", tokenizer_dir, False), ("ft-hf", qwen_tokenizer_dir, True)):
         target = tmp_path / track
         bundle([row_path], target, 0, drop, tokenizer=tokenizer, min_replay_share=0)

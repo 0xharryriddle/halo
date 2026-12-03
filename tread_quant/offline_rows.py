@@ -30,7 +30,7 @@ def build(trajectories: list[str | Path], manifests: list[str | Path]) -> list[d
     original binary rewards and computes the configured advantages itself.
     """
     manifest = Manifest.load(*manifests)
-    tools = json.dumps(tool_schemas(), sort_keys=True)
+    tools = json.dumps(tool_schemas())
     groups: dict[str, dict[str, Any]] = {}
     for path, _, record in _episodes(trajectories):
         info = record.get("info") or {}

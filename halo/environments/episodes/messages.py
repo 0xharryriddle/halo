@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from halo.environments.episodes.candidate_logprobs import CandidateLogprobs
 from halo.environments.episodes.episode_keys import EPISODE_INVALID_KEY
@@ -13,6 +13,7 @@ TRUNCATION_MARKER = "\n…[truncated {dropped} chars]"
 # ignores a spelling it does not know. transformers fills both from either before it renders; a rollout server
 # renders with its own stack, so the message carries both.
 REASONING_KEYS = ("thinking", "reasoning_content")
+CarryReasoning = bool | Literal["current_turn"]
 
 
 def _content_text(content: Any) -> Any:
@@ -137,14 +138,22 @@ class Message:
         return cls(role="tool", content=content, tool_call_id=tool_call_id, name=name)
 
 
-def engine_view(messages: Sequence[Message], carry_reasoning: bool) -> list[Message]:
-    """Every message's visible text and, with ``carry_reasoning``, the last assistant turn's reasoning, so a request
-    grows by at most one turn's reasoning. The rollout observation and the trainer's re-render both use this."""
-    last = max((i for i, m in enumerate(messages) if m.role == "assistant"), default=None)
-    return [
-        m if m.thinking is None or (carry_reasoning and i == last) else replace(m, thinking=None)
-        for i, m in enumerate(messages)
-    ]
+def engine_view(messages: Sequence[Message], carry_reasoning: CarryReasoning) -> list[Message]:
+    """Visible history, optionally with the latest thought or the current user turn's tool-call reasoning."""
+    if not carry_reasoning:
+        return [m if m.thinking is None else replace(m, thinking=None) for m in messages]
+    carried = set()
+    for i in range(len(messages) - 1, -1, -1):
+        message = messages[i]
+        if carry_reasoning == "current_turn":
+            if message.role == "user" or (message.role == "assistant" and not message.tool_calls):
+                break
+            if message.role == "assistant":
+                carried.add(i)
+        elif message.role == "assistant":
+            carried.add(i)
+            break
+    return [m if m.thinking is None or i in carried else replace(m, thinking=None) for i, m in enumerate(messages)]
 
 
 @dataclass

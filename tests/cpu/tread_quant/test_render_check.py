@@ -72,10 +72,10 @@ def test_training_on_the_gpt_oss_checkpoint_template_shows_a_history_the_server_
     assert report["problems"] == {"served prompt is not a token prefix of the training render": 1}
 
 
-def test_a_gpt_oss_final_without_reasoning_is_flagged_off_its_channel_under_harmony():
+def test_a_gpt_oss_final_without_reasoning_still_uses_the_final_channel():
     report = render_check([_row()], GPT_OSS, HARMONY, "<|start|>assistant")
-    assert report["problems"] == {"final answer opens unlike the checkpoint's own template": 1}
-    assert report["final_answer_openers"] == {"<|start|>assistant<|message|>": 1}
+    assert report["problems"] == {}
+    assert report["final_answer_openers"] == {"<|start|>assistant<|channel|>final<|message|>": 1}
 
 
 def test_the_multiturn_template_trains_no_tool_call():
