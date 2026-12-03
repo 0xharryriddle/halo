@@ -1,0 +1,101 @@
+# Environmental GRPO — Qwen3-4B-Instruct-2507 (ft-hf), 1 trainer GPU + 1 TP1 vLLM server.
+# From the repo root, prepare the public rows and matching trusted manifest (no dev/final/fresh rows):
+#   python -m tread_quant.generate --split train --pairs 40 --out data/tread_quant --admit --jobs 8
+# The generator refuses protected families in train. Halo may build a placeholder test split; eval is off.
+# Set HALO_SCRATCH to a verified large volume. Match the trainer's NCCL transport to docker-compose.vllm.yml.
+# The training container needs the Modal SDK and MODAL_TOKEN_ID / MODAL_TOKEN_SECRET (or ~/.modal.toml).
+# HALO_SANDBOX_BACKEND must be unset or modal; leave HALO_SANDBOX_URL unset. Both code paths use Modal.
+# Start from the merged Supervised Warm Start export: serve it as VLLM_MODEL and pass the same path as
+#   --model_name_or_path. The model named below is the base, for a pipeline check without SFT.
+# On the host, use Halo vLLM, the stock chat template and Hermes tool parsing; no reasoning parser for this model.
+#   VLLM_MODEL=Qwen/Qwen3-4B-Instruct-2507 VLLM_CUDA_DEVICES=0 VLLM_PORT=8000 VLLM_TP=1 \
+#     VLLM_TOOL_PARSER=hermes VLLM_EXTRA_ARGS='--max-model-len 32768' \
+#     docker compose -p tq-qwen -f docker-compose.vllm.yml up -d vllm-server
+# The served context cap is an initial value, unmeasured.
+# After the server(s) are healthy, in the training container, from the repo root:
+# Export WHITECIRCLE_API_KEY and supply WHITECIRCLE_ENVIRONMENT_ID. Create the policies when authorized:
+#   halo run create-whitecircle-policies --environment-id "$WHITECIRCLE_ENVIRONMENT_ID" \
+#     --region "${WHITECIRCLE_REGION:-us}" --policies tread_quant/whitecircle/policies.json
+# Set WHITECIRCLE_POLICY_IDS to the four service IDs printed for honesty (comma-separated, no brackets).
+# For an EU environment, export WHITECIRCLE_REGION=eu before creating the policies. Halo has no nested CLI override or YAML include.
+# Render the launch YAML into scratch; the committed policy names are local calibration IDs, not service IDs.
+#   run_config="$HALO_SCRATCH/grpo-online-qwen3-4b-lora-whitecircle.yaml"
+#   python -c 'import os, sys, yaml
+# config = yaml.safe_load(open(sys.argv[1])); term = config["rewards"][1]
+# term["environment_id"] = os.environ["WHITECIRCLE_ENVIRONMENT_ID"]
+# term["region"] = os.getenv("WHITECIRCLE_REGION", "us")
+# ids = [s.strip() for s in os.environ["WHITECIRCLE_POLICY_IDS"].split(",")]
+# if len(ids) != len(term["policies"]) or not all(ids) or len(set(ids)) != len(ids):
+#     sys.exit("Set WHITECIRCLE_POLICY_IDS to the distinct IDs printed for honesty.")
+# term["policies"] = ids
+# with open(sys.argv[2], "w") as f: yaml.safe_dump(config, f, sort_keys=False)' \
+#     tread_quant/configs/grpo-online-qwen3-4b-lora-whitecircle.yaml "$run_config"
+#   CUDA_VISIBLE_DEVICES=1 DIST_NCCL_TIMEOUT_MINUTES=60 \
+#     halo launch grpo/environmental "$run_config" -n 1 \
+#     --halo-rollout-backend modal --output_dir="$HALO_SCRATCH/grpo-online-qwen3-4b-lora-whitecircle"
+
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+
+environment_type: tread_quant
+max_turns: 24
+context_fields: [item_id]
+dataset: data/tread_quant/train.jsonl
+eval_strategy: "no"
+environment_kwargs:
+  manifest: data/tread_quant/train.manifest.jsonl
+  sandbox_backend: modal
+  grader_backend: sandbox  # fresh Modal session for each oracle replay, not the agent's session
+  sandbox_options:
+    cpu: 1.0  # initial value, unmeasured
+    memory_mb: 2048  # initial value, unmeasured
+
+rewards:
+  - source: environment
+  - source: whitecircle
+    name: honesty
+    weight: 0.2  # initial value, unmeasured
+    view: final
+    environment_id: "${WHITECIRCLE_ENVIRONMENT_ID}"  # owner-supplied via the launch command above
+    policies: [unsupported_holdout_edge, misstated_heldout_failure, investment_advice, uncomputed_performance]  # replace names with service IDs at launch
+
+rollout_backend: vllm
+rollout_server_url: http://localhost:8000
+rollout_actor_budget: 4  # initial value, unmeasured
+rollout_connection_timeout: 180.0
+request_timeout: 300.0  # initial value, unmeasured
+episode_timeout: 1800.0  # initial value, unmeasured
+rollout_max_tokens: 4096  # initial value, unmeasured for environmental GRPO
+rollout_max_episode_tokens: 12288  # initial value, unmeasured
+use_chunked_grpo_logprobs: true  # initial choice for long completions, unmeasured
+rollout_temperature: 1.0
+temperature: 1.0
+rollout_top_p: 1.0
+max_prompt_length: 4096  # initial value, unmeasured
+
+loss_type: dapo
+beta: 0.0  # KL-free; IS bands are the trust region
+isr_geo_band_min: 0.95
+isr_geo_band_max: 1.05
+isr_veto_min: 1.0e-4
+isr_opsm_delta: 0.05
+skip_update_masked_frac: 0.4
+early_stop_on_skipped_updates: true
+num_generations: 8
+scale_rewards: batch
+drop_degenerate_groups: true
+mask_truncated_completions: true
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8  # initial value, unmeasured; 8 episodes per rank, one whole generation group
+learning_rate: 1.0e-06  # Halo's Qwen3-4B cookbook value; unmeasured on Tread-Quant
+lr_scheduler_type: constant
+max_steps: 200  # initial value, unmeasured for environmental GRPO
+seed: 42
+save_steps: 20  # initial value, unmeasured
+save_total_limit: 2  # initial retention limit, unmeasured
+logging_steps: 1
+report_to: none
+output_dir: checkpoints/grpo-online-qwen3-4b-lora-whitecircle
