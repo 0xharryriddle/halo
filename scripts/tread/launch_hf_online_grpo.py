@@ -298,8 +298,6 @@ def build_jobs(
         + "\n"
         + f'printf "%s\\n" {commit} > {output}/git-commit.txt\n'
     )
-    # The Hopper training image has no FA4; eager keeps GPT-OSS's live sinks on both sides of the sync.
-    hopper_attention = ("--attn_implementation=eager",) if family == "gpt-oss" else ()
     trainer = "exec " + shlex.join(
         build_train_command(
             "grpo/environmental.py",
@@ -307,7 +305,6 @@ def build_jobs(
             output / "training",
             gpus,
             f"--model_name_or_path={start_model}",
-            *hopper_attention,
         )
     )
     reward_secrets = (WHITECIRCLE_SECRET,) if whitecircle_terms else ()

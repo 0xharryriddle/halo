@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -383,13 +384,30 @@ def test_pinned_hf_jobs_reach_halo_preflight(family_tokenizer, whitecircle, tmp_
         monkeypatch.setenv("WHITECIRCLE_ENVIRONMENT_ID", "fixture-env")
         monkeypatch.setenv("WHITECIRCLE_POLICY_IDS", "p1,p2,p3,p4")
         monkeypatch.setenv("WHITECIRCLE_REGION", "eu")
+    plan = {
+        "origin": "https://github.com/example/halo.git",
+        "commit": PIN,
+        "group": "cpu-test",
+        "bucket": "example/private",
+    }
+    if family == "gpt-oss":
+        # HF Jobs run on Hopper, which has no FA4: the committed Blackwell recipe is refused, and a Hopper run opts in
+        # to a sink-carrying backend in its own config (eager holds the full score matrix, so memory bounds the row).
+        with pytest.raises(ValueError, match="FlashAttention-4"):
+            hf.build_jobs(config, family=family, **plan)
+        text = config.read_text()
+        assert text.count("\nattn_implementation: flash_attention_4") == 1
+        checkout = tmp_path / "checkout"
+        copy = checkout / config.relative_to(REPO_ROOT)
+        copy.parent.mkdir(parents=True)
+        copy.write_text(
+            re.sub(r"\nattn_implementation: flash_attention_4[^\n]*", "\nattn_implementation: eager", text)
+        )
+        config, plan["root"] = copy, checkout
     jobs = hf.build_jobs(
         config,
         family=family,
-        origin="https://github.com/example/halo.git",
-        commit=PIN,
-        group="cpu-test",
-        bucket="example/private",
+        **plan,
     )
     trainer = jobs[-1]
     assert "public.ecr.aws/whitecircle/halo:hopper-1.3.0" in trainer["argv"]
