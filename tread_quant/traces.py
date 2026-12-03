@@ -69,7 +69,7 @@ from tread_quant.refresh import (
 )
 from tread_quant.runner import SCRIPT_NAME, script_digest
 from tread_quant.sandbox import build_executor
-from tread_quant.store import Manifest, StoreError, read_jsonl, write_jsonl
+from tread_quant.store import Manifest, StoreError, read_episodes, read_jsonl, write_jsonl
 
 MAX_SFT_TOKENS = 16_384
 HARMONY_TEMPLATE = Path(__file__).resolve().parents[1] / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
@@ -190,16 +190,6 @@ def final_message(messages: list[dict[str, Any]]) -> str | None:
     if last is None or last.get("role") != "assistant" or last.get("tool_calls"):
         return None
     return last.get("content") if isinstance(last.get("content"), str) else None
-
-
-def _episodes(paths: Iterable[str | Path]) -> Iterator[tuple[str, dict[str, Any], dict[str, Any]]]:
-    for path in paths:
-        meta: dict[str, Any] = {}
-        for record in read_jsonl(path):
-            if record.get("type") == "meta":
-                meta = record
-            elif record.get("type") == "episode":
-                yield str(path), meta, record
 
 
 def _episode_item_id(record: dict[str, Any]) -> str | None:
@@ -347,7 +337,7 @@ def build(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Regrade train trajectories; with a renderer, require every row to pass the track's mask and prefix checks."""
     return _build(
-        _episodes(trajectories),
+        read_episodes(trajectories),
         Manifest.load(*manifests),
         per_item=per_item,
         grader_backend=grader_backend,
@@ -364,14 +354,14 @@ def _refresh(args: argparse.Namespace, renderer: TraceRenderer) -> tuple[list[di
     lineages = build_lineages(manifest.records(), preregistration)
     attempts = Counter(
         item_id
-        for _, _, record in _episodes(args.trajectories)
+        for _, _, record in read_episodes(args.trajectories)
         if (item_id := _episode_item_id(record)) is not None and item_id in lineages
     )
     over_cap = {item_id: count for item_id, count in attempts.items() if count > preregistration.max_attempts_per_item}
 
     def attempt_bounded_episodes():
         observed: Counter[str] = Counter()
-        for entry in _episodes(args.trajectories):
+        for entry in read_episodes(args.trajectories):
             item_id = _episode_item_id(entry[2])
             if item_id is not None and item_id in lineages:
                 observed[item_id] += 1

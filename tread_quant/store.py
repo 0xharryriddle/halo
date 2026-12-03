@@ -115,9 +115,34 @@ def read_jsonl(path: str | Path) -> Iterator[dict[str, Any]]:
                     raise StoreError(f"{path}:{number}: {exc}") from None
 
 
-def write_jsonl(path: str | Path, rows: Iterable[dict[str, Any]]) -> int:
+def read_episodes(
+    paths: Iterable[str | Path], *, expected_meta: dict[str, str] | None = None
+) -> Iterator[tuple[str, dict[str, Any], dict[str, Any]]]:
+    """Read Halo trajectory JSONL; supplying expected metadata also enforces one header followed by episode rows."""
+    for path in paths:
+        meta: dict[str, Any] = {}
+        rows = read_jsonl(path)
+        if expected_meta is not None:
+            meta = next(rows, {})
+            if not isinstance(meta, dict) or meta.get("type") != "meta":
+                raise StoreError(f"{path}: expected a trajectory meta header")
+            for field, expected in expected_meta.items():
+                if meta.get(field) != expected:
+                    raise StoreError(f"{path}: {field} is {meta.get(field)!r}, not {expected}")
+        for record in rows:
+            if not isinstance(record, dict):
+                raise StoreError(f"{path}: expected episode object")
+            if record.get("type") == "episode":
+                yield str(path), meta, record
+            elif expected_meta is not None:
+                raise StoreError(f"{path}: expected episode row, got type {record.get('type')!r}")
+            elif record.get("type") == "meta":
+                meta = record
+
+
+def write_jsonl(path: str | Path, rows: Iterable[dict[str, Any]], *, exclusive: bool = False) -> int:
     count = 0
-    with open(path, "w", encoding="utf-8") as handle:
+    with open(path, "x" if exclusive else "w", encoding="utf-8") as handle:
         for row in rows:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
             count += 1
