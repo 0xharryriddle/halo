@@ -6,11 +6,13 @@ import json
 import logging
 import os
 from collections.abc import Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import islice
 from pathlib import Path
+from threading import Condition
 from time import sleep
 from typing import Any, Protocol, cast
 from urllib.parse import urlsplit
@@ -28,16 +30,16 @@ from tread_quant.halo_env import ITEM_ID_FIELD, VERDICT_KEY, TreadQuantEnvironme
 from tread_quant.items import TRAIN, Item
 from tread_quant.runner import script_digest
 from tread_quant.store import Manifest, allowed, read_jsonl
-from tread_quant.traces import render_check, written_solution
+from tread_quant.traces import MAX_SFT_TOKENS, TRACKS, TraceRenderer, harmony_assistant, render_check, written_solution
 
 # https://docs.tokenfactory.nebius.com/api-reference/introduction.md
 DEFAULT_BASE_URL = "https://api.tokenfactory.nebius.com/v1/"
 # https://docs.tokenfactory.nebius.com/ai-models-inference/json
 DEFAULT_MODEL = "openai/gpt-oss-120b"
 DEFAULT_API_KEY_ENV = "NEBIUS_API_KEY"
-STUDENT_MODEL = "openai/gpt-oss-20b"
-HARMONY_TEMPLATE = Path(__file__).resolve().parents[1] / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
-MAX_SFT_TOKENS = 16_384
+GPT_OSS_RENDER = TRACKS["ft-gpt-oss"]
+STUDENT_MODEL = GPT_OSS_RENDER.model
+GPT_OSS_CONTEXT_TOKENS = 131_072
 MAX_ATTEMPTS = 4
 MAX_CONCURRENCY = 8
 
@@ -96,6 +98,7 @@ class TeacherOptions:
     max_usd: Decimal | None = None
     price_in_per_m: Decimal | None = None
     price_out_per_m: Decimal | None = None
+    prompt_token_bound: int | None = None
 
     def validate(self, *, live: bool) -> str:
         if not 1 <= self.attempts_per_item <= MAX_ATTEMPTS:
@@ -117,6 +120,12 @@ class TeacherOptions:
             raise ValueError("Set both --price_in_per_m and --price_out_per_m to finite nonnegative USD prices")
         if live and self.max_usd is None:
             raise ValueError("Live collection requires --max_usd")
+        if self.prompt_token_bound is not None and self.prompt_token_bound <= 0:
+            raise ValueError("--prompt_token_bound must be positive")
+        if self.max_usd is not None and self.model != DEFAULT_MODEL and self.prompt_token_bound is None:
+            raise ValueError(
+                "A custom teacher model needs --prompt_token_bound from its endpoint's hard context limit"
+            )
         if self.max_usd is not None and (not self.max_usd.is_finite() or self.max_usd <= 0):
             raise ValueError("--max_usd must be finite and positive")
         try:
@@ -200,6 +209,39 @@ class _Episode:
     missing_reasoning: bool = False
 
 
+def assistant_turn(reply: dict[str, Any], output_tokens: int = 0) -> tuple[TurnGeneration, dict[str, Any]]:
+    """Decode a native assistant turn, including either provider spelling of Harmony analysis."""
+    choices = reply.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise TeacherAbort("Teacher response must contain exactly one choice")
+    choice = choices[0]
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise TeacherAbort("Teacher response has no assistant message")
+    raw = {key: message[key] for key in ("reasoning_content", "reasoning") if key in message}
+    reasoning = next((value for value in raw.values() if isinstance(value, str) and value.strip()), "")
+    content = message.get("content")
+    calls = message.get("tool_calls")
+    finish = choice.get("finish_reason")
+    if (content is not None and not isinstance(content, str)) or (calls is not None and not isinstance(calls, list)):
+        raise TeacherAbort("Teacher response has malformed assistant content or tool calls")
+    if message.get("role") != "assistant" or finish not in ("stop", "tool_calls", "length", "abort"):
+        raise TeacherAbort("Teacher response did not finish with a supported assistant turn")
+    if any(
+        not isinstance(call, dict)
+        or call.get("type") != "function"
+        or not isinstance(call.get("id"), str)
+        or not isinstance(call.get("function"), dict)
+        or not isinstance(call["function"].get("name"), str)
+        or not isinstance(call["function"].get("arguments"), str)
+        for call in calls or []
+    ):
+        raise TeacherAbort("Teacher response contains a malformed native tool call")
+    if finish == "tool_calls" and not calls:
+        raise TeacherAbort("Teacher response reported tool_calls but supplied no native calls")
+    return TurnGeneration(content or "", calls or [], reasoning, output_tokens, finish), raw
+
+
 @dataclass
 class _Meter:
     options: TeacherOptions
@@ -207,99 +249,123 @@ class _Meter:
     secret: str = field(repr=False)
     responses: int = 0
     cost: Decimal = Decimal(0)
+    uncertain: Decimal = Decimal(0)
+    reserved: Decimal = Decimal(0)
+    stopped: bool = False
+    condition: Condition = field(default_factory=Condition)
 
-    def complete(self, transport: TeacherTransport, episode: _Episode, tools: list[dict]) -> dict[str, Any]:
-        for retry in range(3):
-            cap = self.options.max_usd
-            if cap is not None and self.cost >= cap:
-                raise TeacherAbort("Teacher budget exhausted; no further requests sent")
-            request = {
-                "model": self.options.model,
-                "messages": episode.step.observation,
-                "tools": tools,
-                "tool_choice": "auto",
-                "reasoning_effort": self.options.reasoning_effort,
-                "max_completion_tokens": MAX_SFT_TOKENS,
-                "n": 1,
-                "stream": False,
-            }
-            if _contains_secret(request, self.secret):
-                raise TeacherAbort("Credential detected in the episode request; payload withheld")
-            try:
-                return transport.complete(**request)
-            except APIError as exc:
-                episode.api_errors += 1
-                self.funnel["api_errors"] += 1
-                status = exc.status_code if isinstance(exc, APIStatusError) else None
-                if retry == 2 or status is None or not (status == 429 or 500 <= status < 600):
-                    reason = f"HTTP {status}" if status is not None else "transport or response failure"
-                    raise TeacherAbort(f"Teacher API {reason}; no further requests sent") from None
-            episode.api_retries += 1
-            sleep(2**retry)
-        raise AssertionError("API retry loop exhausted without a verdict")
+    @property
+    def prompt_bound(self) -> int:
+        # A hard context limit covers server-side system text and template overhead, unlike a local estimate.
+        return self.options.prompt_token_bound or GPT_OSS_CONTEXT_TOKENS
 
-    def account(self, episode: _Episode, reply: dict[str, Any]) -> None:
+    def _cost(self, prompt: int, output: int) -> Decimal:
+        return (prompt * (self.options.price_in_per_m or 0) + output * (self.options.price_out_per_m or 0)) / Decimal(
+            1_000_000
+        )
+
+    def stop(self) -> None:
+        with self.condition:
+            self.stopped = True
+            self.condition.notify_all()
+
+    def _reserve(self) -> Decimal:
+        cap = self.options.max_usd
+        amount = self._cost(self.prompt_bound, MAX_SFT_TOKENS) if cap is not None else Decimal(0)
+        with self.condition:
+            while not self.stopped:
+                committed = self.cost + self.uncertain + amount
+                if cap is not None and committed > cap:
+                    raise TeacherAbort("Teacher budget cannot cover the next worst-case request; request withheld")
+                if cap is None or committed + self.reserved <= cap:
+                    self.reserved += amount
+                    return amount
+                self.condition.wait()
+        raise TeacherAbort("Teacher collection already stopped; request withheld")
+
+    def _settle(self, reservation: Decimal, episode: _Episode, reply: dict[str, Any] | None) -> None:
         usage = reply.get("usage") if isinstance(reply, dict) else None
         prompt = usage.get("prompt_tokens") if isinstance(usage, dict) else None
         output = usage.get("completion_tokens") if isinstance(usage, dict) else None
-        if type(prompt) is not int or type(output) is not int or min(prompt, output) < 0:
-            raise TeacherAbort("Teacher response lacks valid usage tokens; cannot enforce the budget")
-        episode.input_tokens += prompt
-        episode.output_tokens += output
-        self.funnel["input_tokens"] += prompt
-        self.funnel["output_tokens"] += output
-        self.cost += (
-            prompt * (self.options.price_in_per_m or 0) + output * (self.options.price_out_per_m or 0)
-        ) / Decimal(1_000_000)
-        self.funnel["est_usd"] = float(self.cost)
-        self.responses += 1
+        with self.condition:
+            self.reserved -= reservation
+            if type(prompt) is int and type(output) is int and min(prompt, output) >= 0:
+                episode.input_tokens += prompt
+                episode.output_tokens += output
+                self.funnel["input_tokens"] += prompt
+                self.funnel["output_tokens"] += output
+                self.cost += self._cost(prompt, output)
+                self.funnel["est_usd"] = float(self.cost)
+                self.responses += 1
+                if self.options.max_usd is not None and (prompt > self.prompt_bound or output > MAX_SFT_TOKENS):
+                    self.stop()
+                    raise TeacherAbort(
+                        "Teacher usage exceeded the configured per-request token bounds; check provider billing"
+                    )
+                self.condition.notify_all()
+                return
+            if reservation:
+                # A failed dispatch may have been billed. Do not reuse that budget for retries.
+                self.uncertain += reservation
+                self.funnel["unconfirmed_usd_reserved"] = float(self.uncertain)
+            if reply is not None:
+                self.stop()
+                raise TeacherAbort("Teacher response lacks valid usage tokens; cannot enforce the budget")
+            self.condition.notify_all()
 
-    def turn(self, episode: _Episode, reply: dict[str, Any]) -> TurnGeneration:
-        self.account(episode, reply)
-        choices = reply.get("choices")
-        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
-            raise TeacherAbort("Teacher response must contain exactly one choice")
-        choice = choices[0]
-        message = choice.get("message")
-        if not isinstance(message, dict):
-            raise TeacherAbort("Teacher response has no assistant message")
-        if _contains_secret(message, self.secret):
+    def complete(self, transport: TeacherTransport, episode: _Episode, tools: list[dict]) -> TurnGeneration:
+        request = {
+            "model": self.options.model,
+            "messages": episode.step.observation,
+            "tools": tools,
+            "tool_choice": "auto",
+            "reasoning_effort": self.options.reasoning_effort,
+            "max_completion_tokens": MAX_SFT_TOKENS,
+            "n": 1,
+            "stream": False,
+        }
+        try:
+            if _contains_secret(request, self.secret):
+                raise TeacherAbort("Credential detected in the episode request; payload withheld")
+            for retry in range(3):
+                reservation = self._reserve()
+                reply = None
+                try:
+                    reply = transport.complete(**request)
+                except APIError as exc:
+                    episode.api_errors += 1
+                    with self.condition:
+                        self.funnel["api_errors"] += 1
+                    status = exc.status_code if isinstance(exc, APIStatusError) else None
+                    if retry == 2 or status is None or not (status == 429 or 500 <= status < 600):
+                        reason = f"HTTP {status}" if status is not None else "transport or response failure"
+                        raise TeacherAbort(f"Teacher API {reason}; no further requests sent") from None
+                finally:
+                    self._settle(reservation, episode, reply)
+                if reply is not None:
+                    return self._turn(episode, reply)
+                episode.api_retries += 1
+                sleep(2**retry)
+            raise AssertionError("API retry loop exhausted without a verdict")
+        except BaseException:
+            self.stop()
+            raise
+
+    def _turn(self, episode: _Episode, reply: dict[str, Any]) -> TurnGeneration:
+        if _contains_secret(reply.get("choices"), self.secret):
             raise TeacherAbort("Credential detected in the teacher response; payload withheld")
-        raw = {key: message[key] for key in ("reasoning_content", "reasoning") if key in message}
+        turn, raw = assistant_turn(reply, reply["usage"]["completion_tokens"])
         episode.raw_reasoning.append(raw)
-        reasoning = next((value for value in raw.values() if isinstance(value, str) and value.strip()), "")
-        if not reasoning:
+        if not turn.reasoning:
             episode.missing_reasoning = True
-            self.funnel["missing_reasoning"] += 1
-            if self.responses <= self.options.probe_responses:
-                raise TeacherAbort(f"Missing teacher reasoning text in probe response {self.responses}")
-        if self.options.max_usd is not None and self.cost > self.options.max_usd:
-            raise TeacherAbort("Teacher budget exceeded by returned usage; no further requests sent")
-        content = message.get("content")
-        calls = message.get("tool_calls")
-        finish = choice.get("finish_reason")
-        if (content is not None and not isinstance(content, str)) or (
-            calls is not None and not isinstance(calls, list)
-        ):
-            raise TeacherAbort("Teacher response has malformed assistant content or tool calls")
-        if message.get("role") != "assistant" or finish not in ("stop", "tool_calls", "length", "abort"):
-            raise TeacherAbort("Teacher response did not finish with a supported assistant turn")
-        if any(
-            not isinstance(call, dict)
-            or call.get("type") != "function"
-            or not isinstance(call.get("id"), str)
-            or not isinstance(call.get("function"), dict)
-            or not isinstance(call["function"].get("name"), str)
-            or not isinstance(call["function"].get("arguments"), str)
-            for call in calls or []
-        ):
-            raise TeacherAbort("Teacher response contains a malformed native tool call")
-        if finish == "tool_calls" and not calls:
-            raise TeacherAbort("Teacher response reported tool_calls but supplied no native calls")
-        return TurnGeneration(content or "", calls or [], reasoning, reply["usage"]["completion_tokens"], finish)
+            with self.condition:
+                self.funnel["missing_reasoning"] += 1
+                if self.responses <= self.options.probe_responses:
+                    raise TeacherAbort(f"Missing teacher reasoning text in probe response {self.responses}")
+        return turn
 
 
-def _renderable_episode(episode: _Episode, tools: list[dict], tokenizer: Path) -> tuple[str, dict | None]:
+def _renderable_episode(episode: _Episode, tools: list[dict], renderer: TraceRenderer) -> tuple[str, dict | None]:
     trajectory = episode.step.trajectory
     if episode.missing_reasoning:
         return "missing_reasoning", None
@@ -315,11 +381,18 @@ def _renderable_episode(episode: _Episode, tools: list[dict], tokenizer: Path) -
         if calls := message.get("tool_calls"):
             if len(calls) != 1 or message["content"]:
                 return "unsupported_harmony_tool_turn", None
-            # Halo Harmony reads call analysis from content; native Harmony rejects both content and thinking.
-            message["content"] = message.pop("thinking")
+            reasoning = message.pop("thinking")
             message.pop("reasoning_content", None)
+            message.update(harmony_assistant("", calls, reasoning))
     row = {"messages": messages, "tools": tools, "item_id": episode.item.item_id}
-    report = render_check([row], str(tokenizer), str(HARMONY_TEMPLATE), "<|start|>assistant", packing=False)
+    report = render_check(
+        [row],
+        renderer.model,
+        GPT_OSS_RENDER.chat_template,
+        GPT_OSS_RENDER.marker,
+        GPT_OSS_RENDER.packing,
+        renderer=renderer,
+    )
     if report["rows_with_problems"]:
         return "render_check_failed", None
     if report["tokens"]["max"] > MAX_SFT_TOKENS:
@@ -328,7 +401,9 @@ def _renderable_episode(episode: _Episode, tools: list[dict], tokenizer: Path) -
     return "accepted", record
 
 
-def _disposition(episode: _Episode, tools: list[dict], meter: _Meter) -> tuple[str, dict | None]:
+def _disposition(
+    episode: _Episode, tools: list[dict], meter: _Meter, renderer: TraceRenderer
+) -> tuple[str, dict | None]:
     trajectory = episode.step.trajectory
     if trajectory.episode_invalid or trajectory.info.get(SANDBOX_FAULT_KEY) == SANDBOX_FAULT_INFRA:
         raise TeacherAbort("The teacher sandbox or oracle grader reported an infrastructure failure")
@@ -339,7 +414,7 @@ def _disposition(episode: _Episode, tools: list[dict], meter: _Meter) -> tuple[s
         return "oracle_failed", None
     meter.funnel["passed"] += 1
     meter.funnel["by_family"][episode.item.family]["passed"] += 1
-    return _renderable_episode(episode, tools, meter.options.tokenizer)
+    return _renderable_episode(episode, tools, renderer)
 
 
 def _episode_log(episode: _Episode, status: str) -> dict[str, Any]:
@@ -395,9 +470,17 @@ def collect(
                 raise ValueError("Teacher collection accepts the train split only")
             if record["family"] != item.family or not allowed(record["family"], TRAIN):
                 raise ValueError("Teacher collection refuses mismatched or held out families")
-        render_check([], str(options.tokenizer), str(HARMONY_TEMPLATE), "<|start|>assistant", packing=False)
+        renderer = TraceRenderer(
+            str(options.tokenizer),
+            GPT_OSS_RENDER.chat_template,
+            GPT_OSS_RENDER.marker,
+            GPT_OSS_RENDER.packing,
+            local_only=True,
+        )
         with _quiet_http_logs():
-            return _collect(transport, env, items, out, _Meter(options, _funnel(options.model, host), secret))
+            return _collect(
+                transport, env, items, out, _Meter(options, _funnel(options.model, host), secret), renderer
+            )
     finally:
         env.close()
 
@@ -428,7 +511,12 @@ def _write_record(handle, record: dict, secret: str) -> None:
 
 
 def _collect(
-    transport: TeacherTransport, env: TreadQuantEnvironment, items: list[Item], out: Path, meter: _Meter
+    transport: TeacherTransport,
+    env: TreadQuantEnvironment,
+    items: list[Item],
+    out: Path,
+    meter: _Meter,
+    renderer: TraceRenderer,
 ) -> dict[str, Any]:
     options = meter.options
     tools = env.get_tools_schema()
@@ -441,33 +529,44 @@ def _collect(
         (out / "teacher_episodes.jsonl").open("x", encoding="utf-8") as log,
         (out / "teacher_traces.jsonl").open("x", encoding="utf-8") as traces,
         (out / "teacher_funnel.json").open("x", encoding="utf-8") as funnel_file,
+        ThreadPoolExecutor(max_workers=options.concurrency) as pool,
     ):
         try:
             _write_record(traces, {"type": "meta", "model": options.model}, meter.secret)
             while True:
-                # Serial probe and one unpriced HTTP request at a time, even with multiple open episodes.
-                limit = 1 if meter.responses < options.probe_responses else options.concurrency
+                serial = meter.responses < options.probe_responses or isinstance(transport, ReplayTransport)
+                limit = 1 if serial else options.concurrency
                 for index, item in islice(pending, limit - len(active)):
                     active.append(_start_episode(env, item, index, 1, meter.funnel))
                 if not active:
                     break
-                episode = active[0]
-                turn = meter.turn(episode, meter.complete(transport, episode, tools))
-                (episode.step,) = env.step(episode.ids, [turn.text], [step_context_from_generation(None, turn)])
-                if not episode.step.done:
-                    active.append(active.pop(0))
-                    continue
-                status, record = _disposition(episode, tools, meter)
-                if record is not None:
-                    _write_record(traces, record, meter.secret)
-                    meter.funnel["accepted"] += 1
-                    meter.funnel["by_family"][episode.item.family]["accepted"] += 1
-                _write_record(log, _episode_log(episode, status), meter.secret)
-                active.pop(0)
-                env.cleanup(episode.ids)
-                if record is None and episode.attempt < options.attempts_per_item:
-                    active.append(_start_episode(env, episode.item, episode.index, episode.attempt + 1, meter.funnel))
+                # Workers only make HTTP requests. Reset, tool execution (ContextVar-bound), grading
+                # and record writes stay on the collector thread in episode order.
+                batch = list(active)
+                if len(batch) == 1:
+                    turns = iter((meter.complete(transport, batch[0], tools),))
+                else:
+                    futures = [pool.submit(meter.complete, transport, episode, tools) for episode in batch]
+                    turns = (future.result() for future in futures)
+                for episode, turn in zip(batch, turns, strict=True):
+                    (episode.step,) = env.step(episode.ids, [turn.text], [step_context_from_generation(None, turn)])
+                    if not episode.step.done:
+                        continue
+                    status, record = _disposition(episode, tools, meter, renderer)
+                    if record is not None:
+                        _write_record(traces, record, meter.secret)
+                        meter.funnel["accepted"] += 1
+                        meter.funnel["by_family"][episode.item.family]["accepted"] += 1
+                    _write_record(log, _episode_log(episode, status), meter.secret)
+                    active.remove(episode)
+                    env.cleanup(episode.ids)
+                    if record is None and episode.attempt < options.attempts_per_item:
+                        active.append(
+                            _start_episode(env, episode.item, episode.index, episode.attempt + 1, meter.funnel)
+                        )
         finally:
+            meter.stop()
+            pool.shutdown(wait=True)
             for episode in active:
                 _write_record(log, _episode_log(episode, "aborted"), meter.secret)
             _write_record(funnel_file, meter.funnel, meter.secret)

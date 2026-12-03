@@ -48,9 +48,8 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Live runs require --max_usd and both prices, supplied in USD per million tokens for the selected endpoint.\n"
-            "The first responses are the probe. Requests are serial even with several open episodes, so no later\n"
-            "request is in flight when usage or reasoning trips a guard. The response that trips the spend estimate\n"
-            "may already be billed; failed HTTP requests without usage are not priced. Check the provider's billing.\n"
+            "The initial reasoning probe is serial. Later requests reserve the endpoint's hard prompt-token bound\n"
+            "and maximum completion before dispatch. Unconfirmed requests keep their worst-case cost reserved.\n"
             "Replay reads one Chat Completion object per line in request order and never calls the teacher API.\n"
             "A full run or guarded abort writes teacher_episodes.jsonl and teacher_funnel.json. Convert the accepted\n"
             "teacher_traces.jsonl to SFT rows with python -m tread_quant.traces build --per-item 1 --manifest ... ."
@@ -67,9 +66,12 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         choices=range(1, MAX_CONCURRENCY + 1),
-        help="maximum open episode workspaces; the probe and HTTP requests are serial",
+        help="maximum concurrent HTTP requests after the serial reasoning probe; ordered JSONL replay stays serial",
     )
-    parser.add_argument("--max_usd", type=_usd, help="maximum cumulative usage estimate")
+    parser.add_argument("--max_usd", type=_usd, help="maximum billed plus reserved USD")
+    parser.add_argument(
+        "--prompt_token_bound", type=int, help="endpoint's hard prompt ceiling; defaults to GPT-OSS context"
+    )
     parser.add_argument("--price_in_per_m", type=_usd, help="USD per million prompt tokens, before caching discounts")
     parser.add_argument("--price_out_per_m", type=_usd, help="USD per million completion tokens, including reasoning")
     parser.add_argument("--base_url", default=DEFAULT_BASE_URL, help="OpenAI-compatible API root; override for vLLM")
@@ -134,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
             max_usd=args.max_usd,
             price_in_per_m=args.price_in_per_m,
             price_out_per_m=args.price_out_per_m,
+            prompt_token_bound=args.prompt_token_bound,
         )
         options.validate(live=live)
         if live and not secret:

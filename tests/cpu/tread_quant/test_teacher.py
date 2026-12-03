@@ -5,14 +5,17 @@ import subprocess
 import sys
 from decimal import Decimal
 from pathlib import Path
+from threading import Barrier, Lock
 
 import httpx
 import pytest
+from datasets import load_from_disk
 from openai import OpenAI
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
 from tests.common.repo import REPO_ROOT
+from tests.cpu.tread_quant.test_traces import qwen_tokenizer_dir as qwen_tokenizer_dir
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.families import get_family
 from tread_quant.generate import generate
@@ -29,7 +32,7 @@ from tread_quant.teacher import (
     collect,
     select_items,
 )
-from tread_quant.traces import build, render_check
+from tread_quant.traces import ANALYSIS_CONTENT, MAX_SFT_TOKENS, TRACKS, TraceRenderer, build, bundle, render_check
 
 
 @pytest.fixture(scope="module")
@@ -99,7 +102,7 @@ def _replay(tmp_path, records):
     return ReplayTransport(path)
 
 
-def test_replay_accepts_only_oracle_pass_and_renders_harmony(dataset, tokenizer_dir, tmp_path):
+def test_replay_accepts_only_oracle_pass_and_renders_harmony(dataset, tokenizer_dir, qwen_tokenizer_dir, tmp_path):
     items = select_items(dataset, max_items=2)
     family = get_family(items[0].family)
     good = family.reference(items[0].variant).render(items[0])
@@ -151,6 +154,7 @@ def test_replay_accepts_only_oracle_pass_and_renders_harmony(dataset, tokenizer_
     ]
     assert json.loads(row["tools"]) == tool_schemas()
     assert row["messages"][2]["content"] == tool_reasoning
+    assert row["messages"][2][ANALYSIS_CONTENT] is True
     assert not {"thinking", "reasoning_content"} & row["messages"][2].keys()
     assert row["messages"][-1]["thinking"] == "Confirm the lagged calculation."
     assert (
@@ -163,6 +167,29 @@ def test_replay_accepts_only_oracle_pass_and_renders_harmony(dataset, tokenizer_
         )["problems"]
         == {}
     )
+
+    row_path = tmp_path / "rows.jsonl"
+    write_jsonl(row_path, rows)
+    legacy_messages = [{k: v for k, v in m.items() if k != ANALYSIS_CONTENT} for m in row["messages"]]
+    spec = TRACKS["ft-gpt-oss"]
+    renderer = TraceRenderer(str(tokenizer_dir), spec.chat_template, spec.marker, spec.packing)
+    before, before_labels = renderer.render({"messages": legacy_messages, "tools": row["tools"]})
+    for track, tokenizer, drop in (("ft-gpt-oss", tokenizer_dir, False), ("ft-hf", qwen_tokenizer_dir, True)):
+        target = tmp_path / track
+        bundle([row_path], target, 0, drop, tokenizer=tokenizer, min_replay_share=0)
+        (bundled,) = list(load_from_disk(target)["train"])
+        bundled["messages"] = json.loads(bundled["messages"])
+        if drop:
+            assert all(not m["content"] for m in bundled["messages"] if m.get("tool_calls"))
+            assert not any(tool_reasoning in m["content"] for m in bundled["messages"] if m["role"] == "assistant")
+            assert not any("thinking" in m or "reasoning_content" in m for m in bundled["messages"])
+            assert bundled["messages"][-1]["content"] == row["messages"][-1]["content"]
+            qwen = TRACKS[track]
+            assert render_check([bundled], str(tokenizer), qwen.chat_template, qwen.marker)["problems"] == {}
+        else:
+            after, after_labels = renderer.render(bundled)
+            assert after == before and after_labels.tolist() == before_labels.tolist()
+            assert renderer.tokenizer.decode(after).encode() == renderer.tokenizer.decode(before).encode()
 
 
 def test_probe_missing_reasoning_aborts_before_next_call(dataset, tokenizer_dir, tmp_path):
@@ -183,7 +210,7 @@ def test_probe_missing_reasoning_aborts_before_next_call(dataset, tokenizer_dir,
     assert (stats["attempted"], stats["graded"], stats["input_tokens"], stats["missing_reasoning"]) == (2, 1, 200, 1)
 
 
-def test_budget_abort_accounts_for_the_last_returned_usage(dataset, tokenizer_dir, tmp_path):
+def test_budget_refuses_to_dispatch_even_first_request(dataset, tokenizer_dir, tmp_path):
     transport = _replay(tmp_path, [_reply(calls=[_call("files", "list_files")]), _reply(content="Do not reach.")])
     out = tmp_path / "out"
     with pytest.raises(TeacherAbort, match="budget"):
@@ -201,9 +228,9 @@ def test_budget_abort_accounts_for_the_last_returned_usage(dataset, tokenizer_di
         )
     stats = json.loads((out / "teacher_funnel.json").read_text())
     assert (stats["input_tokens"], stats["output_tokens"], stats["est_usd"], stats["accepted"]) == (
-        100,
-        25,
-        0.000125,
+        0,
+        0,
+        0.0,
         0,
     )
 
@@ -257,6 +284,7 @@ def test_paid_transport_counts_retries_and_does_not_expose_error_body(
             collect(OpenAITransport(sdk), env, select_items(dataset), out, options)
     stats = json.loads((out / "teacher_funnel.json").read_text())
     assert (stats["attempted"], stats["api_errors"], stats["input_tokens"]) == (1, 3, 0)
+    assert stats["unconfirmed_usd_reserved"] == float(Decimal(3 * (131_072 + MAX_SFT_TOKENS)) / 1_000_000)
     (attempt,) = read_jsonl(out / "teacher_episodes.jsonl")
     assert attempt["api_retries"] == 2
     assert not sandbox.opened
@@ -335,6 +363,101 @@ def test_turn_cap_matches_environment(dataset, tokenizer_dir, tmp_path):
     )
     (episode,) = read_jsonl(out / "teacher_episodes.jsonl")
     assert (episode["status"], episode["turns"], stats["accepted"]) == ("incomplete", cap, 0)
+
+
+class _ConcurrentFixture:
+    live = False
+
+    def __init__(self, *, overlap, maximum=False):
+        self.overlap = overlap
+        self.maximum = maximum
+        self.pending = 0
+        self.peak = 0
+        self.requests = 0
+        self.lock = Lock()
+        self.barrier = Barrier(2, timeout=10)
+
+    def complete(self, **request):
+        with self.lock:
+            self.requests += 1
+            ordinal = self.requests
+            self.pending += 1
+            self.peak = max(self.peak, self.pending)
+        try:
+            if ordinal <= 3:
+                assert self.pending == 1
+            elif self.overlap and ordinal <= 5:
+                self.barrier.wait()
+            response = _reply(content="No solution saved.")
+            if self.maximum:
+                response["usage"] = {"prompt_tokens": 100, "completion_tokens": request["max_completion_tokens"]}
+            return response
+        finally:
+            with self.lock:
+                self.pending -= 1
+
+
+def test_concurrent_maximum_usage_is_reserved_before_dispatch(tokenizer_dir, tmp_path):
+    data = tmp_path / "data"
+    generate(data, "train", 4, ["signal-timing"])
+    manifest = data / "train.manifest.jsonl"
+    transport = _ConcurrentFixture(overlap=True, maximum=True)
+    cap = Decimal(5 * (100 + MAX_SFT_TOKENS)) / 1_000_000
+    options = TeacherOptions(
+        tokenizer=tokenizer_dir,
+        concurrency=4,
+        prompt_token_bound=100,
+        max_usd=cap,
+        price_in_per_m=Decimal(1),
+        price_out_per_m=Decimal(1),
+    )
+    out = tmp_path / "maxed"
+    with pytest.raises(TeacherAbort, match="budget"):
+        collect(transport, _env(manifest), select_items(manifest), out, options)
+    funnel = json.loads((out / "teacher_funnel.json").read_text())
+    assert transport.requests == 5 and transport.peak == 2
+    assert funnel["est_usd"] == float(cap)
+    episodes = list(read_jsonl(out / "teacher_episodes.jsonl"))
+    assert len(episodes) == funnel["attempted"]
+    assert sum(e["input_tokens"] for e in episodes) == funnel["input_tokens"] == 500
+    assert sum(e["output_tokens"] for e in episodes) == funnel["output_tokens"] == 5 * MAX_SFT_TOKENS
+
+
+def test_concurrent_fixture_has_same_funnel_as_serial_replay(tokenizer_dir, tmp_path):
+    data = tmp_path / "data"
+    generate(data, "train", 3, ["signal-timing"])
+    manifest = data / "train.manifest.jsonl"
+    items = select_items(manifest)
+    per_item = {}
+    ordered = []
+    for item in items:
+        family = get_family(item.family)
+        script = family.reference(item.variant).render(item)
+        replies = [
+            _reply(calls=[_call("write", "write_file", path="solution.py", content=script)]),
+            _reply(calls=[_call("list", "list_files")]),
+            _reply(content=canonical_message(item)),
+        ]
+        per_item[item.prompt] = replies
+        ordered.extend(replies)
+
+    class PerItemFixture(_ConcurrentFixture):
+        def complete(self, **request):
+            super().complete(**request)
+            messages = request["messages"]
+            prompt = next(m["content"] for m in messages if m["role"] == "user")
+            return per_item[prompt][sum(m["role"] == "assistant" for m in messages)]
+
+    serial = collect(
+        _replay(tmp_path, ordered), _env(manifest), items, tmp_path / "serial", TeacherOptions(tokenizer=tokenizer_dir)
+    )
+    transport = PerItemFixture(overlap=True)
+    parallel = collect(
+        transport, _env(manifest), items, tmp_path / "parallel", TeacherOptions(tokenizer=tokenizer_dir, concurrency=2)
+    )
+    assert serial == parallel
+    assert parallel["accepted"] == parallel["attempted"] == len(items)
+    assert transport.peak == 2 and transport.requests == len(ordered)
 
 
 if __name__ == "__main__":

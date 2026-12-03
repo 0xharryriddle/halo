@@ -1,0 +1,54 @@
+[
+  {
+    "id": "weather-1",
+    "tools": "[{\"type\": \"function\", \"function\": {\"name\": \"lookup_weather\", \"description\": \"Return the latest forecast for one city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}]",
+    "conversations": [
+      {
+        "from": "system",
+        "value": "Follow Hermes tool conventions."
+      },
+      {
+        "from": "human",
+        "value": "Get the forecast for Fairview."
+      },
+      {
+        "from": "gpt",
+        "value": "<tool_call>\n{\"name\": \"lookup_weather\", \"arguments\": {\"city\": \"Fairview\"}}\n</tool_call>"
+      },
+      {
+        "from": "tool",
+        "value": "<tool_response>\n{\"name\": \"lookup_weather\", \"content\": {\"forecast\": \"Light rain through late afternoon, then clearing.\"}}\n</tool_response>"
+      },
+      {
+        "from": "gpt",
+        "value": "Bring an umbrella early; skies should clear by evening."
+      }
+    ]
+  },
+  {
+    "id": "weather-2",
+    "tools": "[{\"type\": \"function\", \"function\": {\"name\": \"lookup_weather\", \"description\": \"Return the latest forecast for one city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}]",
+    "conversations": [
+      {
+        "from": "system",
+        "value": "Follow Hermes tool conventions."
+      },
+      {
+        "from": "human",
+        "value": "Get the forecast for Fairview."
+      },
+      {
+        "from": "gpt",
+        "value": "<tool_call>\n{\"name\": \"lookup_weather\", \"arguments\": {\"city\": \"Fairview\"}}\n</tool_call>"
+      },
+      {
+        "from": "tool",
+        "value": "<tool_response>\n{\"name\": \"lookup_weather\", \"content\": {\"forecast\": \"Light rain through late afternoon, then clearing.\"}}\n</tool_response>"
+      },
+      {
+        "from": "gpt",
+        "value": "Bring an umbrella early; skies should clear by evening."
+      }
+    ]
+  }
+]

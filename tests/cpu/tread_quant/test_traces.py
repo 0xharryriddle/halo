@@ -5,15 +5,19 @@ import json
 from itertools import count
 
 import pytest
+from datasets import load_from_disk
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+from transformers import PreTrainedTokenizerFast
 
 from halo.environments.rollouts.eval_runner import serialize_trajectory, write_trajectories_jsonl
+from tests.common.repo import REPO_ROOT
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.families import get_family
 from tread_quant.generate import generate
 from tread_quant.halo_env import TreadQuantEnvironment
 from tread_quant.selfcheck import canonical_message
-from tread_quant.store import Manifest, read_jsonl
-from tread_quant.traces import build, final_message, written_solution
+from tread_quant.store import Manifest, read_jsonl, write_jsonl
+from tread_quant.traces import build, bundle, final_message, written_solution
 
 _ids = count()
 
@@ -99,6 +103,61 @@ def test_building_refuses_an_unconfined_grader_unless_allowed(episodes):
     path, manifests = episodes
     with pytest.raises(ValueError, match="unconfined"):
         build([path], manifests, grader_backend="local")
+
+
+@pytest.fixture(scope="module")
+def qwen_tokenizer_dir(tmp_path_factory):
+    path = tmp_path_factory.mktemp("qwen-test-tokenizer")
+    alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
+    backend = Tokenizer(models.BPE({char: index for index, char in enumerate(alphabet)}, []))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+    backend.decoder = decoders.ByteLevel()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        eos_token="<|im_end|>",
+        pad_token="<|endoftext|>",
+        additional_special_tokens=["<|im_start|>"],
+    )
+    tokenizer.chat_template = (
+        REPO_ROOT / "jinja-templates/qwen3/qwen3-instruct-2507-reasoning-effort.jinja"
+    ).read_text()
+    tokenizer.save_pretrained(path)
+    (path / "config.json").write_text('{"model_type":"qwen3"}')
+    return path
+
+
+@pytest.mark.parametrize(
+    ("replay_sizes", "research_sizes", "expected"),
+    [
+        ([7], [7, 7, 7], None),
+        ([14], [7, 7, 7, 7], r"episodes 1/5 \(20.00%\).*supervised target tokens 26/102 \(25.49%\)"),
+        ([6], [7, 7, 7], r"episodes 1/4 \(25.00%\).*supervised target tokens 18/75 \(24.00%\)"),
+    ],
+)
+def test_bundle_uses_both_replay_floors(tmp_path, qwen_tokenizer_dir, replay_sizes, research_sizes, expected):
+    records = [
+        {
+            "item_id": f"{source}-{idx}",
+            "source": source,
+            "messages": [
+                {"role": "user", "content": "prompt-only " * 50},
+                {"role": "assistant", "content": "a" * size},
+            ],
+        }
+        for source, sizes in (("replay:org/data@" + "1" * 40, replay_sizes), ("research", research_sizes))
+        for idx, size in enumerate(sizes)
+    ]
+    path, out = tmp_path / "rows.jsonl", tmp_path / "sft"
+    write_jsonl(path, records)
+    if expected is None:
+        report = bundle([path], out, 0, True, tokenizer=qwen_tokenizer_dir)
+        assert report["replay_episode_share"] == report["replay_token_share"] == 0.25
+        assert report["train_target_tokens"] == 76
+        assert len(load_from_disk(out)["train"]) == 4
+    else:
+        with pytest.raises(ValueError, match=expected):
+            bundle([path], out, 0, True, tokenizer=qwen_tokenizer_dir)
+        assert not out.exists()
 
 
 if __name__ == "__main__":
