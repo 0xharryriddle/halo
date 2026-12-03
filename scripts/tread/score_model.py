@@ -56,6 +56,7 @@ class ServerPlan:
     override: dict = field(default_factory=dict)
     cleanup: list[str] = field(default_factory=list)
     vllm_argv: list[str] = field(default_factory=list)
+    image: str | None = None
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -258,6 +259,7 @@ def build_server(
         override,
         [*prefix, "down"],
         vllm_argv=argv,
+        image=VLLM_IMAGE,
     )
 
 
@@ -463,7 +465,7 @@ def main() -> None:
             "contract": contract,
             "arm_receipts": {
                 "model": build_arm_receipt(
-                    plan.vllm_argv, [run], contract, image=plan.env.get("VLLM_IMAGE"), harmony_date=HARMONY_DATE
+                    plan.vllm_argv, [run], contract, image=plan.image, harmony_date=HARMONY_DATE
                 )
             },
         }

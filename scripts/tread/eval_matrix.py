@@ -28,6 +28,7 @@ RECEIPT_FILE = "eval-plan.json"
 _SNAPSHOT = re.compile(r"(?:^|/)snapshots/([0-9a-f]{40})(?:/|$)")
 SERVED_MODEL = "tread-quant-eval"
 EVAL_SCRIPT = "scripts/environments/inference/eval_env.py"
+EXTRA_BODY_VARIABLE = "HALO_EVAL_EXTRA_BODY"
 SEEDS = (0, 1, 2)
 FAMILIES = ("gpt-oss", "qwen")
 VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0"
@@ -270,7 +271,7 @@ def build_eval_run(
         "seed": seed,
         "trajectory": str(trajectory),
         "argv": argv,
-        "env": {"HALO_EVAL_EXTRA_BODY": json.dumps(extra_body)},
+        "env": {EXTRA_BODY_VARIABLE: json.dumps(extra_body)},
     }
 
 
@@ -432,7 +433,7 @@ def build_arm_receipt(
 ) -> dict:
     run = runs[0]["argv"]
     env = json.loads(option(run, "--env_kwargs"))
-    overlays = [json.loads(entry["env"]["HALO_EVAL_EXTRA_BODY"]) for entry in runs]
+    overlays = [json.loads(entry["env"][EXTRA_BODY_VARIABLE]) for entry in runs]
     template = option(argv, "--chat-template", None)
     return {
         "model": {"id_or_path": argv[2], "revision": option(argv, "--revision", None)},

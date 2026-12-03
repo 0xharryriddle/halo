@@ -41,6 +41,7 @@ def test_server_commands_use_the_same_family_contract(family, parser, tmp_path):
     native = eval_matrix.build_vllm_command(model, family, port=9001, host="127.0.0.1")
     run = score_model.build_server("vllm", model, family, 9001, tmp_path, tmp_path / "hf")
     assert run.argv == native
+    assert run.image is None
     assert native[native.index("--tool-call-parser") + 1] == parser
     assert native[native.index("--max-model-len") + 1] == "12288"
     assert native[native.index("--dtype") + 1] == "bfloat16"
@@ -55,6 +56,7 @@ def test_server_commands_use_the_same_family_contract(family, parser, tmp_path):
     else:
         assert "--chat-template" not in native and "--reasoning-parser" not in native
     compose = score_model.build_server("docker", model, family, 9001, tmp_path, tmp_path / "hf")
+    assert compose.image == compose.env["VLLM_IMAGE"] == eval_matrix.VLLM_IMAGE
     assert compose.argv[:4] == ["docker", "compose", "--env-file", "/dev/null"]
     assert compose.argv[compose.argv.index("-f") + 1] == "docker-compose.vllm.yml"
     assert compose.argv[-1] == "vllm-server"
