@@ -85,6 +85,18 @@ def test_tread_quant_is_registered_and_refuses_an_unconfined_grader(split):
         TreadQuantEnvironment(manifest=[], sandbox=WorkdirSandbox(), grader_backend="local")
 
 
+def test_without_a_manifest_the_environment_builds_but_refuses_every_episode(split):
+    """Halo's registry checks build every environment from its defaults alone. That build must succeed, and the first
+    reset must then name the missing manifest instead of serving bundled items."""
+    _, _, rows = split
+    env = build_environment(
+        "tread_quant", {"sandbox": WorkdirSandbox(), "grader_backend": "local", "allow_unconfined_grader": True}
+    )
+    row = rows["trap"]
+    with pytest.raises(ValueError, match="no items: set the manifest"):
+        env.reset([row["prompt"]], [{"item_id": row["item_id"]}])
+
+
 def test_the_reference_solution_earns_the_objective_and_its_twin_errors_do_not(split):
     manifest_path, manifest, rows = split
     env = _env(manifest_path)
