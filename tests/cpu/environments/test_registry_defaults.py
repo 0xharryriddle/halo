@@ -43,6 +43,8 @@ _ENV_KWARGS = {
         "grader_backend": "local",
         "allow_unconfined_grader": True,
     },
+    # The panel ships with the package; local grading is allowed here only because no model runs.
+    "tread_general": {"grader_backend": "local", "allow_unconfined_grader": True},
 }
 
 # The turn budget each env class declares; absent means the base 10. Written out, since deriving it from the classes

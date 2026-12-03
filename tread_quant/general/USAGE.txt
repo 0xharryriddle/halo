@@ -1,0 +1,46 @@
+Tread-Quant general-capability retention panel
+
+The JSONL files named dev.jsonl and locked.jsonl contain only prompt/item_id
+columns for Halo. Do not use any panel file for post-training or expose the
+source-specific grader files to the model. Reproduce the panel and verify the
+existing bytes from the public, pinned Hub revisions:
+
+    python -m tread_quant.general.build --check
+
+Run each arm against its own server, with identical serving precision, model
+family chat template, tool parser, and server generation options. Use the same
+track's research eval serving contract. For example, with SET=dev (or locked),
+run from the checkout root:
+
+    HALO_EVAL_EXTRA_BODY='{"seed":1729}' \
+    python scripts/environments/inference/eval_env.py \
+      --env_type tread_general --dataset "tread_quant/general/data/$SET.jsonl" \
+      --split "$SET" --id_field item_id --context_fields item_id \
+      --env_kwargs "{\"panel_set\":\"$SET\",\"seed\":1729}" \
+      --num_examples 0 --num_samples 1 --max_turns 10 \
+      --temperature 0 --top_p 1 --max_tokens 8192 \
+      --base_url "$BASE_URL" --model "$MODEL" --save_trajectories "$ARM.jsonl"
+
+Use the supplied bwrap confinement, or set grader_backend to a confining
+halo:<backend> in env_kwargs on both arms. Never set allow_unconfined_grader
+for model outputs. A failed sandbox canary aborts before any model calls.
+
+The eval uses greedy decoding and forwards the predeclared seed through Halo's
+endpoint options. The trace stamps the same seed via env_kwargs; it does not
+attest that the server honored the request seed. Pin the precision, tool parser,
+and template on the servers themselves. For runs using further declared seeds,
+pass each seed in both places and provide one input file per arm and seed.
+
+    python -m tread_quant.general.summary --set "$SET" \
+      --baseline baseline.jsonl --candidate candidate.jsonl
+
+`general_summary.json` has the gate verdict; `general_details.json` has pass and
+failure counts (including individual instructions and repair execution), missing
+trials, and paired wins/losses and interval caveats. An item is paired only when
+all declared seeds scored in both arms. Caps are Tread controls pending owner
+approval, not organizer thresholds; passes are not proof of equivalence. IFEval
+checks only its selected verifiable constraints and not the content's merit.
+The tools are deterministic fixtures, not an official BFCL evaluation.
+
+Primary source attribution and modification notes are in data/manifest.json.
+The Apache 2.0 text for the IFEval subset is in the checkout's APACHE-2.0.txt.
