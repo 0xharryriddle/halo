@@ -191,7 +191,7 @@ ignore = [
 # Pin import grouping (I001) so it is deterministic regardless of stray directories at the repo root:
 # a gitignored `wandb/` run dir and the tracked `launcher-configs/accelerate/` config dir would otherwise make ruff
 # infer those third-party packages as first-party locally but not in CI.
-known-first-party = ["halo", "tests"]
+known-first-party = ["halo", "tests", "tread_quant"]
 known-third-party = ["wandb", "accelerate"]
 
 [tool.pyright]
@@ -222,4 +222,4 @@ requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["halo"]
+packages = ["halo", "tread_quant"]
