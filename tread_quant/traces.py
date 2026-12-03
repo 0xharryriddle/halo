@@ -1,9 +1,8 @@
 """Supervised traces from verified episodes, and a check that a chat template trains what rollouts emit.
 
 ``build`` turns episode records (``eval_env.py --keep_reasoning`` trajectory JSONL, from any model or hosted teacher
-run through the ``tread_quant`` environment) into SFT rows. Without ``--keep_reasoning`` the trajectories carry no
-reasoning, and a gpt-oss final turn without reasoning renders off its final channel under Halo's harmony template,
-which ``render-check`` reports. An episode is kept only when all of these hold:
+run through the ``tread_quant`` environment) into SFT rows. ``--keep_reasoning`` preserves Harmony analysis targets.
+An episode is kept only when all of these hold:
 
 - its item is on the train split of the given manifests (dev, final and fresh items never become targets);
 - it finished with a final answer, untruncated and not invalid, and the environment's verdict was reward 1;
@@ -41,6 +40,7 @@ import torch
 from datasets import Dataset, DatasetDict, Features, Value
 from transformers import AutoConfig, AutoTokenizer, GenerationConfig
 
+from halo.data.chat_render import render_chat_template
 from halo.data.completion_spans import (
     PACKED_SPAN_POLICY,
     PADDED_SPAN_POLICY,
@@ -50,6 +50,7 @@ from halo.data.completion_spans import (
     resolve_span_bounds,
 )
 from halo.data.pipeline.text_rows import tokenize_training_row
+from halo.environments.episodes.messages import REASONING_KEYS, Message, engine_view
 from tread_quant.families import get_family
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, grade_seed, tool_schemas
 from tread_quant.items import TRAIN
@@ -61,7 +62,7 @@ from tread_quant.store import Manifest, StoreError, read_jsonl
 MAX_SFT_TOKENS = 16_384
 HARMONY_TEMPLATE = Path(__file__).resolve().parents[1] / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
 ANALYSIS_CONTENT = "content_is_analysis"
-_KEPT_MESSAGE_KEYS = ("role", "tool_calls", "tool_call_id", "name", "thinking", "reasoning_content", ANALYSIS_CONTENT)
+_KEPT_MESSAGE_KEYS = ("role", "tool_calls", "tool_call_id", "name", *REASONING_KEYS, "reasoning", ANALYSIS_CONTENT)
 
 
 @dataclass(frozen=True)
@@ -79,27 +80,30 @@ TRACKS = {
 
 
 def harmony_assistant(content: str, calls: list[dict], reasoning: str) -> dict[str, Any]:
-    """Halo's Harmony call analysis goes in content; mark it so other templates can remove it."""
-    if calls:
-        if len(calls) != 1 or content:
-            raise ValueError("Harmony tool turns require exactly one call and no visible text")
-        return {"role": "assistant", "content": reasoning, "tool_calls": calls, ANALYSIS_CONTENT: True}
-    return {"role": "assistant", "content": content, "thinking": reasoning}
+    """A Harmony training target with analysis separate from visible text."""
+    if calls and (len(calls) != 1 or content):
+        raise ValueError("Harmony tool turns require exactly one call and no visible text")
+    return {"role": "assistant", "content": content, "thinking": reasoning, **({"tool_calls": calls} if calls else {})}
 
 
 def training_messages(messages: list[dict], *, drop_reasoning: bool = False) -> list[dict]:
-    """Project format annotations away; drop explicitly marked analysis without clearing visible commentary."""
+    """Canonical HF-renderable assistant history; convert marked legacy analysis without losing visible text."""
     result = []
     for source in messages:
         message = dict(source)
         marked = message.pop(ANALYSIS_CONTENT, False)
         if marked and (message.get("role") != "assistant" or not message.get("tool_calls")):
             raise ValueError(f"{ANALYSIS_CONTENT} must mark an assistant tool-call turn")
-        if marked and drop_reasoning:
+        if marked:
+            message["thinking"] = message["content"]
             message["content"] = ""
-        if drop_reasoning:
-            for field in ("thinking", "reasoning_content", "reasoning"):
-                message.pop(field, None)
+        reasoning = next((message[key] for key in (*REASONING_KEYS, "reasoning") if message.get(key)), "")
+        for field in (*REASONING_KEYS, "reasoning"):
+            message.pop(field, None)
+        if reasoning.strip() and not drop_reasoning:
+            message["thinking"] = reasoning.strip()
+        if calls := message.get("tool_calls"):
+            message["tool_calls"] = [_canonical_call(call) for call in calls]
         result.append(message)
     return result
 
@@ -124,6 +128,16 @@ def _arguments(call: dict[str, Any]) -> dict[str, Any] | None:
         except json.JSONDecodeError:
             return None
     return arguments if isinstance(arguments, dict) else None
+
+
+def _canonical_call(call: dict[str, Any]) -> dict[str, Any]:
+    function = _function(call)
+    arguments = _arguments(call)
+    if arguments is None:
+        raise ValueError(f"Tool call {function.get('name')!r} needs JSON object arguments")
+    # vLLM's HF renderer parses history arguments; both Jinja templates use HF's tojson for objects.
+    normalized = {**function, "arguments": json.dumps(arguments, ensure_ascii=False, allow_nan=False)}
+    return normalized if function is call else {**call, "function": normalized}
 
 
 def _call_name(call: dict[str, Any]) -> str | None:
@@ -179,7 +193,7 @@ def build(
     if not grader.confined and not allow_unconfined_grader:
         raise ValueError(f"grader backend {grader_backend!r} is unconfined; pass allow_unconfined_grader to use it")
     manifest = Manifest.load(*manifests)
-    tools = json.dumps(tool_schemas(), sort_keys=True)
+    tools = json.dumps(tool_schemas())
     drops: Counter[str] = Counter()
     kept_per_item: dict[str, set[str]] = defaultdict(set)
     rows: list[dict[str, Any]] = []
@@ -230,11 +244,16 @@ def build(
         if regrade.reward != 1:
             drops[f"regrade failed: {','.join(regrade.failed()) or 'inconclusive'}"] += 1
             continue
-        kept_per_item[item_id].add(digest)
         clean = [_clean_message(message) for message in messages]
+        try:
+            canonical = training_messages(clean)
+        except ValueError:
+            drops["tool arguments or analysis annotations cannot be rendered"] += 1
+            continue
+        kept_per_item[item_id].add(digest)
         rows.append(
             {
-                "messages": clean,
+                "messages": canonical,
                 "tools": tools,
                 "item_id": item_id,
                 "family": item.family,
@@ -340,8 +359,9 @@ def render_check(
     openers: Counter[str] = Counter()
     served_turns = served_mismatches = 0
     flagged = 0
+    harmony = chat_template is not None and Path(chat_template).resolve() == HARMONY_TEMPLATE
     for row in rows:
-        messages = training_messages(row["messages"])
+        messages = training_messages(row["messages"], drop_reasoning=marker == TRACKS["ft-hf"].marker)
         halo_row = {"messages": messages, "tools": row.get("tools")}
         ids, labels = renderer.render(halo_row)
         text = tokenizer.decode(ids)
@@ -350,7 +370,7 @@ def render_check(
         opener = _final_opener(text, marker, messages)
         openers[opener] += 1
         failed = {name for name, ok in _row_checks(messages, trained) if not ok}
-        turns, mismatches = _served_prefix_mismatches(tokenizer, messages, row.get("tools"), ids)
+        turns, mismatches = _served_prefix_mismatches(tokenizer, messages, row.get("tools"), ids, harmony=harmony)
         served_turns, served_mismatches = served_turns + turns, served_mismatches + mismatches
         if mismatches:
             # The model trains on a history the server never shows it: e.g. a training template that writes the tool
@@ -359,8 +379,6 @@ def render_check(
         if builtin is not None:
             native = tokenize_training_row(halo_row, builtin, eos, conversation_field="messages", tools_field="tools")
             if _final_opener(builtin.decode(native["input_ids"]), marker, messages) != opener:
-                # A gpt-oss final written off its final channel (Halo's harmony template does this to a final turn
-                # with no reasoning) trains the model to answer in a form it never emits.
                 failed.add("final answer opens unlike the checkpoint's own template")
         flagged += bool(failed)
         for name in failed:
@@ -390,17 +408,25 @@ def render_check(
 
 
 def _served_prefix_mismatches(
-    tokenizer: Any, messages: list[dict[str, Any]], tools: Any, ids: list[int]
+    tokenizer: Any, messages: list[dict[str, Any]], tools: Any, ids: list[int], *, harmony: bool
 ) -> tuple[int, int]:
     """Assistant turns, and those whose served prompt's token IDs are not a prefix of the training row's ``ids``. The
-    server renders the request's messages as sent (call arguments as JSON strings) with the generation prompt."""
+    active Harmony analysis must be present until its user turn closes."""
     schemas = json.loads(tools) if isinstance(tools, str) else tools
     turns = mismatches = 0
     for k, message in enumerate(messages):
         if message.get("role") != "assistant":
             continue
         turns += 1
-        served = tokenizer.apply_chat_template(messages[:k], tools=schemas, tokenize=False, add_generation_prompt=True)
+        history = messages[:k]
+        if harmony:
+            view = engine_view([Message.from_dict(m) for m in history], "current_turn")
+            history = [m.to_dict(include_thinking=True) for m in view]
+        served = (
+            render_chat_template(tokenizer, history, tools=schemas, add_generation_prompt=True)
+            if harmony
+            else (tokenizer.apply_chat_template(history, tools=schemas, tokenize=False, add_generation_prompt=True))
+        )
         prefix = tokenizer(served, add_special_tokens=False)["input_ids"]
         mismatches += ids[: len(prefix)] != prefix
     return turns, mismatches
@@ -444,6 +470,8 @@ def _row_checks(messages: list[dict[str, Any]], trained: list[str]) -> Iterator[
         role, content = message.get("role"), message.get("content") or ""
         probe = content.strip()[:120]
         if role == "assistant":
+            if message.get("tool_calls") and message.get("thinking"):
+                yield "tool-call reasoning not trained", message["thinking"][:80] in trained_text
             if probe:
                 yield "assistant text not trained", probe in trained_text
             for call in message.get("tool_calls") or []:
@@ -578,7 +606,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         with open(args.out, "w", encoding="utf-8") as handle:
             for row in rows:
-                handle.write(json.dumps(row, sort_keys=True) + "\n")
+                handle.write(json.dumps(row) + "\n")
         Path(args.report).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return 0

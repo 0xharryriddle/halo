@@ -114,6 +114,9 @@ then the episode errors into a masked row.
 
 `carry_reasoning: true` (default off) sends the latest assistant turn's reasoning back, so the next turn continues
 that thought. Earlier turns stay visible text, so a request grows by at most one turn's reasoning.
+`carry_reasoning: current_turn` sends all tool-call reasoning since the last user message or assistant final, for
+interleaved reasoning with the GPT-OSS Harmony template. Use sampled-token training: a final clears analysis, so
+prompts on opposite sides of it need not be prefixes of one another.
 
 - The trainer refuses it under `rollout_backend: sglang` (unverified there).
 - A step whose turns carry no reasoning while carried reasoning or a reasoning term is on warns once: the server most

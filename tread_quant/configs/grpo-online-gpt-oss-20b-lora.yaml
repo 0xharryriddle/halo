@@ -51,6 +51,7 @@ environment_kwargs:
     cpu: 1.0  # initial value, unmeasured
     memory_mb: 2048  # initial value, unmeasured
   reasoning_effort: medium
+  carry_reasoning: current_turn
 
 rewards:
   - source: environment

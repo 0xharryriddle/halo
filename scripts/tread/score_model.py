@@ -21,9 +21,11 @@ from pathlib import Path
 
 from scripts.tread.eval_matrix import (
     ROOT,
+    VLLM_IMAGE,
     build_eval_contract,
     build_eval_run,
     build_vllm_command,
+    require_halo_vllm,
     stop_server,
     wait_for_server,
 )
@@ -33,7 +35,6 @@ BASE_TRACKS = {"openai/gpt-oss-20b": "ft-gpt-oss", "Qwen/Qwen3-4B-Instruct-2507"
 MODEL_TYPES = {"gpt_oss": "ft-gpt-oss", "qwen3": "ft-hf"}
 BUNDLE_FILES = ("final.jsonl", "final.manifest.jsonl")
 HUB_ID = re.compile(r"[\w.-]+/[\w.-]+", re.ASCII)
-VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0"
 EVALUATOR_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell"
 DOCKER_OUTPUT = Path("/tread-run")
 ENGINE_ERROR = (
@@ -52,13 +53,18 @@ class ServerPlan:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, help="Public Hub model ID or standalone checkpoint directory")
-    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--seed", type=int, required=True, help="Sampling seed for the scoring run")
     parser.add_argument("--track", choices=TRACKS, help="Required for a Hub model other than the two official bases")
     parser.add_argument(
         "--eval-data", required=True, help="Public Hub dataset ID (optionally @commit) or local bundle"
     )
     parser.add_argument("--out", type=Path, help="New or empty directory outside the checkout (default: mkdtemp)")
-    parser.add_argument("--engine", default="auto", choices=("auto", "vllm", "docker"))
+    parser.add_argument(
+        "--engine",
+        default="auto",
+        choices=("auto", "vllm", "docker"),
+        help="Use PATH vLLM or the Halo Docker Compose image",
+    )
     return parser.parse_args(argv)
 
 
@@ -124,9 +130,14 @@ def build_environment(inherited: Mapping[str, str], output: Path) -> dict[str, s
     }
 
 
-def resolve_engine(requested: str, env: Mapping[str, str]) -> str:
+def resolve_engine(requested: str, env: dict[str, str], family: str = "qwen") -> str:
     path = env.get("PATH", os.defpath)
-    if requested != "docker" and shutil.which("vllm", path=path):
+    # gpt-oss auto uses the known image when present; never choose stock PATH vLLM by name alone.
+    if requested == "vllm" or (requested == "auto" and family != "gpt-oss" and shutil.which("vllm", path=path)):
+        if family == "gpt-oss":
+            require_halo_vllm("vllm", env)
+        elif not shutil.which("vllm", path=path):
+            raise RuntimeError(ENGINE_ERROR)
         return "vllm"
     if requested != "vllm" and shutil.which("docker", path=path):
         try:
@@ -134,7 +145,11 @@ def resolve_engine(requested: str, env: Mapping[str, str]) -> str:
                 subprocess.run(command, env=env, capture_output=True, timeout=15, check=True)
             return "docker"
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
-            raise RuntimeError(ENGINE_ERROR) from exc
+            if requested == "docker" or family != "gpt-oss" or not shutil.which("vllm", path=path):
+                raise RuntimeError(ENGINE_ERROR) from exc
+    if requested == "auto" and family == "gpt-oss" and shutil.which("vllm", path=path):
+        require_halo_vllm("vllm", env)
+        return "vllm"
     raise RuntimeError(ENGINE_ERROR)
 
 
@@ -167,7 +182,8 @@ def build_server(engine: str, model: str, family: str, port: int, output: Path, 
         "HF_HOME": str(cache),
         "HALO_SCRATCH": str(cache),
     }
-    command = ["${VLLM_MODEL}", *argv[3:]]
+    # Compose interpolates dollars even in strings passed to the CLI as a literal template.
+    command = ["${VLLM_MODEL}", *(arg.replace("$", "$$") for arg in argv[3:])]
     for option, key in (("--port", "VLLM_PORT"), ("--tool-call-parser", "VLLM_TOOL_PARSER")):
         command[command.index(option) + 1] = "${" + key + "}"
     service = {
@@ -178,6 +194,7 @@ def build_server(engine: str, model: str, family: str, port: int, output: Path, 
             "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1",
             "VLLM_NO_USAGE_STATS": "1",
             "VLLM_SERVER_DEV_MODE": "0",
+            "VLLM_ENFORCE_STRICT_TOOL_CALLING": "0",
         },
         "restart": "no",
     }
@@ -362,7 +379,6 @@ def main() -> None:
             run_worker(model, track, int(seed), endpoint, out, data)
             return
         args = parse_args()
-        engine = resolve_engine(args.engine, build_environment(os.environ, ROOT))
         local_model = Path(args.model).expanduser()
         model = str(local_model.resolve()) if local_model.is_dir() else args.model
         if not Path(model).is_absolute() and not HUB_ID.fullmatch(model):
@@ -370,6 +386,7 @@ def main() -> None:
         if Path(model).is_absolute() and not local_model.is_dir():
             raise ValueError(f"--model directory does not exist: {model}")
         track = resolve_track(model, args.track)
+        engine = resolve_engine(args.engine, build_environment(os.environ, ROOT), TRACKS[track])
         temp = Path(os.environ.get("TMPDIR") or "/tmp").resolve()
         out = create_output(args.out, temp)
         env = build_environment(os.environ, out)

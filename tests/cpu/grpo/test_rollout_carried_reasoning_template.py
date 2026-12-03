@@ -14,7 +14,7 @@ from tests.common.repo import REPO_ROOT
 from tests.common.tokenizers import TemplateTokenizer
 
 TEMPLATES = REPO_ROOT / "jinja-templates"
-# A tool-calling turn whose reasoning the template leaves out, as the shipped harmony file does.
+# A tool-calling turn whose reasoning the template leaves out.
 DROPPING = (
     "{% for m in messages %}{% if m.role == 'assistant' %}<a>{{ m.content }}{% for c in m.tool_calls %}"
     "{{ c.function.name }}{% endfor %}{% else %}{{ m.content }}{% endif %}{% endfor %}"
@@ -29,10 +29,9 @@ def test_a_template_dropping_a_tool_turns_reasoning_is_refused():
         verify_template_carries_reasoning(TemplateTokenizer(DROPPING), {})
 
 
-def test_the_harmony_file_drops_it_and_is_refused():
+def test_the_harmony_file_reads_carried_reasoning():
     template = (TEMPLATES / "gpt-oss" / "gpt-oss-harmony.jinja").read_text()
-    with pytest.raises(ValueError, match="drops the reasoning of a tool-calling turn"):
-        verify_template_carries_reasoning(TemplateTokenizer(template), {"reasoning_effort": "medium"})
+    verify_template_carries_reasoning(TemplateTokenizer(template), {"reasoning_effort": "medium"})
 
 
 @pytest.mark.parametrize(

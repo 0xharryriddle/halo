@@ -94,8 +94,9 @@ def test_gpt_oss_regenerates_every_assistant_turn_with_reasoning(sources, tokeni
         )
     assert len(bodies) == 3
     assert [r["kept"] for r in report.values()] == [1, 1]
-    assert rows[-1]["messages"][1][ANALYSIS_CONTENT] is True
-    assert rows[-1]["messages"][1]["content"] == "Find the needed data."
+    assert ANALYSIS_CONTENT not in rows[-1]["messages"][1]
+    assert rows[-1]["messages"][1]["content"] == ""
+    assert rows[-1]["messages"][1]["thinking"] == "Find the needed data."
     assert all(r["messages"][-1]["content"] == "The base student's new answer." for r in rows)
     assert all(r["messages"][-1]["thinking"] == "Find the needed data." for r in rows)
     spec = TRACKS["ft-gpt-oss"]

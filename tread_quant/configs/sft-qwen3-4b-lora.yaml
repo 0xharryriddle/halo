@@ -1,7 +1,7 @@
 # Tread-Quant SFT: Qwen3-4B-Instruct-2507, LoRA (r=32 on every linear), on verified traces.
 # Data: `python -m tread_quant.traces build` (verified train episodes only), then `python -m tread_quant.traces bundle
 #   --rows traces/sft.jsonl <replay rows> --tokenizer <local Qwen tokenizer> --drop-reasoning
-#   --out data/tread_quant/sft-qwen3`. --drop-reasoning removes annotated Harmony tool analysis automatically.
+#   --out data/tread_quant/sft-qwen3`. --drop-reasoning removes Harmony analysis and keeps visible tool commentary.
 # Render: the checkpoint's own template, which vLLM serves by default. `python -m tread_quant.traces render-check
 #   --model Qwen/Qwen3-4B-Instruct-2507 --marker "<|im_start|>assistant\n"` must report no problem: every call and the
 #   final answer train, and no prompt or tool output does.

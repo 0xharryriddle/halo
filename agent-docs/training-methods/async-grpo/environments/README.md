@@ -75,7 +75,7 @@ Every environment accepts these `environment_kwargs`, beside the top-level `max_
 | `tool_reward_cap` | `tool_success_reward × max_turns` | Episode cap on successful-call pay, so call spam cannot out-earn the objective. A closed-book `exam_qa`, with no tool to price, refuses all three pricing knobs |
 | `max_observation_chars` | `16384` | Longer tool observations are truncated; an integer `>= 0`, `0` = no cap |
 | `reasoning_effort` | `None` (code contests `medium`) | `low` / `medium` / `high` / `random` CoT steer ([Effort levels](../reasoning.md#effort-levels)) |
-| `carry_reasoning` | `false` | Sends the last assistant turn's reasoning back to the engine; vLLM only ([Carried reasoning](../episodes.md#carried-reasoning)) |
+| `carry_reasoning` | `false` | Sends the latest assistant reasoning (`true`) or the active user turn's tool-call reasoning (`current_turn`); vLLM only ([Carried reasoning](../episodes.md#carried-reasoning)) |
 | `max_length_cutoff_recoveries` | `null` | Unproductive turns (engine-cut, or no visible content and no tool call) one episode may retry; an integer `>= 0`, `null` = all within `max_turns` ([Unproductive turns](../episodes.md#unproductive-turns)) |
 | `requires_answer` | `false`; `true` for code contests, `exam_qa`, `qa_search`, the ReAct presets and [`swe`](tasks/swe.md#reward) (unless judge-only) | The reward grades against the dataset's `answer` column, so a dataset without one is refused at trainer construction; code contests refuse `false` |
 

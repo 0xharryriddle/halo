@@ -180,6 +180,7 @@ def test_online_config_runs_only_generated_train_rows_and_grades_exactly(
     assert isinstance(env, TreadQuantEnvironment)
     try:
         assert env.max_turns == 24 and env.reasoning_effort == ("medium" if track == "gpt-oss-20b" else None)
+        assert env.carry_reasoning == ("current_turn" if track == "gpt-oss-20b" else False)
         assert env.sandbox.isolated and isinstance(env.grader, HaloSandboxExecutor)
         assert env.grader.sandbox is env.sandbox
         assert modal_double == ["3.12", "numpy==2.4.6", "pandas==2.3.3"]

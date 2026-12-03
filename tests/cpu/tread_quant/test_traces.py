@@ -14,7 +14,7 @@ from tests.common.repo import REPO_ROOT
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.families import get_family
 from tread_quant.generate import generate
-from tread_quant.halo_env import TreadQuantEnvironment
+from tread_quant.halo_env import TreadQuantEnvironment, tool_schemas
 from tread_quant.selfcheck import canonical_message
 from tread_quant.store import Manifest, read_jsonl, write_jsonl
 from tread_quant.traces import build, bundle, final_message, written_solution
@@ -79,7 +79,7 @@ def test_only_verified_distinct_train_episodes_become_rows(episodes):
         "verdict reward 0": 2,
     }
     for row in rows:
-        assert row["source"] == "scripted-reference" and json.loads(row["tools"])
+        assert row["source"] == "scripted-reference" and row["tools"] == json.dumps(tool_schemas())
         assert written_solution(row["messages"]) is not None and final_message(row["messages"])
 
 

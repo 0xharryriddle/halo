@@ -19,7 +19,7 @@ from halo.environments.episodes.episode_keys import (
     SANDBOX_FAULT_KEY,
 )
 from halo.environments.episodes.episode_scoring import REWARD_PENDING_KEY, EpisodeGrade, EpisodeScoringMixin
-from halo.environments.episodes.messages import EnvStep, Message, StepOutcome, Trajectory, engine_view
+from halo.environments.episodes.messages import CarryReasoning, EnvStep, Message, StepOutcome, Trajectory, engine_view
 from halo.environments.episodes.reasoning_effort import REASONING_BUDGET_KEY, REASONING_PRICE_KEY, EffortProfilesMixin
 from halo.environments.episodes.turn_recovery import (
     EMPTY_TURNS_KEY,
@@ -65,7 +65,7 @@ class EnvironmentBase(ToolCallAccountingMixin, TurnRecoveryMixin, EffortProfiles
         max_length_cutoff_recoveries: int | None = None,
         reasoning_effort: str | None = None,
         reasoning_effort_profiles: dict[str, dict[str, int | float | bool]] | None = None,
-        carry_reasoning: bool = False,
+        carry_reasoning: CarryReasoning = False,
         requires_answer: bool | None = None,
         tool_success_reward: float | None = None,
         tool_error_penalty: float | None = None,
@@ -76,7 +76,8 @@ class EnvironmentBase(ToolCallAccountingMixin, TurnRecoveryMixin, EffortProfiles
         """Every knob is a YAML ``environment_kwargs`` key. ``max_length_cutoff_recoveries``: unproductive turns an
         episode may recover from (``None`` = all in budget). ``reasoning_effort``: ``low``/``medium``/``high``,
         ``"random"`` (one draw per episode) or ``None``. ``carry_reasoning``: send the last assistant turn's reasoning
-        back to the engine. ``reward_terms``: ``None`` is the env's own grade at weight 1.
+        or, with ``"current_turn"``, all tool-call reasoning in the active user turn. ``reward_terms``: ``None`` is the
+        env's own grade at weight 1.
 
         Any other keyword raises: the registry forwards the whole ``env_config``, so an unbound key is a typo or a knob
         of another ``env_type``.
@@ -89,8 +90,12 @@ class EnvironmentBase(ToolCallAccountingMixin, TurnRecoveryMixin, EffortProfiles
         self._init_turn_recovery(max_length_cutoff_recoveries)
         require_int(type(self).__name__, ge=0, why=" (0 = no cap)", max_observation_chars=max_observation_chars)
         self.max_observation_chars = max_observation_chars
-        require_bool(type(self).__name__, carry_reasoning=carry_reasoning, **present(requires_answer=requires_answer))
-        self.carry_reasoning = carry_reasoning
+        require_bool(type(self).__name__, **present(requires_answer=requires_answer))
+        if type(carry_reasoning) is not bool and carry_reasoning != "current_turn":
+            raise ValueError("carry_reasoning must be true, false, or 'current_turn'")
+        self.carry_reasoning: CarryReasoning = carry_reasoning
+        if carry_reasoning == "current_turn":
+            self.rewrites_history_in_view = True
         if requires_answer is not None:
             self.requires_answer = requires_answer
         self._init_tool_pricing(tool_success_reward, tool_error_penalty, tool_reward_cap)

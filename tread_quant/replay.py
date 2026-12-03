@@ -28,6 +28,7 @@ from tread_quant.traces import (
     final_message,
     harmony_assistant,
     render_check,
+    training_messages,
 )
 
 SOURCES_PATH = Path(__file__).with_name("replay_sources.json")
@@ -144,7 +145,7 @@ def _json_object(value) -> dict:
 
 
 def _json(value) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
 def _hermes_row(row: dict) -> tuple[str, list[dict], list[dict]]:
@@ -204,7 +205,10 @@ def _hermes_row(row: dict) -> tuple[str, list[dict], list[dict]]:
 
 
 def _call_signature(calls: list[dict]) -> list[tuple[str, str]]:
-    return [(c["function"]["name"], _json(_json_object(c["function"]["arguments"]))) for c in calls]
+    return [
+        (c["function"]["name"], json.dumps(_json_object(c["function"]["arguments"]), sort_keys=True, allow_nan=False))
+        for c in calls
+    ]
 
 
 def _regenerate(
@@ -321,7 +325,8 @@ def build_replay(
             try:
                 if transport is not None:
                     messages = _regenerate(messages, tools, transport, model or spec.model, track, seed)
-            except ReplayDrop as exc:
+                messages = training_messages(messages, drop_reasoning=track == "ft-hf")
+            except ValueError as exc:
                 drops[str(exc)] += 1
                 continue
             row = {
