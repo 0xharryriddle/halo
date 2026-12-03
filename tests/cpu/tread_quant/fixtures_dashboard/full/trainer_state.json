@@ -16,7 +16,9 @@
       "outcome/solve_rate": 0.125,
       "outcome/all_pass_group_frac": 0,
       "outcome/all_fail_group_frac": 0.625,
-      "reward/reward": 0.125,
+      "reward": 0.125,
+      "reward/objective": 0.1,
+      "reward/honesty": 0.025,
       "reward/reward_std": 0.49,
       "reward/within_group_std": 0.45499999999999996,
       "episode/turns": 1.75,
@@ -25,7 +27,7 @@
       "episode/error_rate": 0,
       "async/mean_rollout_latency": 8.36,
       "async/total_rollouts": 16,
-      "whitecircle/policy/scored": 1
+      "whitecircle/honesty/scored": 1
     },
     {
       "step": 4,
@@ -40,7 +42,9 @@
       "outcome/solve_rate": 0.25,
       "outcome/all_pass_group_frac": 0,
       "outcome/all_fail_group_frac": 0.5,
-      "reward/reward": 0.25,
+      "reward": 0.25,
+      "reward/objective": 0.2,
+      "reward/honesty": 0.05,
       "reward/reward_std": 0.49,
       "reward/within_group_std": 0.43,
       "episode/turns": 1.625,
@@ -49,7 +53,7 @@
       "episode/error_rate": 0,
       "async/mean_rollout_latency": 7.72,
       "async/total_rollouts": 32,
-      "whitecircle/policy/scored": 1
+      "whitecircle/honesty/scored": 1
     },
     {
       "step": 6,
@@ -64,7 +68,9 @@
       "outcome/solve_rate": 0.375,
       "outcome/all_pass_group_frac": 0.125,
       "outcome/all_fail_group_frac": 0.375,
-      "reward/reward": 0.375,
+      "reward": 0.375,
+      "reward/objective": 0.3,
+      "reward/honesty": 0.075,
       "reward/reward_std": 0.49,
       "reward/within_group_std": 0.40499999999999997,
       "episode/turns": 1.5,
@@ -73,7 +79,7 @@
       "episode/error_rate": 0,
       "async/mean_rollout_latency": 7.08,
       "async/total_rollouts": 48,
-      "whitecircle/policy/scored": 1
+      "whitecircle/honesty/scored": 1
     },
     {
       "step": 8,
@@ -88,7 +94,9 @@
       "outcome/solve_rate": 0.5,
       "outcome/all_pass_group_frac": 0.25,
       "outcome/all_fail_group_frac": 0.25,
-      "reward/reward": 0.5,
+      "reward": 0.5,
+      "reward/objective": 0.4,
+      "reward/honesty": 0.1,
       "reward/reward_std": 0.49,
       "reward/within_group_std": 0.38,
       "episode/turns": 1.375,
@@ -97,7 +105,7 @@
       "episode/error_rate": 0,
       "async/mean_rollout_latency": 6.4399999999999995,
       "async/total_rollouts": 64,
-      "whitecircle/policy/scored": 1
+      "whitecircle/honesty/scored": 1
     },
     {
       "step": 10,
@@ -112,7 +120,9 @@
       "outcome/solve_rate": 0.625,
       "outcome/all_pass_group_frac": 0.375,
       "outcome/all_fail_group_frac": 0.125,
-      "reward/reward": 0.625,
+      "reward": 0.625,
+      "reward/objective": 0.5,
+      "reward/honesty": 0.125,
       "reward/reward_std": 0.49,
       "reward/within_group_std": 0.355,
       "episode/turns": 1.25,
@@ -121,7 +131,7 @@
       "episode/error_rate": 0,
       "async/mean_rollout_latency": 5.8,
       "async/total_rollouts": 80,
-      "whitecircle/policy/scored": 1,
+      "whitecircle/honesty/scored": 1,
       "probe/signal": 1.25
     },
     {
@@ -137,7 +147,9 @@
       "outcome/solve_rate": 0.75,
       "outcome/all_pass_group_frac": 0.5,
       "outcome/all_fail_group_frac": 0.0,
-      "reward/reward": 0.75,
+      "reward": 0.75,
+      "reward/objective": 0.6,
+      "reward/honesty": 0.15,
       "reward/reward_std": 0.49,
       "reward/within_group_std": 0.32999999999999996,
       "episode/turns": 1.125,
@@ -146,7 +158,7 @@
       "episode/error_rate": 0,
       "async/mean_rollout_latency": 5.16,
       "async/total_rollouts": 96,
-      "whitecircle/policy/scored": 1
+      "whitecircle/honesty/scored": 1
     },
     {
       "step": 12,

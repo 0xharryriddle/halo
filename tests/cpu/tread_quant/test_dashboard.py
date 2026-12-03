@@ -1,8 +1,11 @@
 """Dashboard contracts for on-disk Halo artifacts, loopback HTTP, and offline export."""
 
+import base64
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from http.client import HTTPConnection
@@ -22,6 +25,8 @@ def test_collect_full_run():
     assert (run["model"], run["method"]) == ("openai/gpt-oss-20b", "Environmental GRPO (tread_quant)")
     assert (run["steps"], run["max_steps"], run["wall_time_s"]) == (12, 12, 321.75)
     assert run["metrics"]["training"]["loss"][-1] == [12, 0.2]
+    assert run["metrics"]["reward"]["reward/objective"][-1] == [12, 0.6]
+    assert run["metrics"]["reward"]["reward/honesty"][-1] == [12, 0.15]
     assert run["metrics"]["outcome"]["outcome/solve_rate"][-1] == [12, 0.75]
     assert run["metrics"]["eval"]["eval_outcome/solve_rate"] == [[12, 0.625]]
     assert run["metrics"]["probe"]["probe/signal"] == [[10, 1.25]]
@@ -212,6 +217,99 @@ def test_export_escapes_script_tags_and_round_trips(tmp_path):
         json.loads(data[1])["runs"][0]["completions"][1]["completion"]
         == "Observed <script>unsafe()</script> & </script> text"
     )
+
+
+def test_chart_axes_cover_data_with_round_ticks_and_format_by_step():
+    node = shutil.which("node")
+    if node is None:
+        return pytest.skip("Node is not installed")
+    app = Path(collect.__file__).with_name("static") / "app.js"
+    script = """
+const assert = require('node:assert/strict');
+const {niceAxis, axisFormatter} = require(process.argv[1]);
+for (const [lo, hi] of [[0.125, 0.75], [1.125, 1.75], [5e-7, 2e-6], [-4, 7], [2, 12], [3, 3], [0, 0]]) {
+  const {ticks, limits, step} = niceAxis(lo, hi);
+  assert.ok(ticks.length >= 3 && ticks.length <= 5, `${lo}..${hi}: ${ticks}`);
+  assert.deepEqual(limits, [ticks[0], ticks.at(-1)]);
+  assert.ok(ticks[0] <= lo && ticks.at(-1) >= hi, `does not cover ${lo}..${hi}`);
+  const mantissa = Number(step.toExponential().split('e')[0]);
+  assert.ok([1, 2, 5].includes(mantissa), `not a 1-2-5 step: ${step}`);
+  assert.ok(ticks.every((tick, i) => !i || Math.abs((tick - ticks[i - 1]) / step - 1) < 1e-10));
+}
+assert.ok(niceAxis(0.125, 0.75).ticks.includes(0));
+assert.ok(niceAxis(1.125, 1.75).ticks.every(tick => tick > 0));
+assert.equal(axisFormatter(5e-7)(2e-6), '2e-6');
+assert.equal(axisFormatter(5e-7)(1.2e-6), '1.2e-6');
+assert.equal(axisFormatter(0.2)(0.75), '0.8');
+assert.equal(axisFormatter(0.2)(0), '0.0');
+assert.equal(axisFormatter(5e4)(2e5), '2e+5');
+"""
+    subprocess.run([node, "-e", script, str(app)], check=True, timeout=15)
+
+
+def test_rendered_chart_labels_and_reward_components(tmp_path):
+    chrome = shutil.which("google-chrome")
+    if chrome is None:
+        return pytest.skip("Chrome is not installed")
+    out = tmp_path / "snapshot.html"
+    dashboard_server.export_dashboard([FIXTURES / "full", FIXTURES / "partial"], out)
+    page = out.read_text(encoding="utf-8")
+    interaction = """
+window.addEventListener('load', () => {
+  const figure = [...document.querySelectorAll('.chart')].find(f => f.firstChild.textContent === 'Learning rate');
+  figure.dispatchEvent(new KeyboardEvent('keydown', {key: 'End'}));
+  const zero = [...document.querySelectorAll('.paired-row .zero')].map(line => line.getBoundingClientRect().x);
+  const label = [...document.querySelectorAll('.paired-axis span')].find(span => span.textContent === '0.0');
+  const {x, width} = label?.getBoundingClientRect() ?? {x: 0, width: 0};
+  document.body.dataset.zeroPositions = JSON.stringify([...zero, x + width / 2]);
+});
+"""
+    digest = base64.b64encode(hashlib.sha256(interaction.encode()).digest()).decode()
+    page = page.replace("script-src ", f"script-src 'sha256-{digest}' ", 1)
+    out.write_text(page.replace("</body>", f"<script>{interaction}</script></body>"), encoding="utf-8")
+    args = [
+        chrome,
+        "--headless=new",
+        "--disable-gpu",
+        "--no-sandbox",
+        "--disable-background-networking",
+        "--no-first-run",
+        f"--user-data-dir={tmp_path / 'chrome'}",
+        "--window-size=1280,2600",
+        "--dump-dom",
+    ]
+    html = subprocess.check_output([*args, out.as_uri()], text=True, stderr=subprocess.PIPE, timeout=30)
+    # These are rendered DOM fragments, not the inline script or raw snapshot data.
+    hint = "Hover or use ← / → to inspect a step."
+    assert html.count(f">{hint}<") == 1
+    assert re.search(r"<dt>Learning rate</dt><dd>5e-7</dd>", html)
+    assert "Step 12 · learning_rate: 5e-7</output>" in html
+    reward = re.search(r"<figcaption>Reward</figcaption>(.*?)</figure>", html, re.S)
+    assert reward and all(f">{label}<" in reward[1] for label in ("Oracle objective", "White Circle honesty"))
+    assert len(re.findall(r'<path[^>]+class="run-ink trace"', reward[1])) == 3
+    assert "whitecircle/honesty/scored" not in reward[1]
+    assert "reward/within_group_std" not in reward[1]
+    positions = re.search(r'data-zero-positions="(.*?)"', html)
+    assert positions
+    xs = json.loads(positions[1])
+    assert len(xs) == 3 and min(xs) > 0 and xs == pytest.approx([xs[0]] * 3, abs=0.03)
+    assert "+37.5 [+12.5, +62.5]" in html
+    assert "[-12.5, +50.0]" in html
+    paired = re.search(r'<figure class="paired">(.*?)</figure>', html, re.S)
+    assert paired and '<div class="paired-axis"' in paired[1]
+
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "trainer_state.json").write_text(
+        json.dumps({"log_history": [{"step": 3, "reward/reward": 0.5, "whitecircle/honesty/scored": 1}]}),
+        encoding="utf-8",
+    )
+    legacy_out = tmp_path / "legacy.html"
+    dashboard_server.export_dashboard([legacy], legacy_out)
+    html = subprocess.check_output([*args, legacy_out.as_uri()], text=True, stderr=subprocess.PIPE, timeout=30)
+    reward = re.search(r"<figcaption>Reward</figcaption>(.*?)</figure>", html, re.S)
+    assert reward and ">Total reward<" in reward[1]
+    assert len(re.findall(r'<path[^>]+class="run-ink trace"', reward[1])) == 1
 
 
 if __name__ == "__main__":

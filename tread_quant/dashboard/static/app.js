@@ -1,20 +1,20 @@
 "use strict";
 
-const byId = id => document.getElementById(id);
+const byId = id => globalThis.document?.getElementById(id);
 const snapshot = byId("snapshot");
-const svgNamespace = byId("svg-namespace").content.firstElementChild.namespaceURI;
+const svgNamespace = byId("svg-namespace")?.content.firstElementChild.namespaceURI;
 const unavailable = "Not available";
 const number = value => Number.isFinite(value);
 const show = value => value ?? unavailable;
 const percent = value => number(value) ? `${(value * 100).toFixed(1)}%` : unavailable;
-const tick = value => Number(value.toPrecision(4)).toString();
+
 const runMenu = byId("runs"), compare = byId("compare"), ema = byId("ema");
 const output = byId("run-data"), status = byId("status");
 let runs, refreshSeconds, selected = 0, revision = 0, rendered = "";
 
 const coreCharts = [
-  ["Reward", ["reward/reward", "reward"]],
-  ["Solve and group rates", ["outcome/solve_rate", "outcome/all_pass_group_frac", "outcome/all_fail_group_frac"], [0, 1]],
+  ["Reward", ["reward"]],
+  ["Solve and group rates", ["outcome/solve_rate", "outcome/all_pass_group_frac", "outcome/all_fail_group_frac"], [0, 1], "%"],
   ["Loss", ["loss"]],
   ["KL divergence", ["kl"]],
   ["Entropy", ["entropy"]],
@@ -22,7 +22,7 @@ const coreCharts = [
   ["Gradient norm", ["grad_norm"]],
   ["Turns per episode", ["episode/turns"]],
   ["Generated tokens per episode", ["episode/generation_tokens"]],
-  ["Truncation and error rates", ["episode/truncation_rate", "episode/error_rate"], [0, 1]],
+  ["Truncation and error rates", ["episode/truncation_rate", "episode/error_rate"], [0, 1], "%"],
   ["Mean rollout latency (s)", ["async/mean_rollout_latency"]],
   ["Training step time (s)", ["step_time"]],
 ];
@@ -89,13 +89,6 @@ function meta(run) {
   const fields = [["Model", run.model], ["Method", run.method], ["Steps", run.max_steps == null ? run.steps : `${show(run.steps)} / ${run.max_steps}`],
     ["Wall time", number(run.wall_time_s) ? `${run.wall_time_s} s` : null]];
   byId("run-meta").replaceChildren(...definitions(fields).children);
-  const last = run.last;
-  panel("Latest logged values").append(definitions([
-    ["Reward", last["reward/reward"] ?? (Object.hasOwn(last, "reward/reward") ? null : last.reward)],
-    ["Solve rate", percent(last["outcome/solve_rate"])], ["Loss", last.loss], ["KL", last.kl],
-    ["Learning rate", last.learning_rate], ["Gradient norm", last.grad_norm],
-    ["Total rollouts", last["async/total_rollouts"]], ["Eval solve rate", percent(last["eval_outcome/solve_rate"])],
-  ], "last-values"));
 }
 
 function domain(values, fixed) {
@@ -111,42 +104,103 @@ function domain(values, fixed) {
   return [lo, hi];
 }
 
+function niceAxis(lo, hi, minStep = 0) {
+  const input = [lo, hi];
+  [lo, hi] = domain(input);
+  const range = hi - lo;
+  if (lo > 0 && lo <= range / 4) lo = 0;
+  if (hi < 0 && -hi <= range / 4) hi = 0;
+  const target = Math.max(minStep, (hi - lo) / 3 || Number.MIN_VALUE);
+  const decade = number(target) ? Math.floor(Math.log10(target)) : 308;
+  let best, bestScore = Infinity;
+  for (let power = decade - 1; power <= decade + 1; power++) {
+    for (const factor of [1, 2, 5]) {
+      const step = Number(`${factor}e${power}`);
+      if (!step || step < minStep || !number(step)) continue;
+      const at = index => Number(`${index * factor}e${power}`);
+      let first = Math.floor(lo / step), last = Math.ceil(hi / step);
+      if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) continue;
+      // Check the actual decimal bounds rather than trusting an inexact quotient.
+      if (at(first + 1) <= lo) first++;
+      if (at(first) > lo) first--;
+      if (at(last - 1) >= hi) last--;
+      if (at(last) < hi) last++;
+      if (minStep && last - first === 1) last++;
+      const count = last - first + 1;
+      if (count < 3 || count > 5 || !number(at(first)) || !number(at(last))) continue;
+      const score = Math.abs(count - 4) + ((lo - at(first)) / step + (at(last) - hi) / step) / 5;
+      if (score >= bestScore) continue;
+      const ticks = Array.from({length: count}, (_, i) => at(first + i));
+      best = {ticks, limits: [ticks[0], ticks.at(-1)], step};
+      bestScore = score;
+    }
+  }
+  // The finite ends of the floating-point range have no wider representable nice bounds.
+  return best ?? {ticks: [lo, hi], limits: [lo, hi], step: target};
+}
+
+function axisFormatter(step, suffix = "") {
+  const exponent = value => Number(value.toExponential().split("e")[1]);
+  const stepExponent = step > 0 && number(step) ? exponent(step) : 0;
+  const decimals = Math.min(100, Math.max(0, -stepExponent));
+  return value => {
+    if (!number(value)) return unavailable;
+    const magnitude = Math.abs(value);
+    if (magnitude && (magnitude < 1e-3 || magnitude > 1e5)) {
+      const places = Math.min(16, Math.max(1, exponent(magnitude) - stepExponent));
+      const [mantissa, power] = value.toExponential(places).split("e");
+      return `${Number(mantissa)}e${power}${suffix}`;
+    }
+    const fixed = value.toFixed(decimals);
+    return `${Number(fixed) === 0 ? fixed.replace(/^-/, "") : fixed}${suffix}`;
+  };
+}
+
 function scale([lo, hi], start, end) {
   const unit = Math.max(Math.abs(lo), Math.abs(hi));
   const span = hi / unit - lo / unit;
   return value => start + (value / unit - lo / unit) / span * (end - start);
 }
 
-function chart(title, series, steps, bounds) {
+function metricAxis(series, bounds, suffix) {
+  const units = suffix === "%" ? value => value * 100 : value => value;
+  const extent = domain(series.flatMap(item => item.points.map(([, value]) => number(value) ? units(value) : null)),
+    bounds?.map(units) ?? (series.length ? undefined : [0, 1]));
+  const axis = niceAxis(...extent);
+  const format = axisFormatter(axis.step, suffix);
+  return {...axis, format, read: value => format(number(value) ? units(value) : null), units};
+}
+
+function chart({title, series, axis}, steps) {
   const figure = el("figure", null, "chart");
   figure.append(el("figcaption", title));
-  const values = series.flatMap(item => item.points.map(point => point[1])).filter(number);
-  if (!values.length) {
+  if (!series.length) {
     figure.append(el("p", unavailable, "empty-chart"));
     return figure;
   }
-  const left = 56, right = 352, top = 9, bottom = 109;
-  const graph = svg("svg", {viewBox: "0 0 364 140", role: "img", "aria-label": `${title} by training step`});
-  const limits = domain(values, bounds);
-  const x = scale(steps, left, right);
-  const y = scale(limits, bottom, top);
-  for (const ratio of [0, 0.5, 1]) {
-    const yy = bottom + ratio * (top - bottom);
+  const left = 63, right = 334, top = 13, bottom = 109;
+  const graph = svg("svg", {viewBox: "0 0 364 142", role: "img", "aria-label": `${title} by training step`});
+  const x = scale(steps.limits, left, right);
+  const yPosition = scale(axis.limits, bottom, top);
+  const y = value => yPosition(axis.units(value));
+  for (const value of axis.ticks) {
+    const yy = yPosition(value);
     graph.append(svg("line", {x1: left, x2: right, y1: yy, y2: yy, class: "gridline"}),
-      svg("text", {x: left - 5, y: yy + 3, "text-anchor": "end"}, tick(limits[0] * (1 - ratio) + limits[1] * ratio)));
+      svg("text", {x: left - 5, y: yy + 3, "text-anchor": "end"}, axis.format(value)));
   }
-  const stepTicks = [...new Set([steps[0], Math.round((steps[0] + steps[1]) / 2), steps[1]])];
-  for (const step of stepTicks) {
+  const formatStep = axisFormatter(steps.step);
+  for (const step of steps.ticks) {
     const xx = x(step);
     graph.append(svg("line", {x1: xx, x2: xx, y1: top, y2: bottom, class: "gridline"}),
-      svg("text", {x: xx, y: 123, "text-anchor": "middle"}, tick(step)));
+      svg("text", {x: xx, y: 123, "text-anchor": "middle"}, formatStep(step)));
   }
   graph.append(svg("text", {x: (left + right) / 2, y: 137, "text-anchor": "middle", class: "axis"}, "Step"));
   const legend = el("ul", null, "chart-legend");
   const index = new Map();
+  const patterns = ["", "6 3", "1 3", "6 2 1 2", "3 2", "6 2 1 2 1 2"];
   series.forEach(({points, label, baseline, pattern}) => {
     const ink = baseline ? "baseline-ink" : "run-ink";
-    const stroke = ["", "4 3", "1 3"][pattern % 3];
+    const stroke = patterns[pattern % patterns.length];
     let raw = "", smoothed = "", markers = "", command = "M", mean;
     for (const [step, value] of points) {
       if (!index.has(step)) index.set(step, []);
@@ -164,19 +218,17 @@ function chart(title, series, steps, bounds) {
     graph.append(svg("path", {d: raw, class: `${ink} trace${ema.checked ? " subdued" : ""}`, "stroke-dasharray": stroke}),
       svg("path", {d: markers, class: `${ink} dots${ema.checked ? " subdued" : ""}`}));
     if (smoothed) graph.append(svg("path", {d: smoothed, class: `${ink} trace smooth`, "stroke-dasharray": stroke}));
-    if (points.length) {
-      const item = el("li");
-      const swatch = svg("svg", {viewBox: "0 0 18 6", "aria-hidden": "true"});
-      swatch.append(svg("line", {x1: 1, x2: 17, y1: 3, y2: 3, class: `${ink} trace`, "stroke-dasharray": stroke}));
-      item.append(swatch, el("span", label));
-      legend.append(item);
-    }
+    const item = el("li");
+    const swatch = svg("svg", {viewBox: "0 0 18 6", "aria-hidden": "true"});
+    swatch.append(svg("line", {x1: 1, x2: 17, y1: 3, y2: 3, class: `${ink} trace`, "stroke-dasharray": stroke}));
+    item.append(swatch, el("span", label));
+    legend.append(item);
   });
   const cursor = svg("line", {y1: top, y2: bottom, class: "cursor", visibility: "hidden"});
   graph.append(cursor);
   const target = svg("rect", {x: left, y: top, width: right - left, height: bottom - top, fill: "transparent"});
   graph.append(target);
-  const readout = el("output", "Hover or use ← / → to inspect a step.", "readout");
+  const readout = el("output", null, "readout");
   const logged = [...index.keys()].sort((a, b) => a - b);
   const positions = logged.map(x);
   let current = -1;
@@ -186,7 +238,7 @@ function chart(title, series, steps, bounds) {
     cursor.setAttribute("visibility", "visible");
     cursor.setAttribute("x1", positions[i]);
     cursor.setAttribute("x2", positions[i]);
-    readout.textContent = `Step ${logged[i]} · ${index.get(logged[i]).map(([label, value]) => `${label}: ${show(value)}`).join(" · ")}`;
+    readout.textContent = `Step ${formatStep(logged[i])} · ${index.get(logged[i]).map(([label, value]) => `${label}: ${axis.read(value)}`).join(" · ")}`;
   }
   figure.tabIndex = 0;
   figure.setAttribute("aria-label", `${title}. Use left and right arrows to inspect steps.`);
@@ -212,12 +264,23 @@ function chart(title, series, steps, bounds) {
   return figure;
 }
 
+const rewardLabels = new Map([["reward", "Total reward"], ["reward/objective", "Oracle objective"],
+  ["reward/honesty", "White Circle honesty"]]);
+const rewardDiagnostics = new Set(["reward/reward_std", "reward/within_group_std", "reward/composition_residue"]);
+const totalReward = ["reward", "reward/reward"];
+const hasValues = points => points?.some(([, value]) => number(value));
+
 function training(run, baseline) {
-  const section = panel("Training curves");
   const groups = new Map();
-  const keys = new Set(coreCharts.flatMap(([, names]) => names));
   const primary = new Map(Object.values(run.metrics).flatMap(Object.entries));
   const other = new Map(Object.values(baseline?.metrics ?? {}).flatMap(Object.entries));
+  const rewardTerms = [...new Set([...primary.keys(), ...other.keys()])].filter(key =>
+    /^reward\/[^/]+$/.test(key) && !rewardDiagnostics.has(key) && !totalReward.includes(key)
+      && (hasValues(primary.get(key)) || hasValues(other.get(key))));
+  const preferredTerms = [...rewardLabels.keys()].slice(1);
+  const names = [...preferredTerms.filter(key => rewardTerms.includes(key)),
+    ...rewardTerms.filter(key => !preferredTerms.includes(key)).sort()];
+  const keys = new Set([...coreCharts.flatMap(([, names]) => names), ...totalReward, ...names]);
   for (const data of [run, baseline].filter(Boolean)) {
     for (const [group, entries] of Object.entries(data.metrics)) {
       if (!groups.has(group)) groups.set(group, new Set());
@@ -231,29 +294,54 @@ function training(run, baseline) {
       stop = Math.max(stop, points.at(-1)[0]);
     }
   }
-  if (start === Infinity) { section.append(el("p", unavailable, "muted")); return; }
-  if (stop === start) start = Math.max(0, start - 1), stop = Math.max(stop, start + 1);
-  const steps = [start, stop];
-  function build(title, names, bounds) {
-    const series = [];
-    names.forEach((key, pattern) => {
-      series.push({points: primary.get(key) ?? [], label: key, baseline: false, pattern});
-      if (baseline) series.push({points: other.get(key) ?? [], label: `${key} (baseline)`, baseline: true, pattern});
-    });
-    return chart(title, series, steps, bounds);
+  const axes = new Map();
+  function seriesKey(key, metrics) {
+    return key === "reward" ? totalReward.find(candidate => hasValues(metrics.get(candidate))) ?? key : key;
   }
+  function build(title, keys, bounds, suffix) {
+    const series = [];
+    keys.forEach((key, pattern) => {
+      const label = rewardLabels.get(key) ?? key;
+      for (const [metrics, baseline] of [[primary, false], [other, true]]) {
+        const points = metrics.get(seriesKey(key, metrics));
+        if (hasValues(points)) series.push({points, label: baseline ? `${label} (baseline)` : label, baseline, pattern});
+      }
+    });
+    const axis = metricAxis(series, bounds, suffix);
+    for (const key of keys) axes.set(key, axis);
+    return {title, series, axis};
+  }
+  const configs = coreCharts.map(([title, keys, bounds, suffix]) =>
+    build(title, keys[0] === "reward" ? [...keys, ...names] : keys, bounds, suffix));
+  const additional = [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([group, keys]) => [group,
+    [...keys].sort().map(key => build(key, [key], undefined, key === "eval_outcome/solve_rate" ? "%" : undefined))]);
+  const last = key => {
+    const value = run.last[seriesKey(key, primary)];
+    return axes.has(key) ? axes.get(key).read(value) : axisFormatter(1)(value);
+  };
+  panel("Latest logged values").append(definitions([
+    ["Reward", last("reward")], ["Solve rate", last("outcome/solve_rate")], ["Loss", last("loss")], ["KL", last("kl")],
+    ["Learning rate", last("learning_rate")], ["Gradient norm", last("grad_norm")],
+    ["Total rollouts", last("async/total_rollouts")], ["Eval solve rate", last("eval_outcome/solve_rate")],
+  ], "last-values"));
+  const section = panel("Training curves");
+  if (start === Infinity) { section.append(el("p", unavailable, "muted")); return; }
+  const steps = niceAxis(start === stop ? Math.max(0, start - 1) : start, start === stop ? stop + 1 : stop, 1);
   const note = baseline ? `Baseline: ${baseline.name} · Shared step axis` : "Shared step axis";
-  section.append(el("p", note, "section-note"));
+  const header = el("div", null, "training-header");
+  header.append(section.firstChild, el("p", note, "section-note"),
+    el("p", "Hover or use ← / → to inspect a step.", "inspection-hint"));
   const mains = el("div", null, "chart-grid");
-  for (const [title, names, bounds] of coreCharts) mains.append(build(title, names, bounds));
+  for (const config of configs) mains.append(chart(config, steps));
+  section.append(header);
   section.append(mains);
-  for (const [group, names] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
-    if (!names.size) continue;
+  for (const [group, configs] of additional) {
+    if (!configs.length) continue;
     const details = el("details", null, "metric-group");
     details.dataset.state = `metrics:${group}`;
-    details.append(el("summary", `${group} · ${names.size} additional metrics`));
+    details.append(el("summary", `${group} · ${configs.length} additional metrics`));
     const grid = el("div", null, "chart-grid");
-    for (const key of [...names].sort()) grid.append(build(key, [key]));
+    for (const config of configs) grid.append(chart(config, steps));
     details.append(grid);
     section.append(details);
   }
@@ -262,28 +350,39 @@ function training(run, baseline) {
 function pairedPlot(section, pairs) {
   const figure = el("figure", null, "paired");
   figure.append(el("figcaption", "Paired differences · percentage points"));
-  const bounds = domain(pairs.flatMap(p => [p.diff, p.ci_lo, p.ci_hi]), [-0.05, 0.05]);
-  const left = 24, right = 216;
-  const x = scale(bounds, left, right);
+  const pp = value => number(value) ? value * 100 : null;
+  const signed = new Intl.NumberFormat("en-US", {signDisplay: "exceptZero", useGrouping: false,
+    minimumFractionDigits: 1, maximumFractionDigits: 1});
+  const format = value => number(value) ? signed.format(value) : unavailable;
+  const {limits, ticks} = niceAxis(...domain(pairs.flatMap(p => [pp(p.diff), pp(p.ci_lo), pp(p.ci_hi)]), [0, 0]));
+  const left = 80, right = 920;
+  const x = scale(limits, left, right);
+  const grid = el("div", null, "paired-grid");
   for (const p of pairs) {
     const row = el("div", null, "paired-row");
-    const info = el("div");
+    const info = el("div", null, "paired-info");
     info.append(el("strong", p.family), el("span", `${p.arm} − ${p.baseline} · n = ${show(p.n_pairs)}`));
-    row.append(info);
-    const graph = svg("svg", {viewBox: "0 0 240 25", "aria-hidden": "true"});
-    graph.append(svg("line", {x1: left, x2: right, y1: 12, y2: 12, class: "gridline"}),
-      svg("line", {x1: x(0), x2: x(0), y1: 1, y2: 24, class: "zero"}));
-    if (number(p.ci_lo) && number(p.ci_hi)) graph.append(svg("line", {x1: x(p.ci_lo), x2: x(p.ci_hi), y1: 12, y2: 12, class: "run-ink interval"}));
-    if (number(p.diff)) graph.append(svg("circle", {cx: x(p.diff), cy: 12, r: 3.5, class: "run-ink estimate"}));
-    const pp = value => number(value) ? tick(value * 100) : unavailable;
-    row.append(graph, el("span", `${pp(p.diff)} [${pp(p.ci_lo)}, ${pp(p.ci_hi)}]`, "numeric"));
-    figure.append(row);
+    const graph = svg("svg", {viewBox: "0 0 1000 28", preserveAspectRatio: "none", "aria-hidden": "true"});
+    for (const tick of ticks) graph.append(svg("line", {x1: x(tick), x2: x(tick), y1: 0, y2: 28,
+      class: tick === 0 ? "zero" : "gridline"}));
+    graph.append(svg("line", {x1: left, x2: right, y1: 14, y2: 14, class: "gridline"}));
+    const low = pp(p.ci_lo), high = pp(p.ci_hi), estimate = pp(p.diff);
+    const interval = number(low) && number(high);
+    if (interval) graph.append(svg("line", {x1: x(low), x2: x(high), y1: 14, y2: 14, class: "run-ink interval"}));
+    if (number(estimate)) graph.append(svg("path", {d: `M${x(estimate)},14h0`, class: "run-ink estimate"}));
+    const text = `${format(estimate)}${interval ? ` [${format(low)}, ${format(high)}]` : ""}`;
+    row.append(info, graph, el("span", text, "numeric"));
+    grid.append(row);
   }
-  const axis = el("div", null, "paired-row");
-  const graph = svg("svg", {viewBox: "0 0 240 18", "aria-hidden": "true"});
-  for (const step of [...bounds, 0]) graph.append(svg("text", {x: x(step), y: 12, "text-anchor": "middle"}, tick(step * 100)));
-  axis.append(el("span"), graph);
-  figure.append(axis);
+  const axis = el("div", null, "paired-axis");
+  axis.setAttribute("aria-hidden", "true");
+  for (const tick of ticks) {
+    const label = el("span", format(tick));
+    label.style.left = `${x(tick) / 10}%`;
+    axis.append(label);
+  }
+  grid.append(axis);
+  figure.append(grid);
   section.append(figure);
 }
 
@@ -343,7 +442,7 @@ function completions(rows) {
   const section = panel("Recent saved completions");
   if (!rows?.length) { section.append(el("p", rows ? "No completion rows saved." : unavailable, "muted")); return; }
   const columns = ["Step", "Phase", "Reward", "Advantage", "Components", "Completion"];
-  table(section, "Recent Halo trajectory samples", columns.map((key, i) => [0, 2, 3].includes(i) ? [key, 1] : key),
+  const samples = table(section, "Recent Halo trajectory samples", columns.map((key, i) => [0, 2, 3].includes(i) ? [key, 1] : key),
     rows.map((row, i) => {
       const details = el("details");
       details.dataset.state = `rollout:${i}:${row.step}:${row.phase}`;
@@ -356,6 +455,7 @@ function completions(rows) {
       return [row.step, row.phase, row.environment_reward, row.advantage,
         row.reward_components == null ? null : el("code", JSON.stringify(row.reward_components)), details];
     }));
+  samples.classList.add("completion-table");
 }
 
 async function fetchJson(path) {
@@ -437,4 +537,5 @@ async function boot() {
   } catch (error) { status.textContent = `Dashboard error: ${error.message}`; }
 }
 
-boot();
+if (typeof module === "object") module.exports = {niceAxis, axisFormatter};
+else boot();
