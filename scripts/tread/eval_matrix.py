@@ -178,7 +178,7 @@ def build_eval_contract(family: str) -> dict:
         raise ValueError(f"unknown model family: {family}")
     if family == "gpt-oss":
         return {
-            "rollout_temperature": 0.3,
+            "rollout_temperature": 1.0,
             "rollout_top_p": 1.0,
             "rollout_top_k": -1,
             "rollout_min_p": 0.0,
