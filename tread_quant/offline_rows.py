@@ -19,8 +19,8 @@ from halo.trainers.grpo.objective.advantages import compute_group_advantages
 from tread_quant.families import FAMILIES, get_family
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, tool_schemas
 from tread_quant.items import TRAIN
-from tread_quant.store import Manifest, write_jsonl
-from tread_quant.traces import _clean_message, _episodes, final_message, has_untrainable_turn
+from tread_quant.store import Manifest, read_episodes, write_jsonl
+from tread_quant.traces import _clean_message, final_message, has_untrainable_turn
 
 
 def build(trajectories: list[str | Path], manifests: list[str | Path]) -> list[dict[str, Any]]:
@@ -32,7 +32,7 @@ def build(trajectories: list[str | Path], manifests: list[str | Path]) -> list[d
     manifest = Manifest.load(*manifests)
     tools = json.dumps(tool_schemas())
     groups: dict[str, dict[str, Any]] = {}
-    for path, meta, record in _episodes(trajectories):
+    for path, meta, record in read_episodes(trajectories):
         if (split := meta.get("split")) is not None and split != TRAIN:
             continue
         info = record.get("info") or {}
