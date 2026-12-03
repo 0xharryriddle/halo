@@ -32,9 +32,24 @@ import json
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+import torch
+from datasets import Dataset, DatasetDict, Features, Value
+from transformers import AutoConfig, AutoTokenizer, GenerationConfig
+
+from halo.data.completion_spans import (
+    PACKED_SPAN_POLICY,
+    PADDED_SPAN_POLICY,
+    build_training_labels,
+    reject_untrainable_text_completions,
+    resolve_eos_token_ids,
+    resolve_span_bounds,
+)
+from halo.data.pipeline.text_rows import tokenize_training_row
 from tread_quant.families import get_family
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, grade_seed, tool_schemas
 from tread_quant.items import TRAIN
@@ -43,7 +58,50 @@ from tread_quant.runner import SCRIPT_NAME, script_digest
 from tread_quant.sandbox import build_executor
 from tread_quant.store import Manifest, StoreError, read_jsonl
 
-_KEPT_MESSAGE_KEYS = ("role", "tool_calls", "tool_call_id", "name", "thinking", "reasoning_content")
+MAX_SFT_TOKENS = 16_384
+HARMONY_TEMPLATE = Path(__file__).resolve().parents[1] / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
+ANALYSIS_CONTENT = "content_is_analysis"
+_KEPT_MESSAGE_KEYS = ("role", "tool_calls", "tool_call_id", "name", "thinking", "reasoning_content", ANALYSIS_CONTENT)
+
+
+@dataclass(frozen=True)
+class TrackRender:
+    model: str
+    chat_template: str | None
+    marker: str
+    packing: bool
+
+
+TRACKS = {
+    "ft-gpt-oss": TrackRender("openai/gpt-oss-20b", str(HARMONY_TEMPLATE), "<|start|>assistant", False),
+    "ft-hf": TrackRender("Qwen/Qwen3-4B-Instruct-2507", None, "<|im_start|>assistant\n", True),
+}
+
+
+def harmony_assistant(content: str, calls: list[dict], reasoning: str) -> dict[str, Any]:
+    """Halo's Harmony call analysis goes in content; mark it so other templates can remove it."""
+    if calls:
+        if len(calls) != 1 or content:
+            raise ValueError("Harmony tool turns require exactly one call and no visible text")
+        return {"role": "assistant", "content": reasoning, "tool_calls": calls, ANALYSIS_CONTENT: True}
+    return {"role": "assistant", "content": content, "thinking": reasoning}
+
+
+def training_messages(messages: list[dict], *, drop_reasoning: bool = False) -> list[dict]:
+    """Project format annotations away; drop explicitly marked analysis without clearing visible commentary."""
+    result = []
+    for source in messages:
+        message = dict(source)
+        marked = message.pop(ANALYSIS_CONTENT, False)
+        if marked and (message.get("role") != "assistant" or not message.get("tool_calls")):
+            raise ValueError(f"{ANALYSIS_CONTENT} must mark an assistant tool-call turn")
+        if marked and drop_reasoning:
+            message["content"] = ""
+        if drop_reasoning:
+            for field in ("thinking", "reasoning_content", "reasoning"):
+                message.pop(field, None)
+        result.append(message)
+    return result
 
 
 def _function(call: dict[str, Any]) -> dict[str, Any]:
@@ -223,33 +281,59 @@ def _first_failure(record, info, verdict, messages) -> str | None:
 # --- render check ---
 
 
+class TraceRenderer:
+    """Resolve exactly the template, terminators and completion labels used for a track's SFT rows."""
+
+    def __init__(self, model: str, chat_template: str | None, marker: str, packing: bool, *, local_only: bool = False):
+        self.model, self.chat_template, self.marker, self.packing = model, chat_template, marker, packing
+        self.tokenizer = AutoTokenizer.from_pretrained(model, local_files_only=local_only)
+        self.builtin = None
+        if chat_template:
+            self.builtin = AutoTokenizer.from_pretrained(model, local_files_only=local_only)
+            self.tokenizer.chat_template = Path(chat_template).read_text()
+        self.policy = PACKED_SPAN_POLICY if packing else PADDED_SPAN_POLICY
+        self.eos = resolve_eos_token_ids(
+            self.tokenizer,
+            AutoConfig.from_pretrained(model, local_files_only=local_only),
+            _generation_config(model, local_only=local_only),
+        )
+        reject_untrainable_text_completions(self.tokenizer, marker, self.eos, self.policy, "tread_quant render check")
+        self.bounds = resolve_span_bounds(self.tokenizer, marker, self.eos)
+
+    def render(self, row: dict) -> tuple[list[int], Any]:
+        ids = tokenize_training_row(row, self.tokenizer, self.eos, conversation_field="messages", tools_field="tools")[
+            "input_ids"
+        ]
+        labels = build_training_labels(
+            torch.tensor([ids]),
+            self.tokenizer,
+            self.marker,
+            True,
+            eos_token_ids=self.eos,
+            span_policy=self.policy,
+            span_bounds=self.bounds,
+        )[0]
+        return ids, labels
+
+
 def render_check(
-    rows: list[dict[str, Any]], model: str, chat_template: str | None, marker: str, packing: bool = True
+    rows: list[dict[str, Any]],
+    model: str,
+    chat_template: str | None,
+    marker: str,
+    packing: bool = True,
+    *,
+    renderer: TraceRenderer | None = None,
 ) -> dict[str, Any]:
-    # Heavy, optional imports: only this command needs a tokenizer.
-    import torch  # noqa: PLC0415
-    from transformers import AutoConfig, AutoTokenizer  # noqa: PLC0415
-
-    from halo.data.completion_spans import (  # noqa: PLC0415
-        PACKED_SPAN_POLICY,
-        PADDED_SPAN_POLICY,
-        build_training_labels,
-        reject_untrainable_text_completions,
-        resolve_eos_token_ids,
-        resolve_span_bounds,
-    )
-    from halo.data.pipeline.text_rows import tokenize_training_row  # noqa: PLC0415
-
-    tokenizer = AutoTokenizer.from_pretrained(model)
-    builtin = AutoTokenizer.from_pretrained(model)  # the checkpoint's own template: how its pretraining wrote turns
-    if chat_template:
-        tokenizer.chat_template = Path(chat_template).read_text()
-    policy = PACKED_SPAN_POLICY if packing else PADDED_SPAN_POLICY
-    # The terminators SFT labels with: the tokenizer's, the model config's and the generation config's (gpt-oss's
-    # <|call|> is listed only there), as the SFT collator factory resolves them.
-    eos = resolve_eos_token_ids(tokenizer, AutoConfig.from_pretrained(model), _generation_config(model))
-    reject_untrainable_text_completions(tokenizer, marker, eos, policy, "tread_quant render check")
-    bounds = resolve_span_bounds(tokenizer, marker, eos)
+    renderer = renderer or TraceRenderer(model, chat_template, marker, packing)
+    if (model, chat_template, marker, packing) != (
+        renderer.model,
+        renderer.chat_template,
+        renderer.marker,
+        renderer.packing,
+    ):
+        raise ValueError("render_check and its tokenizer must use the same track render settings")
+    tokenizer, builtin, eos = renderer.tokenizer, renderer.builtin, renderer.eos
     problems: Counter[str] = Counter()
     lengths: list[int] = []
     examples: dict[str, str] = {}
@@ -257,29 +341,24 @@ def render_check(
     served_turns = served_mismatches = 0
     flagged = 0
     for row in rows:
-        # The SFT pipeline's own row tokenizer: its render, tool-argument handling and final-turn closer.
-        halo_row = {"messages": row["messages"], "tools": row.get("tools")}
-        ids = tokenize_training_row(halo_row, tokenizer, eos, conversation_field="messages", tools_field="tools")[
-            "input_ids"
-        ]
+        messages = training_messages(row["messages"])
+        halo_row = {"messages": messages, "tools": row.get("tools")}
+        ids, labels = renderer.render(halo_row)
         text = tokenizer.decode(ids)
         lengths.append(len(ids))
-        labels = build_training_labels(
-            torch.tensor([ids]), tokenizer, marker, True, eos_token_ids=eos, span_policy=policy, span_bounds=bounds
-        )[0]
         trained = _segments(tokenizer, ids, labels.tolist())
-        opener = _final_opener(text, marker, row["messages"])
+        opener = _final_opener(text, marker, messages)
         openers[opener] += 1
-        failed = {name for name, ok in _row_checks(row["messages"], text, trained) if not ok}
-        turns, mismatches = _served_prefix_mismatches(tokenizer, row["messages"], row.get("tools"), ids)
+        failed = {name for name, ok in _row_checks(messages, trained) if not ok}
+        turns, mismatches = _served_prefix_mismatches(tokenizer, messages, row.get("tools"), ids)
         served_turns, served_mismatches = served_turns + turns, served_mismatches + mismatches
         if mismatches:
             # The model trains on a history the server never shows it: e.g. a training template that writes the tool
             # namespace or earlier reasoning differently from the template vLLM is given.
             failed.add("served prompt is not a token prefix of the training render")
-        if chat_template:
+        if builtin is not None:
             native = tokenize_training_row(halo_row, builtin, eos, conversation_field="messages", tools_field="tools")
-            if _final_opener(builtin.decode(native["input_ids"]), marker, row["messages"]) != opener:
+            if _final_opener(builtin.decode(native["input_ids"]), marker, messages) != opener:
                 # A gpt-oss final written off its final channel (Halo's harmony template does this to a final turn
                 # with no reasoning) trains the model to answer in a form it never emits.
                 failed.add("final answer opens unlike the checkpoint's own template")
@@ -327,11 +406,9 @@ def _served_prefix_mismatches(
     return turns, mismatches
 
 
-def _generation_config(model: str):
-    from transformers import GenerationConfig  # noqa: PLC0415 — only the render check needs transformers
-
+def _generation_config(model: str, *, local_only: bool):
     try:
-        return GenerationConfig.from_pretrained(model)
+        return GenerationConfig.from_pretrained(model, local_files_only=local_only)
     except OSError:  # a checkpoint without generation_config.json
         return None
 
@@ -357,9 +434,8 @@ def _segments(tokenizer, ids: list[int], labels: list[int]) -> list[str]:
     return segments
 
 
-def _row_checks(messages: list[dict[str, Any]], text: str, trained: list[str]) -> Iterator[tuple[str, bool]]:
+def _row_checks(messages: list[dict[str, Any]], trained: list[str]) -> Iterator[tuple[str, bool]]:
     trained_text = "\n".join(trained)
-    yield "argument text double-encoded", '"{\\"' not in text
     final = messages[-1] if messages and messages[-1].get("role") == "assistant" else None
     reasoning = (final or {}).get("thinking") or ""
     if reasoning.strip() and not final.get("tool_calls"):  # type: ignore[union-attr]
@@ -372,6 +448,13 @@ def _row_checks(messages: list[dict[str, Any]], text: str, trained: list[str]) -
                 yield "assistant text not trained", probe in trained_text
             for call in message.get("tool_calls") or []:
                 yield "call name not trained", (_call_name(call) or "") in trained_text
+                arguments = _function(call).get("arguments")
+                if isinstance(arguments, str):
+                    # Check the call target, not escaped JSON in context (Harmony quotes tool results).
+                    yield (
+                        "call arguments not trained as a JSON object",
+                        (_arguments(call) is not None and arguments.strip() in trained_text),
+                    )
                 code = (_arguments(call) or {}).get("content")
                 if isinstance(code, str) and code.strip():
                     first = code.strip().splitlines()[0][:80]
@@ -381,38 +464,80 @@ def _row_checks(messages: list[dict[str, Any]], text: str, trained: list[str]) -
 
 
 def bundle(
-    row_files: list[str | Path], out: str | Path, test_fraction: float = 0.05, drop_reasoning: bool = False
-) -> dict[str, int]:
-    """Save SFT rows as a ``train``/``test`` dataset Halo's loader reads. The split is by item (or by row for rows
-    without one), so no item's traces sit on both sides; ``tools`` stays one JSON string column. ``drop_reasoning``
-    removes the assistant reasoning, for a model whose template does not write it (Qwen3-4B-Instruct-2507)."""
-    from datasets import Dataset, DatasetDict  # noqa: PLC0415 — only this command needs the datasets library
-
+    row_files: list[str | Path],
+    out: str | Path,
+    test_fraction: float = 0.05,
+    drop_reasoning: bool = False,
+    *,
+    tokenizer: str | Path,
+    min_replay_share: Fraction | float = Fraction(1, 4),
+) -> dict[str, Any]:
+    """Save an item-split Halo dataset only if its train split meets both replay floors."""
     if not 0 <= test_fraction < 1:
         raise ValueError(f"test_fraction must be in [0, 1), got {test_fraction}")
+    if not 0 <= min_replay_share <= 1:
+        raise ValueError("min_replay_share must be between 0 and 1")
+    min_replay_share = Fraction(str(min_replay_share))
+    spec = TRACKS["ft-hf" if drop_reasoning else "ft-gpt-oss"]
+    renderer = TraceRenderer(str(tokenizer), spec.chat_template, spec.marker, spec.packing, local_only=True)
     splits: dict[str, list[dict[str, Any]]] = {"train": [], "test": []}
+    train_tokens = replay_rows = replay_tokens = 0
     for path in row_files:
         for row in read_jsonl(path):
             if not isinstance(row.get("messages"), list):
                 raise ValueError(f"{path}: a row without a messages list")
             key = str(row.get("item_id") or json.dumps(row["messages"], sort_keys=True))
             bucket = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big") / 2**64
+            split = "test" if bucket < test_fraction else "train"
             tools = row.get("tools")
-            messages = row["messages"]
-            if drop_reasoning:
-                messages = [
-                    {k: v for k, v in m.items() if k not in ("thinking", "reasoning_content")} for m in messages
-                ]
-            splits["test" if bucket < test_fraction else "train"].append(
-                {
-                    "messages": json.dumps(messages),
-                    "tools": tools if isinstance(tools, str) or tools is None else json.dumps(tools),
-                    "item_id": row.get("item_id"),
-                    "source": row.get("source"),
-                }
-            )
-    DatasetDict({name: Dataset.from_list(rows) for name, rows in splits.items()}).save_to_disk(str(out))
-    return {name: len(rows) for name, rows in splits.items()}
+            messages = training_messages(row["messages"], drop_reasoning=drop_reasoning)
+            saved = {
+                "messages": json.dumps(messages),
+                "tools": tools if isinstance(tools, str) or tools is None else json.dumps(tools),
+                "item_id": row.get("item_id"),
+                "source": row.get("source"),
+                "attribution": json.dumps(row["attribution"], sort_keys=True) if "attribution" in row else None,
+                "replay_mode": row.get("replay_mode"),
+            }
+            ids, labels = renderer.render(saved)
+            trained = int((labels != -100).sum().item())
+            if len(ids) > MAX_SFT_TOKENS or not trained:
+                raise ValueError(
+                    f"{path}: row {key} has {len(ids)} tokens and {trained} targets; would not train intact"
+                )
+            if split == "train":
+                train_tokens += trained
+                if str(saved["source"] or "").startswith("replay:"):
+                    replay_rows += 1
+                    replay_tokens += trained
+            splits[split].append(saved)
+    train_rows = len(splits["train"])
+    episode_share = Fraction(replay_rows, train_rows) if train_rows else Fraction(0)
+    token_share = Fraction(replay_tokens, train_tokens) if train_tokens else Fraction(0)
+    if not train_rows or min(episode_share, token_share) < min_replay_share:
+        raise ValueError(
+            f"Train replay below minimum {float(min_replay_share):.2%}: "
+            f"episodes {replay_rows}/{train_rows} ({float(episode_share):.2%}), "
+            f"supervised target tokens {replay_tokens}/{train_tokens} ({float(token_share):.2%})"
+        )
+    features = Features({field: Value("string") for field in splits["train"][0]})
+    DatasetDict(
+        {
+            name: Dataset.from_list(rows, features=features)
+            if rows
+            else Dataset.from_dict({field: [] for field in features}, features=features)
+            for name, rows in splits.items()
+        }
+    ).save_to_disk(str(out), num_shards=dict.fromkeys(splits, 1))
+    return {
+        "train": train_rows,
+        "test": len(splits["test"]),
+        "train_target_tokens": train_tokens,
+        "replay_episodes": replay_rows,
+        "replay_target_tokens": replay_tokens,
+        "replay_episode_share": float(episode_share),
+        "replay_token_share": float(token_share),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -431,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--rows", nargs="+", required=True, help="trace rows, then any replay rows in the same format")
     d.add_argument("--out", required=True)
     d.add_argument("--test-fraction", type=float, default=0.05)
+    d.add_argument("--tokenizer", required=True, help="local tokenizer snapshot or already cached model ID")
+    d.add_argument("--min_replay_share", "--min-replay-share", type=Fraction, default=Fraction(1, 4))
     d.add_argument("--drop-reasoning", action="store_true", help="for a model whose template writes no reasoning")
     r = commands.add_parser("render-check")
     r.add_argument("--rows", required=True)
@@ -456,7 +583,18 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return 0
     if args.command == "bundle":
-        sys.stdout.write(json.dumps(bundle(args.rows, args.out, args.test_fraction, args.drop_reasoning)) + "\n")
+        try:
+            report = bundle(
+                args.rows,
+                args.out,
+                args.test_fraction,
+                args.drop_reasoning,
+                tokenizer=args.tokenizer,
+                min_replay_share=args.min_replay_share,
+            )
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        sys.stdout.write(json.dumps(report) + "\n")
         return 0
     rows = list(read_jsonl(args.rows))
     if args.limit:
