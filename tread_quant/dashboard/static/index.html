@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Halo training dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="data:,">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <template id="svg-namespace"><svg></svg></template>
+  <a class="skip-link" href="#run-heading">Skip to run</a>
+  <header class="masthead">
+    <div class="frame masthead-inner">
+      <h1>Halo <span>training dashboard</span></h1>
+      <span id="mode">Read only</span>
+    </div>
+  </header>
+  <div class="frame workspace">
+    <aside class="sidebar" aria-labelledby="runs-heading">
+      <h2 id="runs-heading">Runs</h2>
+      <nav id="runs" aria-labelledby="runs-heading"></nav>
+      <div class="controls">
+        <label for="compare">Curve baseline</label>
+        <select id="compare" disabled><option value="">None</option></select>
+        <label class="check"><input id="ema" type="checkbox"> Show EMA <span>(α = 0.25)</span></label>
+        <button id="refresh" type="button" hidden>Refresh now</button>
+      </div>
+      <p id="status" role="status">Loading runs…</p>
+    </aside>
+    <main>
+      <header id="run-header">
+        <h2 id="run-heading" tabindex="-1">Run overview</h2>
+        <dl id="run-meta" class="run-meta"></dl>
+      </header>
+      <div id="run-data"></div>
+      <noscript>This dashboard requires JavaScript to display the run data.</noscript>
+    </main>
+  </div>
+</body>
+</html>

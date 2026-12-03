@@ -1,0 +1,21 @@
+{
+  "log_history": [
+    {
+      "step": 2,
+      "loss": 1.0
+    },
+    {
+      "step": 4,
+      "loss": NaN,
+      "grad_norm": Infinity
+    },
+    {
+      "step": 7,
+      "loss": 0.7
+    },
+    {
+      "loss": 0.1
+    },
+    null
+  ]
+}
