@@ -1,0 +1,288 @@
+"""Exercise the one-model scoring command without a GPU, Docker or the Hub."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import huggingface_hub
+import pytest
+
+from scripts.tread import eval_matrix, score_model
+from tread_quant.generate import generate
+from tread_quant.store import read_jsonl, write_jsonl
+
+
+def test_cli_requires_model_seed_and_eval_data():
+    with pytest.raises(SystemExit) as exc:
+        score_model.parse_args(["--model", "team/result", "--seed", "7"])
+    assert exc.value.code == 2
+    args = score_model.parse_args(["--model", "team/result", "--seed", "7", "--eval-data", "team/final"])
+    assert (args.model, args.seed, args.eval_data, args.engine, args.track, args.out) == (
+        "team/result",
+        7,
+        "team/final",
+        "auto",
+        None,
+        None,
+    )
+    assert score_model.resolve_track("openai/gpt-oss-20b", None) == "ft-gpt-oss"
+    assert score_model.resolve_track("Qwen/Qwen3-4B-Instruct-2507", None) == "ft-hf"
+    assert score_model.resolve_track("team/result", "ft-hf") == "ft-hf"
+    with pytest.raises(ValueError, match="--track"):
+        score_model.resolve_track("team/result", None)
+
+
+@pytest.mark.parametrize(("family", "parser"), [("gpt-oss", "openai"), ("qwen", "hermes")])
+def test_server_commands_use_the_same_family_contract(family, parser, tmp_path):
+    model = "org/model"
+    native = eval_matrix.build_vllm_command(model, family, port=9001, host="127.0.0.1")
+    run = score_model.build_server("vllm", model, family, 9001, tmp_path, tmp_path / "hf")
+    assert run.argv == native
+    assert native[native.index("--tool-call-parser") + 1] == parser
+    compose = score_model.build_server("docker", model, family, 9001, tmp_path, tmp_path / "hf")
+    assert compose.argv[:4] == ["docker", "compose", "--env-file", "/dev/null"]
+    assert compose.argv[compose.argv.index("-f") + 1] == "docker-compose.vllm.yml"
+    assert compose.argv[-1] == "vllm-server"
+    assert "--no-build" in compose.argv
+    assert compose.env["VLLM_MODEL"] == model
+    assert compose.env["VLLM_PORT"] == "9001"
+    assert compose.env["VLLM_TOOL_PARSER"] == parser
+    service = compose.override["services"]["vllm-server"]
+    rendered = [compose.env.get(word[2:-1], word) for word in service["command"]]
+    assert rendered == native[2:]
+    assert service["environment"]["HF_HUB_DISABLE_TELEMETRY"] == "1"
+    assert service["environment"]["HF_TOKEN"] == ""
+    assert service["environment"]["VLLM_SERVER_DEV_MODE"] == "0"
+    assert compose.cleanup[-1] == "down"
+    native_worker = score_model.build_worker_command(run, model, "ft-hf", 3, "http://127.0.0.1:9001", tmp_path, "")
+    docker_worker = score_model.build_worker_command(compose, model, "ft-hf", 3, "http://127.0.0.1:9001", tmp_path, "")
+    assert native_worker[:5] == [sys.executable, "-B", "-m", "scripts.tread.score_model", "--worker"]
+    assert docker_worker[len(compose.cleanup) - 1 :][:6] == [
+        "run",
+        "--rm",
+        "--no-deps",
+        "-T",
+        "tread-evaluator",
+        "python",
+    ]
+    assert docker_worker[-2] == "/tread-run"
+
+
+def test_docker_mounts_local_model_read_only(tmp_path):
+    model = tmp_path / "local model"
+    plan = score_model.build_server("docker", str(model), "qwen", 9001, tmp_path, tmp_path / "hf")
+    assert plan.env["VLLM_MODEL"] == "/tread-model"
+    assert plan.override["services"]["vllm-server"]["volumes"] == [
+        {"type": "bind", "source": str(model), "target": "/tread-model", "read_only": True}
+    ]
+
+
+def test_run_output_cannot_be_inside_checkout(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    with pytest.raises(ValueError, match="outside the repository"):
+        score_model.create_output(alias / "out", tmp_path, root=root)
+    with pytest.raises(ValueError, match="outside the repository"):
+        score_model.create_output(None, root, root=root)
+    assert not (root / "out").exists()
+    assert score_model.create_output(None, tmp_path, root=root).parent == tmp_path
+
+
+def test_environment_strips_tokens_and_disables_telemetry(tmp_path):
+    scrubbed = score_model.build_environment(
+        {
+            "PATH": "/usr/bin",
+            "HF_TOKEN": "sentinel",
+            "HF_TOKEN_PATH": "/not-used",
+            "HUGGING_FACE_HUB_TOKEN": "sentinel",
+            "OPENAI_API_KEY": "sentinel",
+            "VLLM_API_KEY": "sentinel",
+            "WANDB_API_KEY": "sentinel",
+        },
+        tmp_path,
+    )
+    for key in (
+        "HF_TOKEN",
+        "HF_TOKEN_PATH",
+        "HUGGING_FACE_HUB_TOKEN",
+        "OPENAI_API_KEY",
+        "VLLM_API_KEY",
+        "WANDB_API_KEY",
+    ):
+        assert key not in scrubbed
+    assert scrubbed["HF_HUB_DISABLE_TELEMETRY"] == scrubbed["HF_HUB_DISABLE_IMPLICIT_TOKEN"] == "1"
+    assert scrubbed["VLLM_NO_USAGE_STATS"] == "1"
+    assert Path(scrubbed["HF_HOME"]).is_relative_to(tmp_path)
+
+
+def test_shell_uses_interpreter_from_a_clean_path(tmp_path):
+    script = score_model.ROOT / "scripts/tread/score_model.sh"
+    result = subprocess.run(
+        ["bash", str(script), "--help"],
+        cwd=tmp_path,
+        env={"PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.defpath}"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "--eval-data" in result.stdout and "--engine" in result.stdout
+
+
+def test_engine_preference_and_unavailable_diagnostics(monkeypatch):
+    monkeypatch.setattr(score_model.shutil, "which", lambda name, **kw: name if name == "vllm" else None)
+    assert score_model.resolve_engine("auto", {}) == "vllm"
+    monkeypatch.setattr(score_model.shutil, "which", lambda name, **kw: name if name == "docker" else None)
+    monkeypatch.setattr(score_model.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
+    assert score_model.resolve_engine("auto", {}) == "docker"
+
+    def bad_daemon(argv, **kwargs):
+        if argv[1] == "info":
+            raise subprocess.CalledProcessError(1, argv)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(score_model.subprocess, "run", bad_daemon)
+    with pytest.raises(RuntimeError, match=r"vllm.*Docker Compose"):
+        score_model.resolve_engine("auto", {})
+    monkeypatch.setattr(score_model.shutil, "which", lambda name, **kw: None)
+    with pytest.raises(RuntimeError, match=r"vllm.*Docker Compose"):
+        score_model.resolve_engine("auto", {})
+
+
+@pytest.mark.parametrize("engine", ["vllm", "docker"])
+def test_failed_worker_stops_server(engine, tmp_path, monkeypatch):
+    plan = score_model.build_server(engine, "org/model", "qwen", 9001, tmp_path, tmp_path / "hf")
+    process = SimpleNamespace(pid=123)
+    stopped = []
+    cleaned = []
+    monkeypatch.setattr(score_model.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(score_model, "wait_for_server", lambda *a, **kw: None)
+    monkeypatch.setattr(score_model, "stop_server", stopped.append)
+
+    def run(argv, **kwargs):
+        if argv == plan.cleanup:
+            cleaned.append(argv)
+            return None
+        raise subprocess.CalledProcessError(1, argv)
+
+    monkeypatch.setattr(score_model.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        score_model.run_server(plan, ["python", "worker"], "http://127.0.0.1:9001", tmp_path, {})
+    assert stopped == [process]
+    assert cleaned == ([plan.cleanup] if engine == "docker" else [])
+
+
+def test_public_bundle_download_requests_one_anonymous_snapshot(tmp_path, monkeypatch):
+    source = tmp_path / "snapshot"
+    out = tmp_path / "out"
+    source.mkdir()
+    out.mkdir()
+    for name in score_model.BUNDLE_FILES:
+        (source / name).write_text(name)
+    revision = "a" * 40
+    calls = []
+
+    def download(repo_id, **kwargs):
+        calls.append((repo_id, kwargs))
+        return str(source)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
+    score_model.stage_eval_data(f"namespace/final@{revision}", out)
+    assert calls == [
+        (
+            "namespace/final",
+            {
+                "repo_type": "dataset",
+                "token": False,
+                "revision": revision,
+                "allow_patterns": ["final.jsonl", "final.manifest.jsonl"],
+            },
+        )
+    ]
+    assert sorted(path.read_text() for path in out.iterdir()) == sorted(score_model.BUNDLE_FILES)
+
+
+def test_local_bundle_and_worker_score_one_json_line(tmp_path, monkeypatch, capsys):
+    source, out = tmp_path / "source", tmp_path / "out"
+    generate(source, "final", 2, families=["signal-timing"])
+    out.mkdir()
+    manifest = out / "final.manifest.jsonl"
+    records = list(read_jsonl(source / manifest.name))
+    assert len(records) == 4
+
+    def eval_run(argv, *, env, **kwargs):
+        options = dict(zip(argv[2::2], argv[3::2], strict=True))
+        assert options["--split"] == "final" and options["--num_samples"] == "1"
+        assert options["--api_key"] == "EMPTY"
+        assert json.loads(env["HALO_EVAL_EXTRA_BODY"]) == {"seed": 17}
+        assert json.loads(options["--env_kwargs"])["manifest"] == str(manifest)
+        assert Path(options["--training_config"]).is_file()
+        rows = [{"type": "meta", "env_type": "tread_quant", "split": "final", "num_samples": 1}]
+        for i, row in enumerate(records):
+            rows.append(
+                {
+                    "type": "episode",
+                    "id": row["item_id"],
+                    "sample_index": 0,
+                    "info": {
+                        "episode_invalid": i == 1,
+                        "tread_quant_verdict": {
+                            "family": row["family"],
+                            "variant": row["variant"],
+                            "reward": int(i == 2),
+                        },
+                    },
+                }
+            )
+        write_jsonl(options["--save_trajectories"], rows)
+
+    def serve(plan, worker, endpoint, output, env):
+        assert worker[-1] == ""
+        score_model.run_worker(worker[-6], worker[-5], int(worker[-4]), endpoint, output)
+
+    monkeypatch.setattr(score_model.subprocess, "run", eval_run)
+    monkeypatch.setattr(score_model, "run_server", serve)
+    monkeypatch.setattr(score_model, "resolve_engine", lambda *_: "vllm")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "score_model.py",
+            "--model",
+            "team/my-model",
+            "--track",
+            "ft-hf",
+            "--seed",
+            "17",
+            "--eval-data",
+            str(source / "final.jsonl"),
+            "--out",
+            str(out),
+        ],
+    )
+    score_model.main()
+    line = capsys.readouterr().out
+    assert (source / "final.jsonl").read_bytes() == (out / "final.jsonl").read_bytes()
+    assert line == (out / "seed-17.score.json").read_text()
+    assert len(line.splitlines()) == 1
+    assert json.loads(line) == {
+        "schema": "tread-score/1",
+        "model": "team/my-model",
+        "seed": 17,
+        "track": "ft-hf",
+        "n_valid": 3,
+        "n_pass": 1,
+        "n_infra_invalid": 1,
+        "success": 1 / 3,
+        "trap": 1 / 2,
+        "twin": 0,
+    }
+    assert json.loads((out / "seed-17.summary.json").read_text())["schema"] == "tread-eval-summary/1"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
