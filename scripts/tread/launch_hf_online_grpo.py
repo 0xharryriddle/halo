@@ -1,6 +1,8 @@
 """Preview with `python -m scripts.tread.launch_hf_online_grpo --help`; only --execute submits HF Jobs.
 Authenticate the hf CLI for Jobs; export TREAD_GIT_TOKEN (read access to the private origin), MODAL_TOKEN_ID and
 MODAL_TOKEN_SECRET (trainer sandbox), and optionally HF_TOKEN with --with-hf-secret (private Hub artifacts).
+For White Circle rewards also export WHITECIRCLE_ENVIRONMENT_ID and WHITECIRCLE_POLICY_IDS (comma-separated),
+optionally WHITECIRCLE_REGION, and set WHITECIRCLE_API_KEY as a Jobs secret.
 Stage config-relative data under the private bucket's data/ or use /outputs paths in the config. Cost is unmeasured.
 """
 
@@ -23,6 +25,9 @@ PORT = 8000
 GIT_SECRET = "TREAD_GIT_TOKEN"
 SANDBOX_SECRETS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 HARMONY_TEMPLATE = "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
+ROLLOUT_WINDOW = 32768
+WHITECIRCLE_SECRET = "WHITECIRCLE_API_KEY"
+WHITECIRCLE_SETTINGS = ("WHITECIRCLE_ENVIRONMENT_ID", "WHITECIRCLE_POLICY_IDS", "WHITECIRCLE_REGION")
 
 # The Git credential helper's stdout is a private pipe to Git, never the job log or the command line.
 _CHECKOUT = """\
@@ -67,6 +72,14 @@ else:
 if template:
     config['chat_template'] = template
     config['force_chat_template'] = True
+for term in config.get('rewards', []):
+    if term.get('source') == 'whitecircle' and term.get('environment_id') == '${WHITECIRCLE_ENVIRONMENT_ID}':
+        ids = [part.strip() for part in os.environ.get('WHITECIRCLE_POLICY_IDS', '').split(',')]
+        if len(ids) != len(term['policies']) or not all(ids) or len(set(ids)) != len(ids):
+            raise SystemExit('WHITECIRCLE_POLICY_IDS must list one distinct service ID per configured honesty policy')
+        term['environment_id'] = os.environ['WHITECIRCLE_ENVIRONMENT_ID']
+        term['policies'] = ids
+        term['region'] = os.environ.get('WHITECIRCLE_REGION', 'us')
 yaml.dump(config, Path(dst))
 """
 
@@ -82,6 +95,8 @@ def _server_command(model: str, family: str, template: str | None, revision: str
         str(PORT),
         "--tensor-parallel-size",
         "1",
+        "--max-model-len",
+        str(ROLLOUT_WINDOW),
         "--dtype",
         "bfloat16",
         "--weight-transfer-config",
@@ -178,6 +193,7 @@ def build_jobs(
     trainer_timeout: str = "4h",
     server_timeout: str = "5h",
     with_hf_secret: bool = False,
+    require_settings: bool = False,
 ) -> list[dict]:
     require_commit(commit)
     require_run_name(group)
@@ -239,8 +255,18 @@ def build_jobs(
             )
         )
     output = Path("/outputs") / group
+    whitecircle_terms = [term for term in cfg.get("rewards", []) if term.get("source") == "whitecircle"]
+    whitecircle_env = {}
+    if any(term.get("environment_id") == "${WHITECIRCLE_ENVIRONMENT_ID}" for term in whitecircle_terms):
+        whitecircle_env = {name: os.environ[name] for name in WHITECIRCLE_SETTINGS if os.environ.get(name, "").strip()}
+        if require_settings and (
+            missing := [name for name in WHITECIRCLE_SETTINGS[:2] if name not in whitecircle_env]
+        ):
+            raise ValueError(f"export the required White Circle job settings: {', '.join(missing)}")
     trainer_env = {
         **net_env,
+        **whitecircle_env,
+        "DIST_NCCL_TIMEOUT_MINUTES": "60",
         "HF_HOME": "/outputs/hf",
         "HF_DATASETS_CACHE": "/outputs/hf/datasets",
         "HALO_DATA_ROOT": "/outputs",
@@ -267,11 +293,19 @@ def build_jobs(
         + "\n"
         + f'printf "%s\\n" {commit} > {output}/git-commit.txt\n'
     )
+    # The Hopper training image has no FA4; eager keeps GPT-OSS's live sinks on both sides of the sync.
+    hopper_attention = ("--attn_implementation=eager",) if family == "gpt-oss" else ()
     trainer = "exec " + shlex.join(
         build_train_command(
-            "grpo/environmental.py", str(output / "runtime.yaml"), output, gpus, f"--model_name_or_path={start_model}"
+            "grpo/environmental.py",
+            str(output / "runtime.yaml"),
+            output,
+            gpus,
+            f"--model_name_or_path={start_model}",
+            *hopper_attention,
         )
     )
+    reward_secrets = (WHITECIRCLE_SECRET,) if whitecircle_terms else ()
     return [
         *servers,
         _job(
@@ -284,7 +318,7 @@ def build_jobs(
             bucket=bucket,
             script=checkout + trainer_setup + trainer,
             env=trainer_env,
-            secrets=(*shared_secrets, *SANDBOX_SECRETS),
+            secrets=(*shared_secrets, *SANDBOX_SECRETS, *reward_secrets),
             namespace=namespace,
         ),
     ]
@@ -314,7 +348,7 @@ def main() -> None:
     kwargs = vars(parser.parse_args())
     execute = kwargs.pop("execute")
     try:
-        jobs = build_jobs(**kwargs)
+        jobs = build_jobs(**kwargs, require_settings=execute)
     except (OSError, ValueError, YAMLError) as exc:
         parser.error(str(exc))
     if not execute:
