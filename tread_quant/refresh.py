@@ -61,11 +61,10 @@ def load_refresh_preregistration(path: Path = REFRESH_PREREGISTRATION) -> Refres
     return RefreshPreregistration(**raw)
 
 
-def build_lineages(records: Iterable[dict], preregistration: RefreshPreregistration) -> dict[str, str]:
-    """Map eligible train items to connected components, by world and exact content."""
+def connected_lineages(records: Iterable[dict]) -> dict[str, str]:
+    """Map records to connected components by world and exact content."""
     parents: dict[str, str] = {}
     first_item: dict[tuple, str] = {}
-    covered: set[str] = set()
 
     def root(item_id: str) -> str:
         while item_id != parents[item_id]:
@@ -74,25 +73,34 @@ def build_lineages(records: Iterable[dict], preregistration: RefreshPreregistrat
         return item_id
 
     for record in records:
-        family = record["family"]
-        if record["split"] != TRAIN or family not in preregistration.floors:
-            continue
-        if record["variant"] not in preregistration.floors[family]:
-            raise ValueError(f"unexpected train variant for {family}: {record['variant']!r}")
-        covered.add(family)
         item_id = record["item_id"]
         parents[item_id] = item_id
         keys = (
-            ("world", family, TRAIN, int(record["seed"])),
+            ("world", record["family"], record["split"], int(record["seed"])),
             ("public", record["public_sha256"]),
             *(("file", digest) for digest in record.get("files_sha256", {}).values()),
         )
         for key in keys:
             left, right = sorted((root(item_id), root(first_item.setdefault(key, item_id))))
             parents[right] = left
+    return {item_id: root(item_id) for item_id in parents}
+
+
+def build_lineages(records: Iterable[dict], preregistration: RefreshPreregistration) -> dict[str, str]:
+    """Map eligible train items to their lineages and require every preregistered family."""
+    eligible = []
+    covered = set()
+    for record in records:
+        family = record["family"]
+        if record["split"] != TRAIN or family not in preregistration.floors:
+            continue
+        if record["variant"] not in preregistration.floors[family]:
+            raise ValueError(f"unexpected train variant for {family}: {record['variant']!r}")
+        covered.add(family)
+        eligible.append(record)
     if missing := preregistration.floors.keys() - covered:
         raise ValueError(f"refresh preregistration has no eligible train items for {', '.join(sorted(missing))}")
-    return {item_id: root(item_id) for item_id in parents}
+    return connected_lineages(eligible)
 
 
 def select_refresh_rows(
