@@ -99,3 +99,7 @@ def test_building_refuses_an_unconfined_grader_unless_allowed(episodes):
     path, manifests = episodes
     with pytest.raises(ValueError, match="unconfined"):
         build([path], manifests, grader_backend="local")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

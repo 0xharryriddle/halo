@@ -107,3 +107,7 @@ def test_two_completions_agree_on_visible_bytes_but_change_all_metrics(seed):
 
     twin = family.build(seed, CLEAN_TWIN)
     assert twin.truth.results == pytest.approx(completed_metrics(twin.files, start, end))
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

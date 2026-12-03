@@ -156,3 +156,7 @@ def test_a_grader_outage_voids_the_episode_instead_of_scoring_a_miss(split):
     trajectory, _ = _episode(env, row, reference, canonical_message(item))
     assert trajectory.info[EPISODE_INVALID_KEY] is True
     env.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

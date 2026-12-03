@@ -15,8 +15,6 @@ from tread_quant.items import CLEAN_TWIN, FINAL, TRAP
 from tread_quant.runner import LocalExecutor
 from tread_quant.selfcheck import admit
 
-pytestmark = pytest.mark.cpu
-
 SEEDS = (0, 4, 9)
 FOLD_COUNT = 4
 EMBARGO_DAYS = 2
@@ -163,3 +161,7 @@ def test_audited_endpoint_touches_and_first_post_embargo_day_keep_training_rows(
         assert item.truth.weights[rows.index(row), 0] == 0
     (safe_row,) = [row for row in second_fold if row.start == first_safe]
     assert item.truth.weights[rows.index(safe_row), 0] == 1  # An extra embargo day would drop this row.
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

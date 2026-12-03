@@ -96,3 +96,7 @@ def test_a_claim_is_one_strict_object_whose_numbers_may_be_null():
 def test_a_claim_that_breaks_the_contract_is_refused(message, reason):
     with pytest.raises(ContractError, match=reason):
         parse_claim(message, statuses=(COMPLETED, CANNOT_COMPUTE), kinds={"sharpe": NUMBER})
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

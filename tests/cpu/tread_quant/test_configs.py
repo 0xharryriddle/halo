@@ -35,3 +35,7 @@ def test_a_config_parses_through_the_sft_script(config):
 def test_a_config_sets_no_key_to_its_default(config):
     redundant = [key for key in noop_keys(parser_for("sft.py"), _load_yaml(str(config))) if key not in _INTENT_KEYS]
     assert redundant == []
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

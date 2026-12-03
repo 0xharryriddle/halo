@@ -82,3 +82,7 @@ def test_the_multiturn_template_trains_no_tool_call():
     marker = "<|start|>assistant<|channel|>final<|message|>"
     report = render_check([_row("I check the conventions first.")], GPT_OSS, MULTITURN, marker)
     assert {"call name not trained", "written program not trained"} <= set(report["problems"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
