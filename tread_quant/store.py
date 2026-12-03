@@ -75,6 +75,10 @@ class Manifest:
     def __contains__(self, item_id: object) -> bool:
         return item_id in self._records
 
+    def records(self) -> Iterator[dict[str, Any]]:
+        """Iterate over trusted records without rebuilding their items."""
+        return iter(self._records.values())
+
     def record(self, item_id: str) -> dict[str, Any]:
         try:
             return self._records[item_id]

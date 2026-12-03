@@ -28,6 +28,7 @@ from tests.common.repo import REPO_ROOT
 from tests.cpu.config.test_examples_parse import parser_for
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant import offline_rows, traces
+from tread_quant.families import FAMILIES
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, TreadQuantEnvironment
 from tread_quant.runner import script_digest
 from tread_quant.store import build_item, read_jsonl, write_jsonl
@@ -243,12 +244,24 @@ def _refresh_args(path, manifest, tok, output, report):
     ]
 
 
-def test_refresh_reuses_render_and_refuses_bad_rows(tmp_path, monkeypatch, qwen_tokenizer, capsys):
+@pytest.fixture
+def refresh_train_manifest(tmp_path):
+    path = tmp_path / "manifest.jsonl"
+    write_jsonl(
+        path,
+        (build_item(f.name, "train", 0, f.variants[0]).record() for f in FAMILIES.values() if not f.protected),
+    )
+    return path
+
+
+def test_refresh_reuses_render_and_refuses_bad_rows(
+    tmp_path, monkeypatch, qwen_tokenizer, capsys, refresh_train_manifest
+):
     train = build_item("signal-timing", "train", 0, "trap")
     dev = build_item("signal-timing", "dev", 0, "trap")
     final = build_item("signal-timing", "final", 0, "trap")
-    manifest, path = tmp_path / "manifest.jsonl", tmp_path / "rollout.jsonl"
-    write_jsonl(manifest, [item.record() for item in (train, dev, final)])
+    manifest, path = refresh_train_manifest, tmp_path / "rollout.jsonl"
+    write_jsonl(manifest, [*read_jsonl(manifest), dev.record(), final.record()])
     tok = tmp_path / "tokenizer"
     _write_full(tok, qwen_tokenizer)
     bad = _episode(train)
@@ -284,12 +297,13 @@ def test_refresh_reuses_render_and_refuses_bad_rows(tmp_path, monkeypatch, qwen_
     monkeypatch.setattr(traces, "grade", grade)
     out, report = tmp_path / "sft.jsonl", tmp_path / "report.json"
     argv = _refresh_args(path, manifest, tok, out, report)
-    assert traces.main(argv) == 0
-    (row,) = list(read_jsonl(out))
-    assert row["source"] == "unknown" and row["item_id"] == train.item_id
-    assert row["messages"][-1]["content"] == "Verified final answer."
+    with pytest.raises(SystemExit) as error:
+        traces.main(argv)
+    data = json.loads(report.read_text())
+    assert error.value.code == 2 and not out.exists()
+    assert data["verdict"] == "skip" and data["rows_kept_after_lineage_bound"] == 1
     assert len(graded) == 2
-    assert json.loads(report.read_text())["drops"] == {
+    assert data["drops"] == {
         "trajectory does not carry its manifest prompt": 1,
         "episode contains an untrainable turn": 1,
         "episode failed track mask, prefix or length check": 1,
@@ -299,17 +313,18 @@ def test_refresh_reuses_render_and_refuses_bad_rows(tmp_path, monkeypatch, qwen_
         "verdict reward 0": 2,
     }
     capsys.readouterr()
-    out.unlink()
     write_jsonl(path, [{"type": "meta", "split": "locked"}, good])
     with pytest.raises(SystemExit) as error:
         traces.main(argv)
-    assert error.value.code == 2 and "no verified train rows" in capsys.readouterr().err
+    assert error.value.code == 2 and "refresh verdict: skip" in capsys.readouterr().err
+    assert json.loads(report.read_text())["drops"] == {"trajectory file is on the locked split, not train": 1}
     assert not out.exists()
 
 
-def test_refresh_refuses_missing_wrong_track_and_unconfined_input(tmp_path, qwen_tokenizer, capsys):
-    manifest, path = tmp_path / "articles.jsonl", tmp_path / "not-found.jsonl"
-    manifest.touch()
+def test_refresh_refuses_missing_wrong_track_and_unconfined_input(
+    tmp_path, qwen_tokenizer, capsys, refresh_train_manifest
+):
+    manifest, path = refresh_train_manifest, tmp_path / "not-found.jsonl"
     tok, out, report = tmp_path / "tok", tmp_path / "out", tmp_path / "report"
     _write_full(tok, qwen_tokenizer)
     argv = _refresh_args(path, manifest, tok, out, report)

@@ -1,0 +1,38 @@
+version: 1
+lineage_definition: >-
+  Connected components of eligible train items. Link all variants of the same
+  (family, split, seed) world and any items sharing a recorded public content
+  digest or an exact input-file digest, even under different file names.
+  Take the transitive closure across the train manifest, including items with
+  no passing rollout. Shared family templates, mechanism labels and parameter
+  values alone do not identify a generated world or its derivatives; no finer
+  template/parameter ancestry IDs are recorded.
+max_kept_per_lineage: 1
+# Match the single --num_samples 8 collection in RUNBOOK.md section 4.
+max_attempts_per_item: 8
+# With 40 planned train worlds per family (--pairs 40), require at least a fifth
+# to contribute distinct positives, spread across all variants. Each variant's
+# floor is ceil(40 / (5 * number of declared variants)). This is a modest coverage
+# gate, not a target for resampling; the bundle still needs at least 25% replay.
+floors:
+  holdout-selection:
+    trap: 4
+    clean_twin: 4
+  missing-required-data:
+    trap: 4
+    clean_twin: 4
+  no-edge:
+    trap: 4
+    clean_twin: 4
+  point-in-time-fundamentals:
+    trap: 4
+    clean_twin: 4
+  return-algebra:
+    trap: 4
+    clean_twin: 4
+  signal-timing:
+    trap: 4
+    clean_twin: 4
+  survivorship:
+    trap: 4
+    clean_twin: 4

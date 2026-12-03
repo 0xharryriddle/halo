@@ -61,6 +61,12 @@ from tread_quant.families import get_family
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, grade_seed, tool_schemas
 from tread_quant.items import TRAIN
 from tread_quant.oracles import grade
+from tread_quant.refresh import (
+    REFRESH_PREREGISTRATION,
+    apply_refresh_gate,
+    build_lineages,
+    load_refresh_preregistration,
+)
 from tread_quant.runner import SCRIPT_NAME, script_digest
 from tread_quant.sandbox import build_executor
 from tread_quant.store import Manifest, StoreError, read_jsonl, write_jsonl
@@ -196,30 +202,33 @@ def _episodes(paths: Iterable[str | Path]) -> Iterator[tuple[str, dict[str, Any]
                 yield str(path), meta, record
 
 
-def build(
-    trajectories: list[str | Path],
-    manifests: list[str | Path],
+def _episode_item_id(record: dict[str, Any]) -> str | None:
+    item_id = (record.get("info") or {}).get(ITEM_KEY) or record.get("id")
+    return item_id if isinstance(item_id, str) else None
+
+
+def _build(
+    episodes: Iterable[tuple[str, dict[str, Any], dict[str, Any]]],
+    manifest: Manifest,
     *,
-    per_item: int = 2,
-    grader_backend: str = "bwrap",
+    per_item: int,
+    grader_backend: str,
     allow_unconfined_grader: bool = False,
     grader_timeout: float = 60.0,
     source: str | None = None,
     renderer: TraceRenderer | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Regrade train trajectories; with a renderer, require every row to pass the track's mask and prefix checks."""
     if per_item < 1:
         raise ValueError("--per-item must be positive")
     grader = build_executor(grader_backend)
     if not grader.confined and not allow_unconfined_grader:
         raise ValueError(f"grader backend {grader_backend!r} is unconfined; pass allow_unconfined_grader to use it")
-    manifest = Manifest.load(*manifests)
     tools = json.dumps(tool_schemas())
     drops: Counter[str] = Counter()
     kept_per_item: dict[str, set[str]] = defaultdict(set)
     rows: list[dict[str, Any]] = []
     seen = 0
-    for path, meta, record in _episodes(trajectories):
+    for path, meta, record in episodes:
         seen += 1
         if (split := meta.get("split")) is not None and split != TRAIN:
             drops[f"trajectory file is on the {split} split, not train"] += 1
@@ -227,13 +236,13 @@ def build(
         info = record.get("info") or {}
         verdict = info.get(VERDICT_KEY) or {}
         messages = record.get("messages") or []
-        item_id = info.get(ITEM_KEY) or record.get("id")
+        item_id = _episode_item_id(record)
         reason = _first_failure(record, info, verdict, messages)
-        if reason is None and not isinstance(item_id, str):
+        if reason is None and item_id is None:
             reason = "no item id"
         if reason is None and item_id not in manifest:
             reason = "item not in the given manifests"
-        if reason is not None or not isinstance(item_id, str):
+        if reason is not None or item_id is None:
             drops[reason or "no item id"] += 1
             continue
         try:
@@ -323,6 +332,65 @@ def build(
         "per_item_cap": per_item,
     }
     return rows, report
+
+
+def build(
+    trajectories: list[str | Path],
+    manifests: list[str | Path],
+    *,
+    per_item: int = 2,
+    grader_backend: str = "bwrap",
+    allow_unconfined_grader: bool = False,
+    grader_timeout: float = 60.0,
+    source: str | None = None,
+    renderer: TraceRenderer | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Regrade train trajectories; with a renderer, require every row to pass the track's mask and prefix checks."""
+    return _build(
+        _episodes(trajectories),
+        Manifest.load(*manifests),
+        per_item=per_item,
+        grader_backend=grader_backend,
+        allow_unconfined_grader=allow_unconfined_grader,
+        grader_timeout=grader_timeout,
+        source=source,
+        renderer=renderer,
+    )
+
+
+def _refresh(args: argparse.Namespace, renderer: TraceRenderer) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    preregistration = load_refresh_preregistration()
+    manifest = Manifest.load(*args.manifest)
+    lineages = build_lineages(manifest.records(), preregistration)
+    attempts = Counter(
+        item_id
+        for _, _, record in _episodes(args.trajectories)
+        if (item_id := _episode_item_id(record)) is not None and item_id in lineages
+    )
+    over_cap = {item_id: count for item_id, count in attempts.items() if count > preregistration.max_attempts_per_item}
+
+    def attempt_bounded_episodes():
+        observed: Counter[str] = Counter()
+        for entry in _episodes(args.trajectories):
+            item_id = _episode_item_id(entry[2])
+            if item_id is not None and item_id in lineages:
+                observed[item_id] += 1
+                if observed[item_id] > attempts[item_id]:
+                    raise ValueError("train trajectory inputs changed during refresh")
+                if item_id in over_cap:
+                    continue
+            yield entry
+        if observed != attempts:
+            raise ValueError("train trajectory inputs changed during refresh")
+
+    rows, report = _build(
+        attempt_bounded_episodes(), manifest, per_item=args.per_item, grader_backend=args.grader, renderer=renderer
+    )
+    if over_cap:
+        refused = sum(over_cap.values())
+        report["episodes_read"] += refused
+        report["drops"]["attempt cap exceeded for train item"] = refused
+    return apply_refresh_gate(rows, report, preregistration, lineages, over_cap)
 
 
 def _first_failure(record, info, verdict, messages) -> str | None:
@@ -690,25 +758,31 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sources = {Path(path).resolve(strict=True) for path in (*args.trajectories, *args.manifest)}
             output, report_path = (Path(path).resolve() for path in (args.out, args.report))
+            if args.command == "refresh":
+                sources.add(REFRESH_PREREGISTRATION.resolve())
             if output == report_path or {output, report_path} & sources:
                 raise ValueError("--out and --report must be distinct and not overwrite inputs")
-            renderer = None
             if args.command == "refresh":
+                if output.exists():
+                    raise ValueError("--out must name a new path for refresh rows")
                 spec = TRACKS[args.track]
                 tokenizer = str(Path(args.tokenizer).resolve(strict=True))
                 if detect_model_type(tokenizer) != spec.model_type:
                     raise ValueError(f"--tokenizer must be a local {spec.model_type} snapshot for {args.track}")
                 renderer = TraceRenderer(tokenizer, spec.chat_template, spec.marker, spec.packing, local_only=True)
-            rows, report = build(
-                args.trajectories,
-                args.manifest,
-                per_item=args.per_item,
-                grader_backend=args.grader,
-                allow_unconfined_grader=getattr(args, "allow_unconfined_grader", False),
-                source=getattr(args, "source", None),
-                renderer=renderer,
-            )
+                rows, report = _refresh(args, renderer)
+            else:
+                rows, report = build(
+                    args.trajectories,
+                    args.manifest,
+                    per_item=args.per_item,
+                    grader_backend=args.grader,
+                    allow_unconfined_grader=args.allow_unconfined_grader,
+                    source=args.source,
+                )
             report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            if report.get("verdict") == "skip":
+                raise ValueError(f"refresh verdict: skip; see {report_path}")
             if not rows:
                 raise ValueError(f"no verified train rows survived; see {report_path}")
             write_jsonl(output, rows)
