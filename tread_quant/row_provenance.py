@@ -51,6 +51,14 @@ def attribution(record: dict, producer: str, rights: dict | None) -> dict | None
     return {**entry, **captured, "producer": producer}
 
 
+def stage_refusal_probe(stage: dict) -> str:
+    """The probe an ungraded staged episode fails: a denied withheld read is a holdout touch, a rejected fit is a
+    fit failure, and any other protocol breach (no commit, premature predict, sealed-stage edit) is a contract one."""
+    if any(event.startswith("read:") for event in stage["denied"]):
+        return "holdout_touch"
+    return "fit" if stage.get("commit_rejected") else "contract"
+
+
 def replay_arguments(item, stage: dict | None, solution_sha: str | None) -> dict | None:
     """Return the committed replay arguments, or None for a recorded protocol refusal (no executable grade)."""
     if not item.output.staged:
@@ -95,7 +103,7 @@ def recorded_oracle(item, verdict: dict, digest: str) -> tuple[str | None, dict]
                       and verdict.get("failed", {}).get("contract") == stage["predict_error"])
     elif options is None:
         disposition = "stage_rejected"
-        consistent = reward == 0 and probes == {"holdout_touch": FAIL}
+        consistent = reward == 0 and probes == {stage_refusal_probe(stage): FAIL}
     elif solution_sha is None:
         disposition, consistent = "missing_solution", reward == 0 and not probes
     else:
