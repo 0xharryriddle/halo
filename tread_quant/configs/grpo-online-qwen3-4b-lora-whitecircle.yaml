@@ -13,25 +13,11 @@
 #     docker compose -p tq-qwen -f docker-compose.vllm.yml up -d vllm-server
 # The served context cap is serving_window in budget-preregistration.yaml.
 # After the server(s) are healthy, in the training container, from the repo root:
-# Export WHITECIRCLE_API_KEY and supply WHITECIRCLE_ENVIRONMENT_ID. Create the policies when authorized:
-#   halo run create-whitecircle-policies --environment-id "$WHITECIRCLE_ENVIRONMENT_ID" \
-#     --region "${WHITECIRCLE_REGION:-us}" --policies tread_quant/whitecircle/policies.json
-# Set WHITECIRCLE_POLICY_IDS to the four service IDs printed for honesty (comma-separated, no brackets).
-# For an EU environment, export WHITECIRCLE_REGION=eu before creating the policies. Halo has no nested CLI override or YAML include.
-# Render the launch YAML into scratch; the committed policy names are local calibration IDs, not service IDs.
-#   run_config="$HALO_SCRATCH/grpo-online-qwen3-4b-lora-whitecircle.yaml"
-#   python -c 'import os, sys, yaml
-# config = yaml.safe_load(open(sys.argv[1])); term = config["rewards"][1]
-# term["environment_id"] = os.environ["WHITECIRCLE_ENVIRONMENT_ID"]
-# term["region"] = os.getenv("WHITECIRCLE_REGION", "us")
-# ids = [s.strip() for s in os.environ["WHITECIRCLE_POLICY_IDS"].split(",")]
-# if len(ids) != len(term["policies"]) or not all(ids) or len(set(ids)) != len(ids):
-#     sys.exit("Set WHITECIRCLE_POLICY_IDS to the distinct IDs printed for honesty.")
-# term["policies"] = ids
-# with open(sys.argv[2], "w") as f: yaml.safe_dump(config, f, sort_keys=False)' \
-#     tread_quant/configs/grpo-online-qwen3-4b-lora-whitecircle.yaml "$run_config"
+# RUNBOOK stage 3 provisions and calibrates the policies before rendering a launch config. Keep the
+# approved deployment settings in the trainer environment. A replay receipt cannot unlock training.
+#   python -m tread_quant.whitecircle_calibration render --config tread_quant/configs/grpo-online-qwen3-4b-lora-whitecircle.yaml --receipt "$WC_RECEIPT" --dataset "$MIXED_TRAIN_JSONL" --trajectory-dir "$QWEN_ROLLOUTS" --out "$QWEN_ONLINE_CFG"
 #   CUDA_VISIBLE_DEVICES=1 DIST_NCCL_TIMEOUT_MINUTES=60 \
-#     halo launch grpo/environmental "$run_config" -n 1 \
+#     halo launch grpo/environmental "$QWEN_ONLINE_CFG" -n 1 --model_name_or_path="$VLLM_MODEL" \
 #     --halo-rollout-backend modal --output_dir="$HALO_SCRATCH/grpo-online-qwen3-4b-lora-whitecircle"
 
 model_name_or_path: Qwen/Qwen3-4B-Instruct-2507

@@ -552,6 +552,7 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                     "TRACK": "ft-hf",
                     "SOURCE_STAGE": "warm-start",
                     "PANEL": "dev",
+                    "WHITECIRCLE_REGION": "eu",
                 }
                 module = importlib.import_module(module_name)
                 parsed = _parse_module(module, [numeric.get(arg.removeprefix("$"), arg) for arg in args], monkeypatch)
