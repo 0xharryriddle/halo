@@ -293,7 +293,7 @@ def _build(
             "item_id": item_id,
             "family": item.family,
             "variant": item.variant,
-            "source": source or str(meta.get("model") or meta.get("served_model") or "unknown"),
+            "source": source or str(meta.get("source") or meta.get("model") or meta.get("served_model") or "unknown"),
             "solution_sha256": digest,
             "trace_sha256": hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).hexdigest(),
             "lineage": {
@@ -302,6 +302,8 @@ def _build(
                 "sample": record.get("sample_index"),
             },
         }
+        if "attribution" in record:
+            row["attribution"] = record["attribution"]
         if renderer is not None:
             try:
                 checked = render_check(
