@@ -389,6 +389,10 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         verdict = trajectory.info.get(VERDICT_KEY) or {}
         probes = verdict.get("probes") or {}
         metrics[SOLVE_RATE_KEY] = float(verdict.get("reward", 0) == 1)
+        # Turn- and token-cap ends train at 0.0 like any miss, so a policy can trade them for early wrong submissions.
+        metrics["outcome/wrong_final_answer"] = float(
+            bool(trajectory.info.get(COMPLETED_KEY)) and verdict.get("reward", 0) != 1
+        )
         metrics["outcome/solution_graded"] = float(bool(probes))
         metrics["outcome/look_ahead_witnessed"] = float(probes.get("future_perturbation") == FAIL)
         for name in PROBES:

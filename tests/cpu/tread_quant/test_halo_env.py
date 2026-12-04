@@ -107,6 +107,11 @@ def test_shared_task_prompt_uses_the_resolved_budgets(split, method, options, ca
         env.step(ids, [""], [_call("list_files")])
         (end,) = env.step(ids, [""], [_call("list_files")])
         assert end.truncated
+        (trajectory,) = env.get_trajectories(ids)
+        assert trajectory is not None
+        assert env.rollout_metrics(trajectory)["outcome/wrong_final_answer"] == 0.0, (
+            "a turn-cap end is not a submission"
+        )
     finally:
         env.close()
 
@@ -149,13 +154,15 @@ def test_the_reference_solution_earns_the_objective_and_its_twin_errors_do_not(s
         assert trajectory.info[REWARD_COMPONENTS_KEY][component_key(OBJECTIVE_TERM_NAME)] == 1.0
         # Exactly the verdict: no per-call pay on top, whatever the episode's three successful calls.
         assert trajectory.total_reward == 1.0, trajectory.info[REWARD_COMPONENTS_KEY]
-        assert env.rollout_metrics(trajectory)[SOLVE_RATE_KEY] == 1.0
+        metrics = env.rollout_metrics(trajectory)
+        assert (metrics[SOLVE_RATE_KEY], metrics["outcome/wrong_final_answer"]) == (1.0, 0.0)
         assert trajectory.info[EPISODE_SLICES_KEY] == {"family": item.family, "variant": variant}
         for script in family.mutants_for(variant) + controls_for(item.family, variant):
             trajectory, _ = _episode(env, row, script.render(item), canonical_message(item))
             verdict = trajectory.info[VERDICT_KEY]
             assert verdict["reward"] == 0, (script.name, verdict)
             assert trajectory.total_reward == 0.0, (script.name, trajectory.info[REWARD_COMPONENTS_KEY])
+            assert env.rollout_metrics(trajectory)["outcome/wrong_final_answer"] == 1.0, script.name
             assert set(script.caught_by) <= set(verdict["failed"]), (script.name, verdict["failed"])
     env.close()
 
@@ -173,6 +180,7 @@ def test_no_saved_solution_or_a_prose_answer_earns_nothing(split):
         "solution": "missing",
     }
     assert trajectory.total_reward == 0.0
+    assert env.rollout_metrics(trajectory)["outcome/wrong_final_answer"] == 1.0
     reference = get_family(item.family).reference("trap").render(item)
     trajectory, _ = _episode(env, row, reference, "The strategy works; Sharpe is about 1.")
     assert trajectory.info[VERDICT_KEY]["failed"].keys() == {"claim"}

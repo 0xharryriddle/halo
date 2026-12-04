@@ -60,7 +60,7 @@ The oracles (`tread_quant/oracles.py`) settle the episode into an objective of e
 - `holdout_touch`: for a staged task, redrawing only the test period must not change the committed choice.
 - `claim`: the final message is exactly one typed JSON claim that agrees with the truth.
 
-An episode that never finished with a final answer grades 0, and so does one with no `solution.py` in the workspace. A grader infrastructure failure marks the episode invalid, which takes it out of the group baseline instead of training it as a miss. The per-episode verdict is recorded under `tread_quant_verdict`: the probe statuses, the failure details, the look-ahead witness status and the variant. The model never sees it. Each episode is stamped with its `family` and `variant` slices, so the trainer and the eval split every metric by them. Rollout metrics add `outcome/solve_rate`, `outcome/solution_graded`, `outcome/look_ahead_witnessed` and `outcome/probe_<name>_fail`.
+An episode that never finished with a final answer grades 0, and so does one with no `solution.py` in the workspace. A grader infrastructure failure marks the episode invalid, which takes it out of the group baseline instead of training it as a miss. The per-episode verdict is recorded under `tread_quant_verdict`: the probe statuses, the failure details, the look-ahead witness status and the variant. The model never sees it. Each episode is stamped with its `family` and `variant` slices, so the trainer and the eval split every metric by them. Rollout metrics add `outcome/solve_rate`, `outcome/wrong_final_answer` (finished with a final answer the oracle failed), `outcome/solution_graded`, `outcome/look_ahead_witnessed` and `outcome/probe_<name>_fail`.
 
 ## Dataset
 
