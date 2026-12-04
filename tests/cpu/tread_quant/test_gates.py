@@ -1,13 +1,16 @@
 import json
 from datetime import UTC, datetime
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
 
+from scripts.tread import eval_matrix, modal_app
 from tread_quant import gates
 from tread_quant.gate_panels import pair_summary
 from tread_quant.gate_policy import file_sha256, load_policy
 from tread_quant.gates import main
+from tread_quant.halo_env import SYSTEM_PROMPT
 
 pytestmark = pytest.mark.cpu
 TRACK = "ft-hf"
@@ -139,7 +142,7 @@ def _trajectories(summary, manifest, seed, arms, *, witness=False):
             "max_turns": 6,
             "model": models.get(name, "openai/gpt-oss-120b"),
             "env_kwargs": {"manifest": str(manifest)},
-            "rollout": {"model_name": name},
+            "rollout": {"model_name": models.get(name, "openai/gpt-oss-120b")},
             "system_prompt": "Task",
             "tools": [],
         }
@@ -210,6 +213,108 @@ def test_pair_summary_joins_matched_native_trajectory_rows(tmp_path, capsys):
     assert rc == 0 and report["metrics"]["effect"]["n_pairs"] == 20
     manifest.write_text(manifest.read_text() + "\n")
     assert _gate("teacher", tmp_path, capsys, ["--eval", summary, "--manifest", manifest])[0] == 2
+
+
+def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp_path, monkeypatch):
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    manifest = _manifest(remote / "dev.manifest.jsonl", 1)
+    local = tmp_path / "admitted.jsonl"
+    local.write_bytes(manifest.read_bytes())
+    dataset = remote / "dev.jsonl"
+    dataset.write_text('{"item_id":"0-trap"}\n{"item_id":"0-clean_twin"}\n')
+    method = eval_matrix.ROOT / eval_matrix.METHODOLOGY_FILE
+    model = "Qwen/Qwen3-4B-Instruct-2507"
+
+    # Stand in only for the external Halo evaluator. The launcher publishes the real receipts.
+    def evaluate(argv, *, env, check):
+        option = eval_matrix.option
+        kwargs = json.loads(option(argv, "--env_kwargs"))
+        system = SYSTEM_PROMPT
+        if "-c" in argv:
+            system += "\n\n" + Path(argv[3]).read_text()
+            kwargs["system_prompt"] = system
+        seed = json.loads(env[eval_matrix.EXTRA_BODY_VARIABLE])["seed"]
+        alias = option(argv, "--model")
+        rows = [{"type": "meta", "env_type": "tread_quant", "split": option(argv, "--split"), "num_samples": 1,
+                 "max_turns": 6, "model": alias, "rollout": {"model_name": alias}, "env_kwargs": kwargs,
+                 "system_prompt": system, "tools": [], "dataset": option(argv, "--dataset")}]
+        for line in Path(kwargs["manifest"]).read_text().splitlines():
+            item = json.loads(line)
+            rows.append({"type": "episode", "sample_index": 0, "id": item["item_id"], "success": False,
+                         "info": {"tread_quant_item_id": item["item_id"]}, "index": seed})
+        path = Path(option(argv, "--save_trajectories"))
+        assert not (path.parent / "arm.json").exists()
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    monkeypatch.setattr(modal_app.subprocess, "run", evaluate)
+    arms = []
+    for role, prompt in (("raw-base", None), ("prompted-base", str(method))):
+        job = modal_app.build_spec("eval", gpu="H100", gpus=1, commit="a" * 40, output_name=role,
+                                   model=model, family="qwen", dataset=str(dataset), manifest=str(manifest),
+                                   prompt=prompt, sandbox_secret="sandbox", vllm_secret="server")
+        output = remote / role
+        output.mkdir()
+        job["output"] = str(output)
+        _json(output / "launch.json", {**job, "snapshot_sha256": "b" * 64})
+        modal_app._run_eval(job, "https://unused.invalid", output)
+        moved = output.rename(tmp_path / f"download-{len(arms)}")
+        arms.append([role, model, str(moved)])
+    manifest.unlink()
+    result = tmp_path / "paired.json"
+    pair_summary(local, [0], arms, result)
+    assert [(a["model"], a["prompt_sha256"]) for a in json.loads(result.read_text())["arms"]] == [
+        (model, None), (model, eval_matrix.METHODOLOGY_SHA256)
+    ]
+
+    target = Path(arms[1][2])
+    arm_file = target / "arm.json"
+    seed_file = target / "seed-0.jsonl"
+    arm = json.loads(arm_file.read_text())
+    assert arm["model_revision"] == eval_matrix.BASE_REVISIONS[model]
+    launch_file = target / "launch.json"
+    launch = json.loads(launch_file.read_bytes())
+    for key, other in (("commit", "c" * 40), ("snapshot_sha256", "d" * 64), ("gpu", "H200"),
+                       ("server_image", "different-engine"), ("image", "different-evaluator"), ("max_workers", 1)):
+        _json(launch_file, {**launch, key: other})
+        _json(arm_file, {**arm, "launch_sha256": file_sha256(launch_file)})
+        with pytest.raises(ValueError, match=key):
+            pair_summary(local, [0], arms, result)
+    snapshot = str(remote / "models--Qwen--base" / "snapshots" / ("e" * 40))
+    _json(launch_file, {**launch, "model": snapshot, "server_argv": eval_matrix.build_vllm_command(
+        snapshot, "qwen", port=8000, host="0.0.0.0")})
+    staged = {**arm, "model": snapshot, "model_revision": None, "launch_sha256": file_sha256(launch_file)}
+    for pin in (None, "f" * 40):
+        _json(arm_file, {**staged, "checkpoint_pin": pin})
+        with pytest.raises(ValueError, match="checkpoint pin"):
+            pair_summary(local, [0], [["prompted-base", snapshot, str(target)]], result)
+    _json(launch_file, launch)
+    _json(arm_file, arm)
+    with pytest.raises(ValueError):
+        pair_summary(local, [0], [arms[0], ["prompted-base", eval_matrix.SERVED_MODEL, str(target)]], result)
+    for field, wrong in (("model", "other/checkpoint"), ("served_model", "other-alias"), ("prompt_sha256", "1" * 64)):
+        _json(arm_file, {**arm, field: wrong})
+        with pytest.raises(ValueError):
+            pair_summary(local, [0], arms, result)
+    _json(arm_file, arm)
+    original = seed_file.read_text()
+    seed_file.write_text(original + "\n")
+    with pytest.raises(ValueError):
+        pair_summary(local, [0], arms, result)
+    header, body = original.split("\n", 1)
+    for field, wrong in (("rollout", {"model_name": model}), ("system_prompt", SYSTEM_PROMPT + "\n\nother")):
+        changed = {**json.loads(header), field: wrong}
+        if field == "system_prompt":
+            changed["env_kwargs"][field] = wrong
+        seed_file.write_text(json.dumps(changed) + "\n" + body)
+        _json(arm_file, {**arm, "trajectories": {**arm["trajectories"], "0": file_sha256(seed_file)}})
+        with pytest.raises(ValueError):
+            pair_summary(local, [0], arms, result)
+    seed_file.write_text(original)
+    _json(arm_file, arm)
+    local.write_bytes(local.read_bytes() + b"\n")
+    with pytest.raises(ValueError):
+        pair_summary(local, [0], arms, result)
 
 
 @pytest.mark.parametrize(("gain", "ci", "code"), [(12, (0.11, 0.35), 0), (12, (0.10, 0.35), 1), (2, (-0.04, 0.09), 2)])

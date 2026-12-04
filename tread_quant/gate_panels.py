@@ -1,12 +1,18 @@
 """Read complete matched dev panels without changing the evaluate-and-score path."""
 
+import hashlib
 import math
+import re
 from collections import Counter
 from fractions import Fraction
 from pathlib import Path
 
+from scripts.tread.eval_matrix import METHODOLOGY_SHA256, RECEIPT_FILE, SERVED_MODEL, require_commit
+from scripts.tread.modal_app import ARM_SCHEMA, declared_model_revision, eval_launch_binding
+from tread_quant.contract import parse_json_object
 from tread_quant.evalsum import load_eval_episodes, load_eval_items, save_summary, summarize
 from tread_quant.gate_policy import file_sha256, read_object, write_receipt
+from tread_quant.halo_env import SYSTEM_PROMPT
 from tread_quant.refresh import connected_lineages
 from tread_quant.store import read_jsonl
 
@@ -149,21 +155,71 @@ class Panel:
         return results
 
 
+def _modal_arm(source: Path, model: str, seeds: list[int], manifest_digest: str, context: dict) -> tuple[dict, str]:
+    arm_path, launch_path = source / "arm.json", source / "launch.json"
+    arm_bytes, launch_bytes = arm_path.read_bytes(), launch_path.read_bytes()
+    arm = parse_json_object(arm_bytes.decode(), str(arm_path))
+    launch = parse_json_object(launch_bytes.decode(), str(launch_path))
+    if arm.get("schema") != ARM_SCHEMA or arm.get("launch_sha256") != hashlib.sha256(launch_bytes).hexdigest():
+        raise ValueError(f"{source}: missing or changed completed Modal arm or launch receipt")
+    require_commit(launch["commit"])
+    if not re.fullmatch(r"[0-9a-f]{64}", launch.get("snapshot_sha256", "")):
+        raise ValueError(f"{source}: expected the recorded Modal launch, not a preview")
+    binding = eval_launch_binding(launch)
+    scheduled = require_seeds(arm["seeds"])
+    if any(arm[key] != value for key, value in binding.items()) or arm["model"] != model or arm["split"] != "dev":
+        raise ValueError(f"{source}: checkpoint, served alias, split, family or seeds disagree with the launch")
+    pin = arm["checkpoint_pin"]
+    expected_pin = declared_model_revision(model)
+    if (
+        not isinstance(pin, str)
+        or not re.fullmatch(r"[0-9a-f]{40}|tree-sha256:[0-9a-f]{64}", pin)
+        or (expected_pin is not None and pin != expected_pin)
+    ):
+        raise ValueError(f"{source}: missing or inconsistent checkpoint pin")
+    if (
+        not isinstance(scheduled, list) or require_seeds(launch["seeds"]) != scheduled
+        or not set(seeds) <= set(scheduled)
+        or not isinstance(arm["trajectories"], dict) or arm["trajectories"].keys() != {str(seed) for seed in scheduled}
+        or {p.name for p in source.glob("seed-*.jsonl")} != {f"seed-{seed}.jsonl" for seed in scheduled}
+        or (launch["prompt"] is None) != (arm["prompt_sha256"] is None)
+        or not isinstance(arm["manifest"], str) or not arm["manifest"] or arm["manifest_sha256"] != manifest_digest
+    ):
+        raise ValueError(f"{source}: checkpoint, manifest, prompt or seeds disagree with the completed Modal run")
+    for key in (
+        "commit", "snapshot_sha256", "dirty", "image", "server_image", "gpu", "cwd", "env", "server_env",
+        "seeds", "max_workers", "keep_reasoning",
+    ):
+        if context.setdefault(key, launch[key]) != launch[key]:
+            raise ValueError(f"{source}: Modal execution contexts differ at {key}")
+    return arm, hashlib.sha256(arm_bytes).hexdigest()
+
+
 def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output: Path) -> None:
     """Use the same scoring code with directories already run by Halo eval_env.py."""
     seeds = require_seeds(seeds)
-    items = load_eval_items([manifest], "dev")
+    arm_receipts, checkpoints, families, modal_context = {}, {}, set(), {}
     manifest_digest = file_sha256(manifest)
     descriptors, trajectories, evidence = [], {}, {}
-    common = system_prompt = None
+    common = None
     for name, model, directory in arms:
         if not name or Path(name).name != name or name in evidence:
             raise ValueError("arm names must be distinct simple path components")
         source = Path(directory).resolve(strict=True)
-        plan_path = source.parent / "eval-plan.json"
-        plan = read_object(plan_path) if plan_path.is_file() else None
-        prompt = None
-        if plan is not None:
+        plan_path = source.parent / RECEIPT_FILE
+        portable = (source / "arm.json").exists() or (source / "launch.json").exists()
+        receipt, prompt, alias = None, None, model
+        if portable:
+            if plan_path.exists() or (source / RECEIPT_FILE).exists():
+                raise ValueError(f"{source}: ambiguous Modal and matrix receipts")
+            receipt, digest = _modal_arm(source, model, seeds, manifest_digest, modal_context)
+            arm_receipts[name] = {"path": str(source / "arm.json"), "sha256": digest}
+            prompt, alias = receipt["prompt_sha256"], receipt["served_model"]
+            families.add(receipt["family"])
+            if checkpoints.setdefault(model, receipt["checkpoint_pin"]) != receipt["checkpoint_pin"]:
+                raise ValueError(f"{source}: the same named checkpoint has different pins across Modal runs")
+        elif plan_path.is_file():
+            plan = read_object(plan_path)
             planned = [a for a in plan["arms"] if a["name"] == source.name]
             if (
                 len(planned) != 1
@@ -173,32 +229,58 @@ def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output
                 or file_sha256(Path(plan["manifest"])) != manifest_digest
             ):
                 raise ValueError(f"{source}: arm, model, seeds or manifest disagree with the eval plan")
-            prompt = planned[0]["prompt_sha256"]
-        if (name == PROMPTED) != bool(prompt):
+            prompt, alias = planned[0]["prompt_sha256"], SERVED_MODEL
+            families.add(plan["family"])
+        elif model == SERVED_MODEL:
+            raise ValueError(f"{source}: the shared serving alias does not identify a checkpoint without a receipt")
+        if prompt != (METHODOLOGY_SHA256 if name == PROMPTED else None):
             raise ValueError(f"{source}: only the frozen prompted base may carry a methodology prompt")
         descriptors.append({"name": name, "model": model, "prompt_sha256": prompt})
         evidence[name] = {}
-        for seed in seeds:
+        for seed in (receipt["seeds"] if receipt else seeds):
             path = (source / f"seed-{seed}.jsonl").resolve(strict=True)
-            meta, _ = load_eval_episodes(path, items, "dev")
-            if plan is None and meta["model"] != model:
-                raise ValueError(f"{path}: trajectory model differs from the named model")
-            if file_sha256(Path(meta["env_kwargs"]["manifest"])) != manifest_digest:
+            digest = file_sha256(path)
+            with path.open(encoding="utf-8") as stream:
+                meta = parse_json_object(next((line for line in stream if line.strip()), None), str(path))
+            env, rollout = meta["env_kwargs"], meta["rollout"]
+            if not isinstance(env, dict) or not isinstance(rollout, dict) or not isinstance(meta["system_prompt"], str):
+                raise ValueError(f"{path}: expected Halo environment, rollout and system prompt metadata")
+            remote_manifest = env.pop("manifest")
+            rollout_model = rollout.pop("model_name", None if alias == SERVED_MODEL else alias)
+            if meta["model"] != alias or rollout_model != alias:
+                raise ValueError(f"{path}: trajectory does not name the expected served model")
+            effective = meta["system_prompt"]
+            if receipt:
+                if digest != receipt["trajectories"][str(seed)] or remote_manifest != receipt["manifest"]:
+                    raise ValueError(f"{path}: trajectory bytes or recorded manifest disagree with the Modal receipt")
+                if (meta["type"], meta["env_type"], meta["split"], meta["num_samples"]) != (
+                    "meta", "tread_quant", receipt["split"], 1
+                ) or type(meta["num_samples"]) is not int:
+                    raise ValueError(f"{path}: unexpected Modal evaluation header")
+            elif file_sha256(Path(remote_manifest)) != manifest_digest:
                 raise ValueError(f"{path}: trajectory manifest differs from the admitted dev manifest")
-            if name != PROMPTED:
-                if system_prompt is None:
-                    system_prompt = meta["system_prompt"]
-                elif meta["system_prompt"] != system_prompt:
-                    raise ValueError(f"{path}: the raw system prompt is not matched")
-            env = {k: v for k, v in meta["env_kwargs"].items() if k != "manifest"}
-            rollout = {k: v for k, v in meta["rollout"].items() if k != "model_name"}
-            settings = (meta["max_turns"], meta["tools"], rollout, env)
+            if name != PROMPTED and alias == SERVED_MODEL and effective != SYSTEM_PROMPT:
+                raise ValueError(f"{path}: unexpected raw system prompt")
+            if env.pop("system_prompt", None if name == PROMPTED else effective) != effective:
+                raise ValueError(f"{path}: effective and configured system prompts disagree")
+            if name == PROMPTED:
+                prefix = SYSTEM_PROMPT + "\n\n"
+                if not effective.startswith(prefix) or (
+                    hashlib.sha256(effective[len(prefix):].encode()).hexdigest() != METHODOLOGY_SHA256
+                ):
+                    raise ValueError(f"{path}: system prompt does not append the frozen methodology")
+                effective = SYSTEM_PROMPT
+            settings = (meta["max_turns"], meta["tools"], rollout, env, effective)
             if common is None:
                 common = settings
             elif settings != common:
                 raise ValueError(f"{path}: evaluator budgets, tools or environment are not matched")
-            trajectories[name, seed] = path
-            evidence[name][str(seed)] = {"path": str(path), "sha256": file_sha256(path)}
+            if seed in seeds:
+                trajectories[name, seed] = path
+                evidence[name][str(seed)] = {"path": str(path), "sha256": digest}
+    models = {arm["name"]: arm["model"] for arm in descriptors}
+    if len(families) > 1 or (RAW in models and PROMPTED in models and models[RAW] != models[PROMPTED]):
+        raise ValueError("model families differ or raw and prompted bases are not the same checkpoint")
     if len(set(trajectories.values())) != len(trajectories):
         raise ValueError("each arm and seed needs its own scored trajectory file")
     save_summary(output, summarize(trajectories, arms=descriptors, split="dev", seeds=seeds, manifests=[manifest]))
@@ -209,5 +291,6 @@ def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output
             "summary_sha256": file_sha256(output),
             "manifest_sha256": manifest_digest,
             "trajectories": evidence,
+            "arm_receipts": arm_receipts,
         },
     )

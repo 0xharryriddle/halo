@@ -38,6 +38,7 @@ from tread_quant.families import get_family
 from tread_quant.items import TRAIN, Item
 from tread_quant.oracle_provenance import oracle_digest
 from tread_quant.oracles import FAIL, PROBES, Grade, grade, grade_seed
+from tread_quant.row_provenance import stage_refusal_probe
 from tread_quant.runner import MAX_SCRIPT_BYTES, SCRIPT_NAME, Executor, script_digest
 from tread_quant.sandbox import BwrapExecutor, HaloSandboxExecutor, build_executor
 from tread_quant.stages import StagedWorkspace
@@ -376,10 +377,11 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
             )
             return EpisodeGrade(0.0)
         if item.output.staged and (not verdict["stage"]["committed"] or verdict["stage"]["denied"]):
+            probe = stage_refusal_probe(verdict["stage"])
             verdict.update(
                 solution=script_digest(script) if script is not None else "missing",
-                probes={"holdout_touch": FAIL},
-                failed={"holdout_touch": "missing fit commit or denied stage operation"},
+                probes={probe: FAIL},
+                failed={probe: "missing fit commit or denied stage operation"},
             )
             return EpisodeGrade(0.0)
         if script is None:

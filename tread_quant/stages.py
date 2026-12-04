@@ -143,6 +143,7 @@ class StagedWorkspace(SandboxSession):
             failure = self._failure(run)
             self.receipt["predict_error"] = failure[:500]
             return failure
+        self.receipt.pop("predict_error", None)
         self.outputs = {f"{OUT_DIR}/{p}": text for p, text in run.outputs.items()}
         self.receipt["predict_output_sha256"] = {p: script_digest(t) for p, t in self.outputs.items()}
         return f"Prediction used the sealed fit.\nout/ now holds: {', '.join(sorted(self.outputs)) or 'nothing'}"
