@@ -61,7 +61,7 @@ HF_HUB_OFFLINE=1 python -m scripts.tread.export_checkpoint --track ft-gpt-oss --
 HF_HUB_OFFLINE=1 python -m scripts.tread.export_checkpoint --track ft-hf --checkpoint "$QWEN_SFT_CKPT" --base Qwen/Qwen3-4B-Instruct-2507 --base-revision "$QWEN_REV" --out "$HALO_SCRATCH/qwen-sft-merged"
 ```
 
-Stop on failed mask/prefix checks, non-finite loss, no supervised tokens, a torn checkpoint or an export mismatch. Inspect `log/run.log` and `checkpoint-N/trainer_state.json` under the training output; on Modal that root is `/outputs/<output-name>/training` (the parent holds `launch.json`). Mount or copy the merged artifacts intact; do not edit weights at a recorded path after using it as a LoRA base. CP, quantized export, `merge_models.py` (weight-space interpolation) and `export_engine_adapter.py` (engine adapter format) are not part of this pipeline.
+Stop on failed mask/prefix checks, non-finite loss, no supervised tokens, a torn checkpoint or an export mismatch. Inspect `log/run.log` and `checkpoint-N/trainer_state.json` under the training output; on Modal that root is `/outputs/<output-name>/training` (the parent holds `launch.json`). Mount or copy the merged artifacts intact; do not edit weights at a recorded path after using it as a LoRA base. CP, quantized export and `export_engine_adapter.py` (engine adapter format) are not part of this pipeline; weight-space interpolation runs only through `scripts.tread.weight_space_merge` after a dev retention breach (stage 5).
 
 ### GPT-OSS same-precision baseline
 
@@ -73,6 +73,40 @@ HF_HUB_OFFLINE=1 python -m scripts.tread.convert_gpt_oss_bf16 --verify "$HALO_SC
 ```
 
 Use this untrained BF16 checkpoint only for the same-precision control or a base-only weight-sync check. It does not replace the official MXFP4 raw or prompted baseline, the merged SFT starting point, or organizer approval of the lineage. Do not substitute a mirror or override the revision for this control.
+
+### Baseline, teacher and warm-start decisions
+
+Use the admitted dev manifest for this track only. Before SFT, the stage-5 matrix can use the same pinned `$BASE_MODEL` as `--base-model` and `--trained-model`: the third arm is a raw A/A control, not a fitted checkpoint. Set `$BASE_DEV_MATRIX` to that output. Save one receipt per track; status `hold` (exit 1) or `block` (exit 2) is not permission to advance. The [frozen gate policy](configs/gates-preregistration.yaml) defines the boundaries. The baseline verdict concerns raw dev traps only, separate from the stage-3 train-only pilot.
+
+```bash
+python -m tread_quant.gates headroom --track "$TRACK" --eval "$BASE_DEV_MATRIX/eval_summary.json" --manifest "$DEV_DATA/dev.manifest.jsonl" --out "$HEADROOM_DECISION"
+```
+
+**Teacher screen, before stage-1 train-only collection. Spend-gated:** after the Implementation Complete and live baseline gates, require the owner's explicit authorization, a dedicated provider-enforced hard spend cap and the approved teacher endpoint revision. `eval_env.py` does not cap dollars; do not run this command without the external cap. Use the recorded raw-base `--env_kwargs` (`$RAW_ENV_KWARGS`) and `eval-contract.yaml` for the same track and manifest. Set `$SEED_EXTRA` to `,"stop_token_ids":[200012]` for gpt-oss and to empty for Qwen, matching the raw eval. Do not turn on shell tracing, publish dev traces or rerun against loosened budgets if the endpoint rejects the matched request.
+
+```bash
+(
+    unset VLLM_API_KEY
+    : "${NEBIUS_API_KEY:?Load the approved teacher credential without printing it}"
+    mkdir -p "$TEACHER_DEV"
+    for seed in 0 1 2; do
+        OPENAI_API_KEY="$NEBIUS_API_KEY" HALO_EVAL_EXTRA_BODY="{\"seed\":$seed${SEED_EXTRA:-}}" \
+          python scripts/environments/inference/eval_env.py --env_type tread_quant --dataset "$DEV_DATA/dev.jsonl" --split dev --id_field item_id --context_fields item_id --env_kwargs "$RAW_ENV_KWARGS" --training_config "$BASE_DEV_MATRIX/eval-contract.yaml" --max_turns 6 --num_examples 0 --num_samples 1 --max_workers 1 --model openai/gpt-oss-120b --base_url https://api.tokenfactory.nebius.com/v1/ --keep_reasoning --save_trajectories "$TEACHER_DEV/seed-$seed.jsonl" || exit
+    done
+) && python -m tread_quant.gates pair-summary --manifest "$DEV_DATA/dev.manifest.jsonl" --seed 0 --seed 1 --seed 2 --arm raw-base "$BASE_MODEL" "$BASE_DEV_MATRIX/raw-base" --arm teacher openai/gpt-oss-120b "$TEACHER_DEV" --out "$TEACHER_DEV/eval_summary.json"
+python -m tread_quant.gates teacher --track "$TRACK" --eval "$TEACHER_DEV/eval_summary.json" --manifest "$DEV_DATA/dev.manifest.jsonl" --out "$TEACHER_DECISION"
+```
+
+**Warm start:** before scoring, lock the 48 admitted pairs in `$WARM_MANIFEST` and choose `$WARM_SEED` from the matrix seeds. Use stage 5's dev matrix with that subset and the loadable SFT export as `trained`, then summarize only the locked seed. The generic summary must use that exact SFT export and a same-precision base. Pass `--approved-retention-caps` only with recorded owner approval. Operator evidence uses a JSON object with `schema: "tread-gate-review/1"`, `track`, `subject` (the absolute scored export path, or the absolute run log path for rollout), and `checks` keyed by check name. Each value has `verdict: "pass" | "hold" | "block"` and an `evidence` string naming the measured receipt and observed result. For warm start record `tool_parity` and `frozen_sft_anchor` (serve/load, exact no-update checkpoint and hash). A decision cannot replace these independent checks.
+
+For hero add `--retention-base-model "$BASE_BF16"` to the warm-start, promotion and merge-screen commands. That is the exact model named in the same-precision general dev summary, not the official MXFP4 raw arm. Qwen defaults to the model identity on its raw dev arm; pass the exact base explicitly if it was served under its local BF16 path.
+
+```bash
+python -m tread_quant.gates lock-panel --manifest "$WARM_MANIFEST" --seed "$WARM_SEED" --out "$WARM_LOCK"
+# Run the matching dev evaluation on the locked manifest before the next command.
+python -m tread_quant.gates pair-summary --manifest "$WARM_MANIFEST" --seed "$WARM_SEED" --arm raw-base "$BASE_MODEL" "$WARM_MATRIX/raw-base" --arm prompted-base "$BASE_MODEL" "$WARM_MATRIX/prompted-base" --arm trained "$SFT_EXPORT" "$WARM_MATRIX/trained" --out "$WARM_SUMMARY"
+python -m tread_quant.gates warm-start --track "$TRACK" --eval "$WARM_SUMMARY" --manifest "$WARM_MANIFEST" --panel-lock "$WARM_LOCK" --retention "$WARM_GENERAL" --approved-retention-caps --review "$WARM_REVIEW" --out "$WARM_DECISION"
+```
 
 ## 3. Post-SFT headroom and online environmental GRPO
 
@@ -147,6 +181,24 @@ python scripts/training/sft.py "$HALO_SCRATCH/oss-refresh.yaml" --attn_implement
 python scripts/training/sft.py "$HALO_SCRATCH/qwen-refresh.yaml" --output_dir="$HALO_SCRATCH/qwen-refresh" --report_to=none --push_to_hub=false
 ```
 
+### Online viability and reinforcement promotion decisions
+
+For the first real online run, keep `logging_steps=1` and `logging_nan_inf_filter=false`, set `log_phase_times=true` and `sync_weights_every_n_steps=1`, and use `HALO_WEIGHT_SYNC_PARITY_PROBE=raise`. Save the earliest trainer state that includes optimizer steps 1 and 2 (for an early read, save at step 2). Halo pushes step 1's updated weights before step 2, so a startup parity line alone cannot qualify the update. Review the authorized backend, sandbox, approved duration/spend cap (`runtime_and_cap`), native render, assistant-only masks and server revision/join evidence (`native_masks_and_revision`, including R3 on hero). Archive the first 20 readings and rerun the same command on the first checkpoint covering them; `monitoring_complete` is distinct from the first-batch verdict. If wrong finals rise while solves do not, stop to review; the first-batch verdict is not a promotion.
+
+```bash
+python -m tread_quant.gates rollout --track "$TRACK" --state "$EARLY_CHECKPOINT/trainer_state.json" --run-log "$ONLINE_RUN/log/run.log" --review "$ONLINE_REVIEW" --out "$ROLLOUT_DECISION"
+```
+
+Before reading candidate results, lock a separate admitted 24-pair confirmation manifest with different worlds, input lineages and sampling seeds. Use the same track-local `eval_env.py` command as the teacher screen, substituting the local served checkpoint and URL, that panel's dataset/manifest and seed, and `--api_key EMPTY`. Store each rollout as `seed-N.jsonl` in its arm directory. On exploration, separately score the frozen SFT and candidate (the `trained` directory of their respective dev matrices); on confirmation score only those same checkpoints. Use an explicit `round-one` arm before passing `--round 2`. Review `oracle_invariants` against the calibrated controls; the tool separately blocks new replay-observed leakage witnesses. The two generic dev summaries compare the exact candidate against the same-precision base and the frozen SFT respectively.
+
+```bash
+python -m tread_quant.gates lock-panel --manifest "$CONFIRM_MANIFEST" --seed "$CONFIRM_SEED" --out "$CONFIRM_LOCK"
+# After the matched local evaluation runs:
+python -m tread_quant.gates pair-summary --manifest "$PROMOTION_MANIFEST" --seed 0 --seed 1 --seed 2 --arm raw-base "$BASE_MODEL" "$PROMOTE_RAW" --arm sft "$SFT_EXPORT" "$PROMOTE_SFT" --arm trained "$CANDIDATE_EXPORT" "$PROMOTE_CANDIDATE" --out "$PROMOTE_SUMMARY"
+python -m tread_quant.gates pair-summary --manifest "$CONFIRM_MANIFEST" --seed "$CONFIRM_SEED" --arm sft "$SFT_EXPORT" "$CONFIRM_SFT" --arm trained "$CANDIDATE_EXPORT" "$CONFIRM_CANDIDATE" --out "$CONFIRM_SUMMARY"
+python -m tread_quant.gates promotion --track "$TRACK" --eval "$PROMOTE_SUMMARY" --manifest "$PROMOTION_MANIFEST" --anchor "$WARM_DECISION" --confirmation "$CONFIRM_SUMMARY" --confirmation-manifest "$CONFIRM_MANIFEST" --confirmation-lock "$CONFIRM_LOCK" --retention "$CANDIDATE_VS_BASE_GENERAL" --retention-sft "$CANDIDATE_VS_SFT_GENERAL" --approved-retention-caps --review "$PROMOTION_REVIEW" --out "$PROMOTION_DECISION"
+```
+
 ## 5. Final export, paired evaluation and retention
 
 After committing to the fit and selected recipe, generate `final` into an empty `$FINAL_DATA` directory using the [locked composition](configs/final-split.yaml). Keep `final.summary.json` and `final.admission.jsonl`: they record dropped world indices and the admission checks for both variants of every attempted world. A family missing its target at the cap stops generation; do not move the starting index or raise the cap to complete the run. Set `$FRESH_DATA` to the fresh bundle directory and `EXTRA_TRAIN_ROWS` to a Bash array of any offline or refresh JSONL actually used; stop if either decontamination check fails, because generation admission cannot inspect rows or held-out bundles that do not yet exist.
@@ -198,4 +250,35 @@ hf upload "$EVAL_REPO" "$FINAL_PUBLIC" . --repo-type dataset
 hf upload "$OSS_TRAIN_REPO" "$OSS_TRAIN_PUBLIC" . --repo-type dataset
 hf upload "$QWEN_TRAIN_REPO" "$QWEN_TRAIN_PUBLIC" . --repo-type dataset
 python -m tread_quant.dashboard --runs "$HALO_SCRATCH/teacher" "$HALO_SCRATCH/oss-sft" "$HALO_SCRATCH/qwen-sft" "$OSS_SELECTED_RUN" "$QWEN_SELECTED_RUN" "$HALO_SCRATCH/oss-final-matrix" "$HALO_SCRATCH/qwen-final-matrix" --export "$HALO_SCRATCH/dashboard.html"
+```
+
+### Before opening final: optional BF16 repair
+
+Default to the unblended export (alpha 1). Only an owner-approved *numerical* dev retention breach allows interpolation; never interpolate around a critical sandbox, protocol or format failure, or use locked results to choose alpha. Pin the same-precision BF16 base, not the MXFP4 checkpoint or an adapter. Give the gate the existing `general_summary.json` whose compared model names identify those exact local checkpoints. Prepare scratch space for three blend checkpoints and one temporary endpoint. `run.json` records the source, endpoint and blend file digests; the endpoint checks do not leave duplicate checkpoints behind.
+
+```bash
+HF_HUB_OFFLINE=1 python -m scripts.tread.weight_space_merge materialize --base "$BASE_BF16" --candidate "$CANDIDATE_EXPORT" --source-stage "$SOURCE_STAGE" --retention "$CANDIDATE_VS_BASE_GENERAL" --approved-retention-caps --out "$BLENDS"
+```
+
+`$SOURCE_STAGE` is `warm-start` for an SFT export or `reinforcement` for any promoted reinforcement route.
+
+Score the exact recorded blend paths in order 0.85, 0.7, 0.5 on a prelocked 24-pair dev panel against the matched base arms, and run the general dev panel. Run the following screen for each attempted alpha. If a screen holds, do not try to qualify a smaller alpha against that unresolved result. Confirm the largest passing alpha once on a disjoint prelocked 48-pair dev panel, including the frozen unblended `sft` arm, with the same generic checks. For a reinforcement blend repeat promotion for the exact repaired checkpoint and pass `--promotion "$BLEND_PROMOTION"` on confirmation (and keep the original promotion receipt). Give `--screens` only the attempted receipts in descending order through the first pass. On confirmation failure, withhold the blend; do not choose another alpha from confirmation or final data.
+
+```bash
+python -m tread_quant.gates merge-screen --track "$TRACK" --eval "$BLEND_DEV_SUMMARY" --manifest "$BLEND_DEV_MANIFEST" --panel-lock "$BLEND_DEV_LOCK" --retention "$BLEND_GENERAL" --approved-retention-caps --review "$BLEND_REVIEW" --out "$BLEND_SCREEN"
+python -m tread_quant.gates merge-screen --track "$TRACK" --eval "$BLEND_CONFIRM_SUMMARY" --manifest "$BLEND_CONFIRM_MANIFEST" --panel-lock "$BLEND_CONFIRM_LOCK" --screen-manifest "$BLEND_DEV_MANIFEST" --retention "$BLEND_CONFIRM_GENERAL" --approved-retention-caps --review "$BLEND_REVIEW" --out "$BLEND_CONFIRM_DECISION"
+python -m scripts.tread.weight_space_merge select --run "$BLENDS/run.json" --screens "${BLEND_SCREENS[@]}" --confirmation "$BLEND_CONFIRM_DECISION"
+```
+
+### Offline manifest check
+
+Run from the checkout that will be submitted, after the named local branch contains this HEAD. The check does not prove that a public branch has been pushed. `incomplete` means required values have not been recorded; fix evidence before the final handoff, not by inventing measurements. Run the general retention summary above on the exact locked candidate; a block or incomplete result withholds release, never triggers another alpha search.
+
+```bash
+(
+    template=$(mktemp) || exit
+    trap 'rm -f -- "$template"' EXIT
+    git show halo/competition:competition/submission.yaml > "$template" || exit
+    python -m scripts.tread.manifest_lint --template "$template"
+)
 ```
