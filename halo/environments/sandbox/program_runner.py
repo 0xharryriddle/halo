@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from itertools import chain
 from pathlib import Path
 
 from halo.environments.sandbox.limits import apply_limits
@@ -23,6 +24,7 @@ from halo.environments.sandbox.runner_messages import (
     Outcome,
     ProgramRan,
     ReadFile,
+    ReadOnlyRun,
     Reply,
     Request,
     RunProgram,
@@ -96,11 +98,27 @@ def execute(workspace: Workspace, command: Command, stdin: str, env: dict[str, s
         return Outcome(stdout=text_of(out), stderr=text_of(err), returncode=returncode, timed_out=timed_out)
 
 
+def seal_workspace(workspace: Workspace, writable_dir: str) -> None:
+    # No program has run in this directory. Protect the parents too: a writable parent permits replacement.
+    root = Path(workspace.path)
+    if not writable_dir or Path(writable_dir).name != writable_dir or writable_dir in (".", ".."):
+        raise ValueError("the writable output must be one directory under the workspace")
+    for path in chain((root,), root.rglob("*")):
+        os.chown(path, 0, workspace.owner.gid)
+        path.chmod(0o550 if path.is_dir() else 0o440)
+    output = root / writable_dir
+    output.mkdir(mode=0o700)
+    os.chown(output, workspace.owner.uid, workspace.owner.gid)
+
+
 def run_program(workspace: Workspace, request: RunProgram, build_lost: bool) -> ProgramRan:
     building = request.build is not None and (request.build_requested or build_lost)
     if request.build is None or building:
         for source in request.sources:
             workspace.write(source.name, source.content)
+
+    if isinstance(request, ReadOnlyRun):
+        seal_workspace(workspace, request.writable_dir)
 
     build = None
     if building:
@@ -145,6 +163,8 @@ def handle(request: Request) -> Reply:
             os.chmod(workdir, 0)
 
     workspace, new_workspace = open_workspace(request)
+    if isinstance(request.operation, ReadOnlyRun) and (not new_workspace or request.reset or request.operation.build):
+        raise ValueError("read-only execution requires a fresh workspace and no build step")
     reset_changed = False
     if request.reset is not None and not new_workspace:
         inputs = {source.name: source.content for source in request.reset.inputs}
