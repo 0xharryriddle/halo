@@ -54,6 +54,17 @@ HF_HUB_OFFLINE=1 python -m scripts.tread.export_checkpoint --track ft-hf --check
 
 Stop on failed mask/prefix checks, non-finite loss, no supervised tokens, a torn checkpoint or an export mismatch. Inspect `log/run.log` and `checkpoint-N/trainer_state.json` under the training output; on Modal that root is `/outputs/<output-name>/training` (the parent holds `launch.json`). Mount or copy the merged artifacts intact; do not edit weights at a recorded path after using it as a LoRA base. CP, quantized export, `merge_models.py` (weight-space interpolation) and `export_engine_adapter.py` (engine adapter format) are not part of this pipeline.
 
+### GPT-OSS same-precision baseline
+
+Set `$OSS_SNAPSHOT` to the staged `models--openai--gpt-oss-20b/snapshots/$OSS_REV` directory in the Hugging Face cache. In the pinned Halo training image, check free space on `$HALO_SCRATCH` and run the CPU conversion before reserving GPUs. Keep `lineage.json` with the checkpoint, and verify it after staging the checkpoint at the same path for the trainer and rollout server.
+
+```bash
+HF_HUB_OFFLINE=1 python -m scripts.tread.convert_gpt_oss_bf16 --source "$OSS_SNAPSHOT" --out "$HALO_SCRATCH/oss-base-bf16"
+HF_HUB_OFFLINE=1 python -m scripts.tread.convert_gpt_oss_bf16 --verify "$HALO_SCRATCH/oss-base-bf16"
+```
+
+Use this untrained BF16 checkpoint only for the same-precision control or a base-only weight-sync check. It does not replace the official MXFP4 raw or prompted baseline, the merged SFT starting point, or organizer approval of the lineage. Do not substitute a mirror or override the revision for this control.
+
 ## 3. Post-SFT headroom and online environmental GRPO
 
 ### Train-only headroom pilot
