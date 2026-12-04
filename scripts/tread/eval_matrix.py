@@ -22,6 +22,8 @@ from pathlib import Path
 from types import EllipsisType
 from typing import overload
 
+from tread_quant.budgets import load_budget_preregistration
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE = Path("/workspace")
 RECEIPT_FILE = "eval-plan.json"
@@ -148,7 +150,7 @@ def build_vllm_command(model: str, family: str, *, port: int, host: str, tp: int
         "--tensor-parallel-size",
         str(tp),
         "--max-model-len",
-        "12288",
+        str(load_budget_preregistration().raise_rule.serving_window),
         "--dtype",
         "bfloat16",
         "--enable-auto-tool-choice",

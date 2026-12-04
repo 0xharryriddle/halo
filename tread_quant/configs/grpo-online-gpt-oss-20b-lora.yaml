@@ -9,7 +9,7 @@
 #   --model_name_or_path. The model named below is the base, for a pipeline check without SFT.
 # On the host, start both Halo vLLM servers on the BF16 mirror (never serve the MXFP4 release for weight sync):
 #   export VLLM_MODEL=unsloth/gpt-oss-20b-BF16 VLLM_TP=1 VLLM_ENABLE_R3=1 VLLM_MOE_BACKEND=triton
-#   export VLLM_EXTRA_ARGS='--max-model-len 32768'  # initial value, unmeasured
+#   export VLLM_EXTRA_ARGS='--max-model-len 12288'  # serving_window in budget-preregistration.yaml
 #   export VLLM_CHAT_TEMPLATE=/jinja-templates/gpt-oss/gpt-oss-harmony.jinja
 #   export VLLM_TOOL_PARSER_PLUGIN=/opt/gpt_oss_text_tool_parser.py VLLM_TOOL_PARSER=gpt_oss_text
 #   export VLLM_REASONING_PARSER_PLUGIN=/opt/gpt_oss_reasoning_parser.py VLLM_REASONING_PARSER=openai_gptoss

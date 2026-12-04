@@ -9,9 +9,9 @@
 #   --model_name_or_path. The model named below is the base, for a pipeline check without SFT.
 # On the host, use Halo vLLM, the stock chat template and Hermes tool parsing; no reasoning parser for this model.
 #   VLLM_MODEL=Qwen/Qwen3-4B-Instruct-2507 VLLM_CUDA_DEVICES=0 VLLM_PORT=8000 VLLM_TP=1 \
-#     VLLM_TOOL_PARSER=hermes VLLM_EXTRA_ARGS='--max-model-len 32768' \
+#     VLLM_TOOL_PARSER=hermes VLLM_EXTRA_ARGS='--max-model-len 12288' \
 #     docker compose -p tq-qwen -f docker-compose.vllm.yml up -d vllm-server
-# The served context cap is an initial value, unmeasured.
+# The served context cap is serving_window in budget-preregistration.yaml.
 # After the server(s) are healthy, in the training container, from the repo root:
 #   CUDA_VISIBLE_DEVICES=1 DIST_NCCL_TIMEOUT_MINUTES=60 \
 #     halo launch grpo/environmental tread_quant/configs/grpo-online-qwen3-4b-lora.yaml -n 1 \
