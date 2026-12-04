@@ -90,8 +90,10 @@ def episode_end_reason(row: dict, max_turns: int) -> str:
     return "invalid_or_error"
 
 
-def load_eval_episodes(path: Path, items: Mapping[str, EvalItem], split: str) -> tuple[dict, Iterator[dict]]:
-    """Return the metadata and validated iterator for a complete one-sample eval file."""
+def load_eval_episodes(
+    path: Path, items: Mapping[str, EvalItem], split: str, *, require_complete: bool = True
+) -> tuple[dict, Iterator[dict]]:
+    """Return one-sample eval metadata and rows; missing items are an error by default."""
     rows = read_jsonl(path)
     meta = next(rows, {})
     expected = {"type": "meta", "env_type": "tread_quant", "split": split, "num_samples": 1}
@@ -99,10 +101,10 @@ def load_eval_episodes(path: Path, items: Mapping[str, EvalItem], split: str) ->
         raise ValueError(f"{path}: expected one Tread-Quant sample per {split} item")
     if type(meta.get("max_turns")) is not int or meta["max_turns"] <= 0:
         raise ValueError(f"{path}: expected Halo metadata with a positive max_turns")
-    return meta, _validated_episodes(path, rows, items)
+    return meta, _validated_episodes(path, rows, items, require_complete=require_complete)
 
 
-def _validated_episodes(path, rows, items):
+def _validated_episodes(path, rows, items, *, require_complete: bool):
     seen = set()
     for row in rows:
         item_id = row.get("id")
@@ -120,13 +122,15 @@ def _validated_episodes(path, rows, items):
             raise ValueError(f"{path}: trajectory item ID disagrees with row {item_id}")
         seen.add(item_id)
         yield row
-    if seen != items.keys():
+    if require_complete and seen != items.keys():
         raise ValueError(f"{path}: item set differs from the manifest ({len(items.keys() - seen)} missing)")
 
 
-def _load_verdicts(path: Path, items: Mapping[str, EvalItem], split: str) -> tuple[dict[str, bool | None], dict]:
+def _load_verdicts(
+    path: Path, items: Mapping[str, EvalItem], split: str, *, require_complete: bool = True
+) -> tuple[dict[str, bool | None], dict]:
     """None is infrastructure-invalid, including a Halo error that lost its trajectory (and its error text)."""
-    meta, rows = load_eval_episodes(path, items, split)
+    meta, rows = load_eval_episodes(path, items, split, require_complete=require_complete)
     verdicts = {}
     ends: dict[str, int] = dict.fromkeys(END_REASONS, 0)
     for row in rows:
