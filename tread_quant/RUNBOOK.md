@@ -4,6 +4,17 @@ Run in a Halo checkout, with `PYTHONPATH` including the checkout root, in the ap
 
 Use `OSS_REV=6cee5e81ee83917806bbde320786a8fb61efebee` (`openai/gpt-oss-20b`) and `QWEN_REV=cdbee75f17c01a7cc42f958dc650907174af0554` (`Qwen/Qwen3-4B-Instruct-2507`). Both tokenizer snapshots were checked locally; the pins do not attest that all weights have been staged. `$OSS_BASE` and `$QWEN_BASE` are absolute paths to those staged public snapshots (tokenizer, model config, generation config and weights); also stage the official base snapshots in the HF cache for export. Use the same pins for every arm of a track. `$HALO_SCRATCH/oss-sft-merged` and `$HALO_SCRATCH/qwen-sft-merged` below are stable absolute paths; use the **same** path inside each trainer, each rollout server, and export. Recreate data paths as mounts or local directory links if staging outside the checkout; do not commit them. Never use `dev`, `final`, `fresh`, or general-panel `locked` items as training data.
 
+## 0. Oracle calibration receipt
+
+**Both tracks — CPU, bubblewrap, before any training data is generated.** Create `$HALO_SCRATCH/calibration` first. Calibration items use their own salt, so no scored final or fresh world is ever exposed; `calibration check` blocks any record that is one. The plan in `tread_quant/configs/calibration-plan.json` is frozen with the oracle digest; regenerate it with `python -m tread_quant.calibration plan` only before the receipt, never after reading any outcome. A `block` verdict stops the pipeline until the oracle owner signs the fix.
+
+```bash
+python -m tread_quant.selfcheck --split dev --indices 0-4 --salt oracle-calibration --backend bwrap --jobs 2 --json "$HALO_SCRATCH/calibration/admission-dev.jsonl"
+python -m tread_quant.selfcheck --split final --family corporate-actions --family timestamp-alignment --family purged-cross-validation --indices 0-4 --salt oracle-calibration --backend bwrap --jobs 2 --json "$HALO_SCRATCH/calibration/admission-protected.jsonl"
+python -m tread_quant.calibration check --admissions "$HALO_SCRATCH/calibration/admission-dev.jsonl" "$HALO_SCRATCH/calibration/admission-protected.jsonl" --out "$HALO_SCRATCH/calibration/receipt.json"
+python -m tread_quant.coverage --out "$HALO_SCRATCH/calibration/coverage.json"
+```
+
 ## 1. Train worlds, reference traces and licensed replay
 
 **Both tracks — CPU, no GPU.** Generate public prompts and their matching grader manifest. Use an empty output directory (or new split); admission must retain both variants. Prepare `dev` separately for development evaluation. Generate `final` only at stage 5 after training and recipe selection are locked.

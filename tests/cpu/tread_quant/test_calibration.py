@@ -5,12 +5,19 @@ import json
 
 import pytest
 
-from tread_quant.calibration import MIN_NEGATIVES, PLAN_FILE, build_plan, check
+from tread_quant.calibration import (
+    CALIBRATION_SALT,
+    MIN_NEGATIVES,
+    PLAN_FILE,
+    build_plan,
+    check,
+    scored_final_seeds,
+)
 from tread_quant.families import FAMILIES, get_family
-from tread_quant.items import DEV
+from tread_quant.items import DEV, FINAL
 from tread_quant.runner import LocalExecutor
 from tread_quant.selfcheck import admit
-from tread_quant.store import build_item
+from tread_quant.store import allowed, build_item, world_seed
 
 pytestmark = pytest.mark.cpu
 
@@ -25,7 +32,7 @@ def plan():
 @pytest.fixture(scope="module")
 def records():
     return [
-        admit(get_family(name), build_item(name, DEV, 0, variant), LocalExecutor()).to_json()
+        admit(get_family(name), build_item(name, DEV, 0, variant, CALIBRATION_SALT), LocalExecutor()).to_json()
         for name in CHEAP
         for variant in FAMILIES[name].variants
     ]
@@ -37,6 +44,7 @@ def _complete(plan, records):
     for case in plan["cases"]:
         if case["family"] in CHEAP:
             continue
+        split = DEV if allowed(case["family"], DEV) else FINAL
         checks = [{"kind": "reference", "name": "reference", "expected": [], "ok": True}]
         checks += [
             {"kind": n["kind"], "name": n["name"], "expected": n["caught_by"], "ok": True} for n in case["negatives"]
@@ -46,6 +54,8 @@ def _complete(plan, records):
                 "item_id": f"{case['family']}-{case['variant']}",
                 "family": case["family"],
                 "variant": case["variant"],
+                "split": split,
+                "seed": world_seed(case["family"], split, 0, CALIBRATION_SALT),
                 "ok": True,
                 "reference_probes": dict.fromkeys(case["required_pass"], "pass"),
                 "checks": checks,
@@ -107,6 +117,16 @@ def test_low_admission_rate_and_stale_oracle_block(plan, records):
     assert any("admission rate" in r for r in check(plan, rows)["reasons"])
     stale = {**plan, "oracle_sha256": "0" * 64}
     assert any("oracle sources changed" in r for r in check(stale, _complete(plan, records))["reasons"])
+
+
+def test_scored_final_worlds_are_never_calibration_evidence(plan, records):
+    rows = _complete(plan, records)
+    assert not {r["seed"] for r in rows} & scored_final_seeds()
+    leaked = next(r for r in rows if r["split"] == FINAL)
+    leaked["seed"] = world_seed(leaked["family"], FINAL, 0)
+    receipt = check(plan, rows)
+    assert receipt["verdict"] == "block"
+    assert any("scored final or fresh" in r and leaked["item_id"] in r for r in receipt["reasons"])
 
 
 if __name__ == "__main__":

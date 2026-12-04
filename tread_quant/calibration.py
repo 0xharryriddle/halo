@@ -1,9 +1,10 @@
 """Preregistered oracle calibration: the case plan frozen from the registry, and its check against admission records.
 
-``plan`` lists, per family and variant, the probes the reference must pass, the probes a world may leave not
-applicable, and every named negative (mutant or permanent control) with the probes it must fail and its script
-digest. ``check`` reads ``selfcheck --json`` records and reports every deviation from that plan, the admission rate
-and the negative count, and a pass/block verdict against the Oracle Calibration Gate floors.
+``plan`` lists, per family and variant, the probes the reference must pass and every named negative (mutant or
+permanent control) with the probes it must fail and its script digest. ``check`` reads ``selfcheck --json`` records,
+which must be built with ``--salt oracle-calibration`` (doc 10: calibration controls are not scored final items), and
+reports every deviation from the plan, any scored final or fresh world, the admission rate and the negative count,
+with a pass/block verdict against the Oracle Calibration Gate floors.
 """
 
 from __future__ import annotations
@@ -19,13 +20,17 @@ from typing import Any
 from tread_quant.controls import CONTROLS, LITERAL_OUTPUT
 from tread_quant.families import FAMILIES
 from tread_quant.families.base import Family
-from tread_quant.items import DEV, FINAL, Item
+from tread_quant.generate import load_final_split
+from tread_quant.items import DEV, FINAL, FRESH, Item
 from tread_quant.oracles import NOT_APPLICABLE, PASS
-from tread_quant.store import allowed, build_item
+from tread_quant.store import allowed, build_item, world_seed
 
 SCHEMA = "tread-calibration-plan/1"
 RECEIPT_SCHEMA = "tread-calibration-receipt/1"
 PLAN_FILE = Path(__file__).parent / "configs" / "calibration-plan.json"
+FINAL_SPLIT_FILE = Path(__file__).parent / "configs" / "final-split.yaml"
+# Calibration items are built with their own salt, so they never share a world with a scored final or fresh item.
+CALIBRATION_SALT = "oracle-calibration"
 # Oracle Calibration Gate floors (tread/docs/10-evaluation.md, Oracle Calibration Gate).
 MIN_NEGATIVES = 50
 MIN_ADMISSION_RATE = 0.95
@@ -64,6 +69,17 @@ def _probe_split(name: str) -> str:
     return DEV if allowed(name, DEV) else FINAL
 
 
+def scored_final_seeds(path: Path = FINAL_SPLIT_FILE) -> frozenset[int]:
+    """World seeds of every index the locked final split may draw (targets plus its extra-world cap)."""
+    split = load_final_split(path)
+    targets = {**split.eval_in, **split.eval_out}
+    return frozenset(
+        world_seed(name, FINAL, index)
+        for name, target in targets.items()
+        for index in range(target + split.max_extra_worlds_per_family)
+    )
+
+
 def _required_probes(family: Family, item: Item) -> list[str]:
     spec, truth = item.output, item.truth
     probes = ["contract", "results", "determinism", "claim"]
@@ -83,7 +99,7 @@ def _required_probes(family: Family, item: Item) -> list[str]:
 
 
 def _cases(name: str, family: Family, variant: str) -> dict[str, Any]:
-    item = build_item(name, _probe_split(name), 0, variant)
+    item = build_item(name, _probe_split(name), 0, variant, CALIBRATION_SALT)
     reference = family.reference(variant)
     negatives = [
         {"kind": "mutant", "name": s.name, "caught_by": list(s.caught_by), "sha256": _sha256(s.template)}
@@ -167,7 +183,15 @@ def check(plan: dict[str, Any], records: list[dict[str, Any]]) -> dict[str, Any]
     rate = sum(admitted.values()) / total if total else 0.0
     stale = plan["oracle_sha256"] != oracle_digest()
     missing = sorted(f"{f}/{v}" for f, v in by_case.keys() - counts.keys())
+    scored = scored_final_seeds()
+    exposed = sorted(
+        r["item_id"] for r in records if r["split"] == FRESH or (r["split"] == FINAL and r["seed"] in scored)
+    )
     reasons = []
+    if exposed:
+        reasons.append(
+            f"{len(exposed)} records are scored final or fresh worlds, not calibration items: {exposed[:3]}"
+        )
     if stale:
         reasons.append("the oracle sources changed since the plan was frozen")
     if missing:
