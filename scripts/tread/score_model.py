@@ -1,8 +1,7 @@
-"""Score one model and seed on the Tread-Quant final split via Halo.
-Publish one public Hub dataset with root files final.jsonl (item_id, prompt) and final.manifest.jsonl
-(grader-only contract, item_id, pair_id, family, variant, split, seed, public_sha256 from the frozen generator).
-Publish no salts, fresh items, private reference outputs or solutions; final items must not occur in training data.
-A local bundle directory or its final.jsonl also works. Only the evaluator, not the model, reads the manifest.
+"""Score one model and seed on final (default) or an explicitly selected auditor-fresh bundle via Halo.
+Supply <split>.jsonl (item_id, prompt) and <split>.manifest.jsonl from one local bundle or anonymous Hub snapshot.
+Only the evaluator reads the manifest. Do not publish fresh items, salts, private references or solutions,
+or train on held-out items.
 """
 
 import argparse
@@ -40,7 +39,7 @@ from scripts.tread.eval_matrix import (
 TRACKS = {"ft-gpt-oss": "gpt-oss", "ft-hf": "qwen"}
 BASE_TRACKS = {"openai/gpt-oss-20b": "ft-gpt-oss", "Qwen/Qwen3-4B-Instruct-2507": "ft-hf"}
 MODEL_TYPES = {"gpt_oss": "ft-gpt-oss", "qwen3": "ft-hf"}
-BUNDLE_FILES = ("final.jsonl", "final.manifest.jsonl")
+SCORE_SPLITS = ("final", "fresh")
 HUB_ID = re.compile(r"[\w.-]+/[\w.-]+", re.ASCII)
 EVALUATOR_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell"
 DOCKER_OUTPUT = Path("/tread-run")
@@ -67,6 +66,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--eval-data", required=True, help="Public Hub dataset ID (optionally @commit) or local bundle"
     )
+    parser.add_argument("--split", choices=SCORE_SPLITS, default="final", help="Bundle to score (default: final)")
     parser.add_argument("--out", type=Path, help="New or empty directory outside the checkout (default: mkdtemp)")
     parser.add_argument(
         "--offline", action="store_true", help="Require staged local model and eval assets; disable Hub I/O"
@@ -271,30 +271,40 @@ def build_worker_command(
     return [*prefix, *python, model, track, str(seed), endpoint, str(DOCKER_OUTPUT if plan.override else out), data]
 
 
-def stage_eval_data(source: str, out: Path) -> None:
-    """Stage just the frozen rows and grading manifest, at a single Hub revision, without a token."""
+def _bundle_files(split: str) -> tuple[str, str]:
+    if split not in SCORE_SPLITS:
+        raise ValueError("the one-model scorer accepts only final or fresh")
+    return f"{split}.jsonl", f"{split}.manifest.jsonl"
+
+
+def stage_eval_data(source: str, out: Path, split: str = "final") -> None:
+    """Stage only the selected public rows and grading manifest from one local bundle or anonymous snapshot."""
+    files = _bundle_files(split)
     path = Path(source)
     if path.is_dir():
         folder = path
-    elif path.is_file() and path.name == BUNDLE_FILES[0]:
+    elif path.is_file():
+        if path.name != files[0]:
+            raise ValueError(f"--eval-data for {split} must name a directory or its {files[0]}")
         folder = path.parent
     else:
         repo_id, marker, revision = source.partition("@")
         if not HUB_ID.fullmatch(repo_id) or (marker and not re.fullmatch(r"[0-9a-f]{40}", revision)):
             raise ValueError(
-                "--eval-data must name a bundle directory, final.jsonl, or namespace/dataset[@40-hex-commit]"
+                f"--eval-data must name a bundle directory, {files[0]}, or namespace/dataset[@40-hex-commit]"
             )
         from huggingface_hub import snapshot_download  # noqa: PLC0415 — absent on a stdlib-only Docker host
 
         folder = Path(
             snapshot_download(
-                repo_id, repo_type="dataset", token=False, revision=revision or None, allow_patterns=list(BUNDLE_FILES)
+                repo_id, repo_type="dataset", token=False, revision=revision or None, allow_patterns=list(files)
             )
         )
-    for name in BUNDLE_FILES:
-        src, dst = folder / name, out / name
-        if not src.is_file():
+    for name in files:
+        if not (folder / name).is_file():
             raise ValueError(f"the eval bundle is missing {name}")
+    for name in files:
+        src, dst = folder / name, out / name
         if src.resolve() != dst.resolve():
             shutil.copyfile(src, dst)
 
@@ -303,24 +313,34 @@ def run_worker(model: str, track: str, seed: int, endpoint: str, out: Path, data
     from halo.inference.endpoints import LOCAL_SERVER_API_KEY  # noqa: PLC0415 — evaluator runtime only
     from tread_quant.evalsum import VARIANTS, save_summary, summarize  # noqa: PLC0415 — evaluator runtime only
     from tread_quant.halo_env import tool_schemas  # noqa: PLC0415 — evaluator runtime only
-    from tread_quant.store import FINAL, Manifest, read_jsonl  # noqa: PLC0415 — evaluator runtime only
+    from tread_quant.store import (  # noqa: PLC0415 — evaluator runtime only
+        Manifest,
+        read_jsonl,
+        require_split_identity,
+    )
 
     receipt = json.loads((out / RECEIPT_FILE).read_text(encoding="utf-8"))
+    split = receipt["split"]
+    dataset, manifest = (out / name for name in _bundle_files(split))
     receipt["arm_receipts"]["model"]["tool_schema_sha256"] = schema_sha256(tool_schemas())
     save_receipt(out, receipt)
     if data:
-        stage_eval_data(data, out)
-    dataset, manifest = (out / name for name in BUNDLE_FILES)
-    grading = Manifest.load(manifest)
-    ids = set()
+        stage_eval_data(data, out, split)
+    grading = Manifest((require_split_identity(record, split) for record in read_jsonl(manifest)), cache_size=0)
+    prompts = {}
     for row in read_jsonl(dataset):
+        if not isinstance(row, dict) or row.keys() != {"item_id", "prompt"}:
+            raise ValueError(f"invalid {split} row: expected item_id and prompt")
         item_id = row["item_id"]
-        item = grading.item(item_id)
-        if item_id in ids or row.keys() != {"item_id", "prompt"} or item.split != FINAL or row != item.public_row():
-            raise ValueError(f"invalid final item row: {item_id}")
-        ids.add(item_id)
-    if not ids or len(ids) != len(grading):
-        raise ValueError("final rows and manifest must name the same non-empty set of items")
+        if not isinstance(item_id, str) or item_id not in grading or item_id in prompts:
+            raise ValueError(f"invalid {split} item row: {item_id}")
+        prompts[item_id] = row["prompt"]
+    if not prompts or len(prompts) != len(grading):
+        raise ValueError(f"{split} rows and manifest must name the same non-empty set of items")
+    # Rebuild only after every identity and the complete public item set agree.
+    for item_id, prompt in prompts.items():
+        if prompt != grading.item(item_id).prompt:
+            raise ValueError(f"prompt differs from {split} manifest item {item_id}")
 
     family = TRACKS[track]
     contract = out / "eval-contract.yaml"
@@ -330,7 +350,7 @@ def run_worker(model: str, track: str, seed: int, endpoint: str, out: Path, data
         dataset=dataset,
         manifest=manifest,
         output=out,
-        split=FINAL,
+        split=split,
         seed=seed,
         base_url=endpoint + "/v1",
         contract=contract,
@@ -348,14 +368,15 @@ def run_worker(model: str, track: str, seed: int, endpoint: str, out: Path, data
             stderr=subprocess.STDOUT,
             check=True,
         )
+    trajectory = Path(run["trajectory"])
     summary = summarize(
-        {("model", seed): Path(run["trajectory"])},
+        {("model", seed): trajectory},
         arms=[{"name": "model", "model": model, "prompt_sha256": None}],
-        split=FINAL,
+        split=split,
         seeds=[seed],
         manifests=[manifest],
     )
-    save_summary(out / f"seed-{seed}.summary.json", summary)
+    save_summary(trajectory.with_suffix(".summary.json"), summary)
     cells = [cell for cell in summary["cells"] if cell["seed"] == seed]
     count_keys = ("n_valid", "n_pass", "n_infra_invalid")
     counts = {key: sum(cell[key] for cell in cells) for key in count_keys}
@@ -364,8 +385,16 @@ def run_worker(model: str, track: str, seed: int, endpoint: str, out: Path, data
         matches = [cell for cell in cells if variant in (cell["variant"], "success")]
         valid = sum(cell["n_valid"] for cell in matches)
         rates[variant] = sum(cell["n_pass"] for cell in matches) / valid if valid else None
-    score = {"schema": "tread-score/1", "model": model, "seed": seed, "track": track, **counts, **rates}
-    (out / f"seed-{seed}.score.json").write_text(json.dumps(score, allow_nan=False) + "\n", encoding="utf-8")
+    score = {
+        "schema": "tread-score/1",
+        "model": model,
+        "seed": seed,
+        "track": track,
+        "split": split,
+        **counts,
+        **rates,
+    }
+    trajectory.with_suffix(".score.json").write_text(json.dumps(score, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def run_server(plan: ServerPlan, worker: list[str], endpoint: str, out: Path, env: Mapping[str, str]) -> None:
@@ -418,11 +447,12 @@ def main() -> None:
         if Path(model).is_absolute() and not local_model.is_dir():
             raise ValueError(f"--model directory does not exist: {model}")
         local_data = Path(args.eval_data).expanduser()
+        dataset_name, manifest_name = _bundle_files(args.split)
         if args.offline and (
             not local_model.is_dir()
-            or not (local_data.is_dir() or (local_data.is_file() and local_data.name == BUNDLE_FILES[0]))
+            or not (local_data.is_dir() or (local_data.is_file() and local_data.name == dataset_name))
         ):
-            raise ValueError("--offline needs a local checkpoint directory and a local final eval bundle")
+            raise ValueError(f"--offline needs a local checkpoint directory and a local {args.split} eval bundle")
         track = resolve_track(model, args.track)
         engine = resolve_engine(args.engine, build_environment(os.environ, ROOT), TRACKS[track])
         temp = Path(os.environ.get("TMPDIR") or "/tmp").resolve()
@@ -435,7 +465,7 @@ def main() -> None:
             env.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         data = args.eval_data
         if local_data.exists():
-            stage_eval_data(str(local_data.resolve()), out)
+            stage_eval_data(str(local_data), out, args.split)
             data = ""
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -445,10 +475,10 @@ def main() -> None:
         family = TRACKS[track]
         contract = build_eval_contract(family)
         run = build_eval_run(
-            dataset=out / BUNDLE_FILES[0],
-            manifest=out / BUNDLE_FILES[1],
+            dataset=out / dataset_name,
+            manifest=out / manifest_name,
             output=out,
-            split="final",
+            split=args.split,
             seed=args.seed,
             base_url=endpoint + "/v1",
             contract=out / "eval-contract.yaml",
@@ -460,7 +490,7 @@ def main() -> None:
             **checkout_receipt(ROOT),
             "family": family,
             "track": track,
-            "split": "final",
+            "split": args.split,
             "seeds": [args.seed],
             "contract": contract,
             "arm_receipts": {
@@ -473,7 +503,7 @@ def main() -> None:
         worker = build_worker_command(plan, args.model, track, args.seed, endpoint, out, data)
         print(f"Tread-Quant: {engine} engine; output: {out}", file=sys.stderr)
         run_server(plan, worker, endpoint, out, env)
-        sys.stdout.write((out / f"seed-{args.seed}.score.json").read_text(encoding="utf-8"))
+        sys.stdout.write(Path(run["trajectory"]).with_suffix(".score.json").read_text(encoding="utf-8"))
     except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         detail = f"; see eval.log and vllm.log under {out}" if out is not None else ""
         raise SystemExit(f"score_model: {exc}{detail}") from exc

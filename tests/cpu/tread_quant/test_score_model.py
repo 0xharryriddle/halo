@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,8 +12,24 @@ import huggingface_hub
 import pytest
 
 from scripts.tread import eval_matrix, score_model
-from tread_quant.generate import generate
+from tread_quant.families import get_family
+from tread_quant.items import VARIANTS, _digest_id
 from tread_quant.store import read_jsonl, write_jsonl
+
+
+def write_toy_score_bundle(folder, split, pairs):
+    family = get_family("signal-timing")
+    # Eight ASCII bytes put both TOYfinal and TOYfresh outside the generator's seven-byte seed space.
+    first_seed = int.from_bytes(f"TOY{split}".encode(), "big")
+    public, records = [], []
+    for seed in range(first_seed, first_seed + pairs):
+        for variant in VARIANTS:
+            item = replace(family.build(seed, variant, "dev"), split=split)
+            public.append(item.public_row())
+            records.append(item.record())
+    folder.mkdir()
+    write_jsonl(folder / f"{split}.jsonl", public)
+    write_jsonl(folder / f"{split}.manifest.jsonl", records)
 
 
 def test_cli_requires_model_seed_and_eval_data():
@@ -28,6 +45,9 @@ def test_cli_requires_model_seed_and_eval_data():
         None,
         None,
     )
+    assert args.split == "final"
+    with pytest.raises(SystemExit):
+        score_model.parse_args(["--model", "TOY/model", "--seed", "7", "--eval-data", "TOY/data", "--split", "dev"])
     assert score_model.resolve_track("openai/gpt-oss-20b", None) == "ft-gpt-oss"
     assert score_model.resolve_track("Qwen/Qwen3-4B-Instruct-2507", None) == "ft-hf"
     assert score_model.resolve_track("team/result", "ft-hf") == "ft-hf"
@@ -216,12 +236,13 @@ def test_failed_worker_stops_server(engine, tmp_path, monkeypatch):
     assert cleaned == ([plan.cleanup] if engine == "docker" else [])
 
 
-def test_public_bundle_download_requests_one_anonymous_snapshot(tmp_path, monkeypatch):
-    source = tmp_path / "snapshot"
+@pytest.mark.parametrize("split", ["final", "fresh"])
+def test_public_bundle_download_requests_one_anonymous_snapshot(split, tmp_path, monkeypatch):
+    source = tmp_path / "TOY-snapshot"
     out = tmp_path / "out"
     source.mkdir()
     out.mkdir()
-    for name in score_model.BUNDLE_FILES:
+    for name in ("final.jsonl", "final.manifest.jsonl", "fresh.jsonl", "fresh.manifest.jsonl"):
         (source / name).write_text(name)
     revision = "a" * 40
     calls = []
@@ -231,24 +252,115 @@ def test_public_bundle_download_requests_one_anonymous_snapshot(tmp_path, monkey
         return str(source)
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
-    score_model.stage_eval_data(f"namespace/final@{revision}", out)
+    score_model.stage_eval_data(f"TOY/scores@{revision}", out, split)
     assert calls == [
         (
-            "namespace/final",
+            "TOY/scores",
             {
                 "repo_type": "dataset",
                 "token": False,
                 "revision": revision,
-                "allow_patterns": ["final.jsonl", "final.manifest.jsonl"],
+                "allow_patterns": [f"{split}.jsonl", f"{split}.manifest.jsonl"],
             },
         )
     ]
-    assert sorted(path.read_text() for path in out.iterdir()) == sorted(score_model.BUNDLE_FILES)
+    assert {path.read_text() for path in out.iterdir()} == {f"{split}.jsonl", f"{split}.manifest.jsonl"}
+
+
+@pytest.mark.parametrize("source", ["TOY", "TOY/input", "TOY/final.jsonl", "TOY/fresh.manifest.jsonl"])
+def test_fresh_staging_rejects_partial_pair_and_wrong_filename(source, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    empty = tmp_path / "out"
+    empty.mkdir()
+    folder = tmp_path / "TOY"
+    folder.mkdir()
+    for name in ("final.jsonl", "final.manifest.jsonl", "fresh.manifest.jsonl"):
+        (folder / name).touch()
+    (folder / "input").mkdir()
+    (folder / "input/fresh.jsonl").touch()
+    (folder / "input/final.manifest.jsonl").touch()
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda *a, **kw: pytest.fail("not a Hub dataset"))
+    with pytest.raises(ValueError):
+        score_model.stage_eval_data(source, empty, "fresh")
+    assert not list(empty.iterdir())
+
+
+def test_explicit_fresh_split_is_not_a_matched_matrix(tmp_path):
+    with pytest.raises(ValueError, match="matrix split"):
+        eval_matrix.build_matrix(
+            base_model="TOY/base",
+            trained_model="TOY/candidate",
+            family="qwen",
+            dataset=tmp_path / "fresh.jsonl",
+            manifest=tmp_path / "fresh.manifest.jsonl",
+            output=tmp_path / "matrix",
+            split="fresh",
+        )
+
+
+@pytest.fixture(scope="module", params=["final", "fresh"])
+def toy_score_pair(request, tmp_path_factory):
+    split = request.param
+    source = tmp_path_factory.mktemp(f"TOY-{split}-preflight") / "bundle"
+    write_toy_score_bundle(source, split, 1)
+    return split, source
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "other-split",
+        "other-item-id",
+        "other-pair-id",
+        "other-public-id",
+        "duplicate-public-id",
+        "missing-public-row",
+        "empty",
+        "empty-family",
+        "wrong-variant",
+        "string-seed",
+    ),
+)
+def test_worker_rejects_unmatched_bundle_before_evaluation(toy_score_pair, fault, tmp_path, monkeypatch):
+    split, source = toy_score_pair
+    records = list(read_jsonl(source / f"{split}.manifest.jsonl"))
+    rows = list(read_jsonl(source / f"{split}.jsonl"))
+    second = records[-1]
+    seed = second["seed"]
+    other = "final" if split == "fresh" else "fresh"
+    if fault == "other-split":
+        second["split"] = other
+    elif fault == "string-seed":
+        second["seed"] = str(seed)
+    elif fault == "empty-family":
+        second["family"] = ""
+    elif fault == "wrong-variant":
+        second["variant"] = "TOY-unknown"
+    family, variant = second["family"], second["variant"]
+    second["item_id"] = _digest_id("tq", family, other if fault == "other-item-id" else split, seed, variant)
+    second["pair_id"] = _digest_id("tqp", family, other if fault == "other-pair-id" else split, seed)
+    rows[-1]["item_id"] = second["item_id"]
+    if fault == "other-public-id":
+        rows[-1]["item_id"] = _digest_id("tq", "signal-timing", other, seed, VARIANTS[-1])
+    elif fault == "duplicate-public-id":
+        rows[-1] = rows[0]
+    elif fault == "missing-public-row":
+        rows.pop()
+    elif fault == "empty":
+        records.clear()
+        rows.clear()
+    (tmp_path / eval_matrix.RECEIPT_FILE).write_text(json.dumps({"split": split, "arm_receipts": {"model": {}}}))
+    write_jsonl(tmp_path / f"{split}.manifest.jsonl", records)
+    write_jsonl(tmp_path / f"{split}.jsonl", rows)
+    monkeypatch.setattr(get_family("signal-timing"), "build", lambda *a: pytest.fail("built a world before preflight"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("invalid bundle reached evaluator"))
+    with pytest.raises(ValueError):
+        score_model.run_worker("TOY/model", "ft-hf", 17, "unused", tmp_path)
 
 
 def test_local_bundle_and_worker_score_one_json_line(tmp_path, monkeypatch, capsys):
-    source, out = tmp_path / "source", tmp_path / "out"
-    generate(source, "final", 2, families=["signal-timing"], salt="test-score-model")
+    source, out = tmp_path / "TOY-score-final", tmp_path / "out"
+    write_toy_score_bundle(source, "final", 2)
     out.mkdir()
     manifest = out / "final.manifest.jsonl"
     records = list(read_jsonl(source / manifest.name))
@@ -330,6 +442,7 @@ def test_local_bundle_and_worker_score_one_json_line(tmp_path, monkeypatch, caps
         "model": "team/my-model",
         "seed": 17,
         "track": "ft-hf",
+        "split": "final",
         "n_valid": 3,
         "n_pass": 1,
         "n_infra_invalid": 1,
