@@ -234,7 +234,7 @@ def _build(
     *,
     per_item: int,
     grader_backend: str,
-    rights: dict,
+    rights: dict | None,
     allow_unconfined_grader: bool = False,
     grader_timeout: float = 60.0,
     source: str | None = None,
@@ -265,6 +265,8 @@ def _build(
         reason = _first_failure(record, info, verdict, messages)
         if reason is None and item_id is None:
             reason = "no item id"
+        if reason is None and record.get("id", item_id) != item_id:
+            reason = "trajectory item IDs disagree"
         if reason is None and item_id not in manifest:
             reason = "item not in the given manifests"
         if reason is not None or item_id is None:
@@ -333,14 +335,17 @@ def _build(
             drops["recorded probes differ from regrade"] += 1
             continue
         try:
-            canonical = supervised_messages(messages, drop_reasoning=renderer is not None and renderer.chat_template is None)
+            canonical = supervised_messages(
+                messages, drop_reasoning=renderer is not None and renderer.chat_template is None
+            )
         except ValueError:
             drops["tool arguments or analysis annotations cannot be rendered"] += 1
             continue
+        identity = manifest.record(item_id)
         row = {
             "messages": canonical,
             "tools": tools,
-            **{key: manifest.record(item_id)[key] for key in IDENTITY_FIELDS},
+            **{key: identity[key] for key in IDENTITY_FIELDS},
             "source": producer,
             "producer": producer,
             "oracle_sha256": oracle_sha,
@@ -878,7 +883,7 @@ def main(argv: list[str] | None = None) -> int:
         b.add_argument("--grader", default="bwrap", help="Confined oracle replay backend (default: bwrap)")
         if command == "build":
             b.add_argument("--allow-unconfined-grader", action="store_true", help="Allow trusted local fixtures only")
-            b.add_argument("--source", help="Override source attribution from the trajectory metadata")
+            b.add_argument("--source", help="Require this recorded producer; never relabel another policy's episodes")
         else:
             b.add_argument("--track", choices=TRACKS, required=True, help="Use this track's SFT template and mask")
             b.add_argument("--tokenizer", required=True, help="Local tokenizer snapshot for the target SFT track")

@@ -83,7 +83,7 @@ def _parts(row):
         return
     if set(row["rewards"]) != {0, 1}:
         raise ValueError("offline group is not mixed")
-    for evidence, completion, reward in zip(row["provenance"], row["completions"], row["rewards"], strict=True):
+    for evidence, completion, reward in zip(json.loads(row["provenance"]), row["completions"], row["rewards"], strict=True):
         yield evidence, row["prompt"] + completion, reward
 
 
@@ -252,7 +252,10 @@ def audit_rows(rows: Path, manifests, *, seed, grader, trajectories=(), rights=N
             else:
                 item = manifest.item(row["item_id"])
                 identity = manifest.record(item.item_id)
-                if item.split != TRAIN or get_family(item.family).protected or any(row[key] != identity[key] for key in IDENTITY_FIELDS):
+                if (
+                    item.split != TRAIN or get_family(item.family).protected or item.pair_id != identity["pair_id"]
+                    or any(row[key] != identity[key] for key in IDENTITY_FIELDS)
+                ):
                     raise ValueError("row differs from its trusted train identity")
                 entry.update(family=item.family, variant=item.variant, expected_claim_status=item.truth.status)
                 strata[f"{item.family}/{item.variant}/{item.truth.status}"] += 1

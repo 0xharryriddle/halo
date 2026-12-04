@@ -27,7 +27,7 @@ from tread_quant.items import CLEAN_TWIN, TRAP
 from tread_quant.offline_rows import build, group_floor, round_two_eligibility
 from tread_quant.oracle_provenance import oracle_digest
 from tread_quant.runner import script_digest
-from tread_quant.store import build_item, write_jsonl
+from tread_quant.store import build_item, read_jsonl, write_jsonl
 
 
 def _sample(item, reward, *, invalid=False, truncated=False):
@@ -109,11 +109,28 @@ def test_build_groups_exact_oracle_rewards_and_drops_out_of_scope_episodes(corpu
     ] * 2
     assert json.loads(row["completions"][0][0]["tool_calls"][0]["function"]["arguments"])["path"] == "solution.py"
     assert row["producer"] == "frozen-sft" and row["oracle_sha256"] == oracle_digest()
-    assert [p["oracle_receipt"]["probes"]["claim"] for p in row["provenance"]] == ["pass", "fail"]
-    assert [p["reward"] for p in row["provenance"]] == row["rewards"]
+    evidence = json.loads(row["provenance"])
+    assert [p["oracle_receipt"]["probes"]["claim"] for p in evidence] == ["pass", "fail"]
+    assert [p["reward"] for p in evidence] == row["rewards"]
     assert row["completions"][0][-1]["thinking"] == "Check the result"
     assert row["reasoning_effort"] == "low"
     assert any(tool["function"]["name"] == "run_solution" for tool in json.loads(row["tools"]))
+
+
+def test_offline_missing_program_is_a_valid_zero_but_a_stale_grader_is_not(corpus):
+    paths, manifest, _ = corpus
+    header, miss = read_jsonl(paths[1])
+    verdict = miss["info"][VERDICT_KEY]
+    verdict.update(solution="missing", probes={})
+    miss["messages"] = [m for m in miss["messages"] if not m.get("tool_calls") and m["role"] != "tool"]
+    write_jsonl(paths[1], [header, miss])
+    (row,) = build(paths, [manifest])
+    assert row["rewards"] == [1, 0]
+    assert json.loads(row["provenance"])[1]["oracle_receipt"]["disposition"] == "missing_solution"
+    verdict["oracle_sha256"] = "0" * 64
+    write_jsonl(paths[1], [header, miss])
+    with pytest.raises(ValueError, match="stale oracle_sha256"):
+        build(paths, [manifest])
 
 
 @pytest.mark.parametrize("count,width,verdict", [(63, 7, "skip"), (64, 4, "skip"), (64, 5, "train")])

@@ -137,6 +137,8 @@ def build(
     for group in groups.values():
         rewards = group["rewards"]
         if min(rewards) != max(rewards):
+            # Stage receipts have item-specific nested keys. Keep them out of Arrow's trainer feature inference.
+            group["provenance"] = json.dumps(group["provenance"], sort_keys=True, allow_nan=False)
             group["advantages"] = compute_group_advantages(rewards, "z_norm", 0.0)
             rows.append(group)
     return rows
