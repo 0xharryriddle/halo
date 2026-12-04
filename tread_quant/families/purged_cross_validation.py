@@ -7,7 +7,7 @@ import io
 
 import numpy as np
 
-from tread_quant.contract import CANNOT_COMPUTE, COMPLETED, NUMBER, GridSpec
+from tread_quant.contract import CANNOT_COMPUTE, COMPLETED, INTEGER, GridSpec
 from tread_quant.families.base import Family, Script, final_answer
 from tread_quant.items import CLEAN_TWIN, TRAIN, TRAP, Item, OutputSpec, Truth
 
@@ -105,8 +105,7 @@ def _generate_labels(seed: int, variant: str) -> str:
     crossing_row = fold_size - int(rng.integers(2, 5))
     first_fold_friday = fold_size + 4
 
-    # All outputs are small integers (counts <= 68); one code or count step exceeds even the claim tolerance by
-    # more than 10x. Resample horizons if a later row would erase the planted latest-resolution or weekend case.
+    # Resample horizons if a later row would erase the planted latest-resolution or weekend case.
     for _ in range(100):
         ends = starts + rng.integers(1, 8, size=observation_count)
         if variant == CLEAN_TWIN:
@@ -148,7 +147,7 @@ def _evaluate_labels(text: str) -> tuple[GridSpec, Truth]:
         codes[excluded, column] = 0
         codes[test_indices, column] = 2
         results[TRAIN_COUNT_FIELDS[column]] = int(np.count_nonzero(codes[:, column] == 1))
-    return GridSpec("obs_id", identifiers, FOLD_COLUMNS), Truth(
+    return GridSpec("obs_id", identifiers, FOLD_COLUMNS, integer=True), Truth(
         results=results, status=COMPLETED, claims=dict(results), weights=codes
     )
 
@@ -213,8 +212,8 @@ class PurgedCrossValidation(Family):
                 grid_file=FOLD_FILE,
                 positions=grid,
                 ledger=None,
-                results=dict.fromkeys(TRAIN_COUNT_FIELDS, NUMBER),
-                claims=dict.fromkeys(TRAIN_COUNT_FIELDS, NUMBER),
+                results=dict.fromkeys(TRAIN_COUNT_FIELDS, INTEGER),
+                claims=dict.fromkeys(TRAIN_COUNT_FIELDS, INTEGER),
                 statuses=(COMPLETED, CANNOT_COMPUTE),
             ),
             truth=truth,

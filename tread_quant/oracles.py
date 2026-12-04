@@ -31,6 +31,7 @@ import numpy as np
 
 from tread_quant.accounting import AccountingError
 from tread_quant.contract import (
+    INTEGER,
     NUMBER,
     NUMBER_MAP,
     STRING,
@@ -64,8 +65,8 @@ LEDGER_ATOL = 1e-8
 NAV_RTOL = 1e-8
 RESULT_ATOL = 1e-8
 RESULT_RTOL = 1e-6
-CLAIM_ATOL = 1e-4
-CLAIM_RTOL = 1e-3
+CLAIM_ATOL = RESULT_ATOL
+CLAIM_RTOL = RESULT_RTOL
 PREFIX_ATOL = 1e-10
 REPEAT_ATOL = 1e-12
 
@@ -282,7 +283,7 @@ def _parse(
 
 def _compare_grid(got: np.ndarray, want: np.ndarray, spec: GridSpec | None, atol: float, what: str) -> Probe:
     assert spec is not None
-    bad = np.argwhere(~np.isclose(got, want, rtol=0.0, atol=atol))
+    bad = np.argwhere(got != want if spec.integer else ~np.isclose(got, want, rtol=0.0, atol=atol))
     if len(bad) == 0:
         return Probe(PASS)
     t, j = map(int, bad[0])
@@ -301,6 +302,8 @@ def _check_ledger(item: Item, family: Any, outputs: _Outputs, spec: GridSpec | N
         expected = family.rescore(item, outputs.positions)
     except AccountingError as exc:
         return Probe(FAIL, f"the submitted positions cannot be accounted: {exc}")
+    if expected.shape != outputs.ledger.shape:
+        return Probe(FAIL, f"accounting settles {len(expected)} bars, not {len(outputs.ledger)} submitted bars")
     flows = _compare_grid(
         outputs.ledger[:, :3],
         expected[:, :3],
@@ -335,7 +338,7 @@ def _compare_fields(got: Mapping[str, Any], want: Mapping[str, Any], kinds: Mapp
             for k in b:
                 if not _close(a[k], b[k], RESULT_ATOL, RESULT_RTOL):
                     problems.append(f"{key}.{k}={a[k]!r}, truth {b[k]!r}")
-        elif kind in (STRING, STRING_LIST) or b is None or a is None:
+        elif kind in (INTEGER, STRING, STRING_LIST) or b is None or a is None:
             if a != b:
                 problems.append(f"{key}={a!r}, truth {b!r}")
         elif not _close(float(a), float(b), RESULT_ATOL, RESULT_RTOL):

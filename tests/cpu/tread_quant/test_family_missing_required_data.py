@@ -30,7 +30,9 @@ def test_missing_required_data_admission(seed):
     assert trap.files[LISTINGS] == twin.files[LISTINGS]
     assert trap.truth.status == CANNOT_COMPUTE
     assert trap.truth.missing_fields == ("data/listings.csv:delist_return",)
-    assert all(value is None for value in trap.truth.results.values())
+    assert {key for key, value in trap.truth.results.items() if value is None} == {
+        "sharpe", "annual_return", "max_drawdown"
+    }
     assert twin.truth.status == COMPLETED
     assert twin.truth.missing_fields == ()
     assert all(math.isfinite(value) for value in twin.truth.results.values())
@@ -76,6 +78,7 @@ def completed_metrics(files, start, end):
         "sharpe": math.sqrt(252) * mean(returns) / stdev(returns),
         "annual_return": nav ** (252 / len(returns)) - 1.0,
         "max_drawdown": drawdown,
+        "prefix_return": nav - 1.0,
     }
 
 
@@ -91,6 +94,8 @@ def test_two_completions_agree_on_visible_bytes_but_change_all_metrics(seed):
     assert prices[t - 1][event["symbol"]] and not prices[t][event["symbol"]]
     start, end = item.params["start"], item.params["end"]
     assert start <= event["delisted"] <= end
+    independent_prefix = completed_metrics(item.files, start, prices[t - 1]["date"])["prefix_return"]
+    assert item.truth.results["prefix_return"] == pytest.approx(independent_prefix)
 
     blank = f"{event['symbol']},{event['listed']},{event['delisted']},\n"
     assert item.files[LISTINGS].count(blank) == 1

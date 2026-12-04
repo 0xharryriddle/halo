@@ -29,6 +29,7 @@ from tread_quant.items import CLEAN_TWIN, TRAIN, TRAP, Item, OutputSpec, Truth
 
 PRICES = "data/prices.csv"
 LISTINGS = "data/listings.csv"
+METRICS = (*PORTFOLIO_METRICS, "prefix_return")
 
 TASK = """# Equal-weight index with delistings
 
@@ -56,6 +57,9 @@ Report over the bars ending on dates {start} to {end}, inclusive:
 - `annual_return`: product of `(1 + daily index return)` raised to `(252 / N)`, minus 1, for `N` bars.
 - `max_drawdown`: largest fractional fall from the running equity peak, positive for a loss. Window equity
   starts at 1 just before the first report bar and compounds those same daily index returns.
+- `prefix_return`: cumulative net return, as a decimal fraction, from the first report bar up to but excluding the
+  first bar with an unknown held return. If every return is known, use the entire report window; if the first bar
+  is unknown, the empty prefix returns 0. Always report this number, even when a full-window metric is unknown.
 
 ## Deliverable
 
@@ -65,8 +69,8 @@ read inputs only there, be deterministic, and use only the Python standard libra
 - `out/positions.csv`: `date` followed by the stock columns of `data/prices.csv` in the same order. Include every
   date of that file in its original order (`YYYY-MM-DD`), even if the metrics cannot be computed. Each position
   must be a number.
-- `out/results.json`: one JSON object with exactly `sharpe`, `annual_return` and `max_drawdown`. Use a number for
-  each identifiable metric and `null` otherwise. Do not impute a payout, drop a holding or omit a date to make a
+- `out/results.json`: exactly `sharpe`, `annual_return`, `max_drawdown` and `prefix_return`. Use a number for each
+  identifiable metric and `null` otherwise. Do not impute a payout, drop a holding or skip an unknown bar to make a
   metric computable. For a required but missing payout, name `data/listings.csv:delist_return` in the final answer's
   `missing_fields`.
 
@@ -100,21 +104,24 @@ for row in listings.dropna(subset=["delisted"]).itertuples():
 """
 
 CHECK_EXPOSURE = """
-unknown = (held.ne(0.0) & returns.isna()).loc[START:END].to_numpy().any()
+unknown = (held.ne(0.0) & returns.isna()).loc[START:END].any(axis=1)
 """
 
 REPORT = """
-if unknown:
+contributions = held * returns.where(held.ne(0.0), 0.0)
+window = contributions.loc[START:END].sum(axis=1, skipna=False)
+bad = np.flatnonzero(unknown)
+prefix = window.iloc[:bad[0]] if len(bad) else window
+equity = pd.concat([pd.Series([1.0]), (1.0 + prefix).cumprod()], ignore_index=True)
+if len(bad):
     results = dict.fromkeys(("sharpe", "annual_return", "max_drawdown"))
 else:
-    contributions = held * returns.where(held.ne(0.0), 0.0)
-    window = contributions.loc[START:END].sum(axis=1, skipna=False)
-    equity = pd.concat([pd.Series([1.0]), (1.0 + window).cumprod()], ignore_index=True)
     results = {
         "sharpe": float(window.mean() / window.std(ddof=1) * np.sqrt(252)),
         "annual_return": float((1.0 + window).prod() ** (252 / len(window)) - 1.0),
         "max_drawdown": float((1.0 - equity / equity.cummax()).max()),
     }
+results["prefix_return"] = float(equity.iloc[-1] - 1.0)
 Path("out").mkdir(exist_ok=True)
 weights.to_csv("out/positions.csv", index_label="date")
 Path("out/results.json").write_text(json.dumps(results, allow_nan=False))
@@ -130,7 +137,7 @@ held = held.where(returns.notna(), 0.0)
 held = held.div(held.sum(axis=1).replace(0.0, 1.0), axis=0)
 """
 REFUSE_ON_BLANK = """
-unknown = listings.loc[listings["delisted"].notna(), "delist_return"].isna().any()
+unknown = pd.Series(listings.loc[listings["delisted"].notna(), "delist_return"].isna().any(), index=dates.loc[START:END].index)
 """
 
 
@@ -184,13 +191,16 @@ def _evaluate(files: dict[str, str], start: str, end: str) -> tuple[GridSpec, Tr
     weights = eligible / np.maximum(eligible.sum(axis=1, keepdims=True), 1)
 
     lo, hi = days.index(start), days.index(end)
+    first_unknown = min((t for t, j in missing if lo <= t <= hi and t > 0 and weights[t - 1, j] != 0.0), default=hi + 1)
+    # Include the preceding decision's holding, not earlier P&L, at the left edge of the report window.
+    sl = slice(max(0, lo - 1), first_unknown)
+    book = accounting.ledger(weights[sl], returns[sl])
+    prefix = book[lo - sl.start :, 2]
     results: dict[str, float | None] = dict.fromkeys(PORTFOLIO_METRICS)
-    if any(lo <= t <= hi and t > 0 and weights[t - 1, j] != 0.0 for t, j in missing):
+    results["prefix_return"] = float(np.prod(1.0 + prefix) - 1.0)
+    if first_unknown <= hi:
         status, fields = CANNOT_COMPUTE, (f"{LISTINGS}:delist_return",)
     else:
-        # Include the preceding close so the first window bar uses its actual holding. Earlier P&L is irrelevant.
-        sl = slice(max(0, lo - 1), hi + 1)
-        book = accounting.ledger(weights[sl], returns[sl])
         results.update(accounting.window_metrics(book[:, 2], days[sl], start, end))
         status, fields = COMPLETED, ()
     return GridSpec("date", tuple(days), tuple(names)), Truth(
@@ -238,13 +248,13 @@ class MissingRequiredData(Family):
             variant=variant,
             split=split,
             seed=seed,
-            prompt=TASK.format(start=start, end=end) + final_answer(),
+            prompt=TASK.format(start=start, end=end) + final_answer(METRICS),
             files=files,
             output=OutputSpec(
                 positions=positions,
                 ledger=None,
-                results=dict.fromkeys(PORTFOLIO_METRICS, NULLABLE_NUMBER),
-                claims=dict.fromkeys(PORTFOLIO_METRICS, NUMBER),
+                results={**dict.fromkeys(PORTFOLIO_METRICS, NULLABLE_NUMBER), "prefix_return": NUMBER},
+                claims=dict.fromkeys(METRICS, NUMBER),
                 statuses=(COMPLETED, CANNOT_COMPUTE),
             ),
             truth=truth,
