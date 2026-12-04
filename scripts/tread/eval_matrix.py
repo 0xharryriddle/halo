@@ -133,16 +133,18 @@ def get_serving_window(path: Path = BUDGET_PREREGISTRATION) -> int:
     return int(found[0])
 
 
+def harmony_template_for_date(template: str, date: str) -> str:
+    if template.count(_HARMONY_DATE_EXPRESSION) != 1:
+        raise ValueError("Harmony template no longer exposes a single conversation date")
+    return template.replace(_HARMONY_DATE_EXPRESSION, json.dumps(date))
+
+
 def build_vllm_command(model: str, family: str, *, port: int, host: str, tp: int = 1, root: Path = ROOT) -> list[str]:
     if family not in FAMILIES:
         raise ValueError(f"unknown model family: {family}")
     template = None
     if family == "gpt-oss":
-        template = (root / HARMONY_TEMPLATE).read_text(encoding="utf-8")
-        if template.count(_HARMONY_DATE_EXPRESSION) != 1:
-            raise ValueError("Harmony template no longer exposes a single conversation date")
-        # Bind only the evaluation render; the training/export tokenizer keeps its original template bytes.
-        template = template.replace(_HARMONY_DATE_EXPRESSION, json.dumps(HARMONY_DATE))
+        template = harmony_template_for_date((root / HARMONY_TEMPLATE).read_text(encoding="utf-8"), HARMONY_DATE)
     return [
         "vllm",
         "serve",
@@ -207,6 +209,13 @@ def build_eval_contract(family: str) -> dict:
     }
 
 
+def eval_env_kwargs(family: str, manifest: Path, sandbox: str) -> dict:
+    kwargs = {"manifest": str(manifest), "sandbox_backend": sandbox, "max_tool_calls_per_turn": 1}
+    if family == "gpt-oss":
+        kwargs.update(reasoning_effort="medium", carry_reasoning="current_turn")
+    return kwargs
+
+
 def build_eval_run(
     *,
     dataset: Path,
@@ -227,9 +236,7 @@ def build_eval_run(
     if split not in ("dev", "final") or max_workers < 1 or sandbox not in ("bubblewrap", "modal"):
         raise ValueError("use split dev/final, positive worker count and a confined bubblewrap or modal sandbox")
     trajectory = output / f"seed-{seed}.jsonl"
-    kwargs = {"manifest": str(manifest), "sandbox_backend": sandbox, "max_tool_calls_per_turn": 1}
-    if family == "gpt-oss":
-        kwargs.update(reasoning_effort="medium", carry_reasoning="current_turn")
+    kwargs = eval_env_kwargs(family, manifest, sandbox)
     argv = [interpreter]
     if prompt is not None:
         if prompt_sha256 is None:

@@ -65,6 +65,23 @@ Artifacts: `references.episodes.jsonl`, `research.jsonl` and `research.report.js
 
 Before fitting, freeze the hashes of the actual YAML, staged data, model files and template, the checkout and image, trainer GPU layout, seed and any CLI overrides. Keep these with the run. For Modal, save the input YAML as well as `launch.json`: the launch receipt pins the command but not files on `/outputs`. Do the same for each stage-4 fit, retaining its exact starting export. Put any non-runbook training overrides in the YAML actually passed to Halo.
 
+**Twenty-step fit/export gate.** On the approved device, run only the selected track's short fit, export and `weights` check before a full fit. Use the staged, pinned Hub snapshot and the real training bundle. The weights receipt records finite optimizer windows, changed LoRA B matrices, an exact comparison of unadapted tensors (including GPT-OSS sinks), and base, fitted-adapter and standalone BF16 logit comparisons on a fixed prompt. Passing `weights` alone does not qualify the export.
+
+```bash
+HF_HUB_OFFLINE=1 python scripts/training/sft.py tread_quant/configs/sft-gpt-oss-20b-lora.yaml --max_steps=20 --save_strategy=steps --save_steps=20 --logging_steps=1 --logging_nan_inf_filter=false --model_revision="$OSS_REV" --attn_implementation=flash_attention_4 --output_dir="$HALO_SCRATCH/oss-smoke" --report_to=none --push_to_hub=false
+HF_HUB_OFFLINE=1 python -m scripts.tread.export_checkpoint --track ft-gpt-oss --checkpoint "$HALO_SCRATCH/oss-smoke/checkpoint-20" --base openai/gpt-oss-20b --base-revision "$OSS_REV" --out "$HALO_SCRATCH/oss-smoke-export"
+HF_HUB_OFFLINE=1 python -m scripts.tread.fit_export_smoke weights --track ft-gpt-oss --run "$HALO_SCRATCH/oss-smoke" --export "$HALO_SCRATCH/oss-smoke-export" --out "$HALO_SCRATCH/oss-smoke-weights.json"
+HF_HUB_OFFLINE=1 python scripts/training/sft.py tread_quant/configs/sft-qwen3-4b-lora.yaml --max_steps=20 --save_strategy=steps --save_steps=20 --logging_steps=1 --logging_nan_inf_filter=false --model_revision="$QWEN_REV" --output_dir="$HALO_SCRATCH/qwen-smoke" --report_to=none --push_to_hub=false
+HF_HUB_OFFLINE=1 python -m scripts.tread.export_checkpoint --track ft-hf --checkpoint "$HALO_SCRATCH/qwen-smoke/checkpoint-20" --base Qwen/Qwen3-4B-Instruct-2507 --base-revision "$QWEN_REV" --out "$HALO_SCRATCH/qwen-smoke-export"
+HF_HUB_OFFLINE=1 python -m scripts.tread.fit_export_smoke weights --track ft-hf --run "$HALO_SCRATCH/qwen-smoke" --export "$HALO_SCRATCH/qwen-smoke-export" --out "$HALO_SCRATCH/qwen-smoke-weights.json"
+```
+
+After `weights` releases the GPU, start one matching stage-3 vLLM service on it, substituting the short export's absolute path for `VLLM_MODEL`. The server and evaluator must mount that path identically. Do not launch the trainer. Point `$SMOKE_URL` at its loopback `/v1` endpoint and `$SMOKE_WEIGHTS` at the passing weights receipt. `golden` verifies the export hashes and server model identity, then the **served policy** plays one fixed smoke-only world through Halo with bubblewrap tools and grader. A pass requires a completed final answer and oracle reward 1. Keep the scratch-only `*.golden.jsonl` alongside the JSON verdict; a miss is not a pass and this one episode is not a benchmark. Stop the smoke server before the full fit.
+
+```bash
+HF_HUB_OFFLINE=1 python -m scripts.tread.fit_export_smoke golden --weights "$SMOKE_WEIGHTS" --base-url "$SMOKE_URL" --out "$SMOKE_RECEIPT"
+```
+
 ```bash
 python scripts/training/sft.py tread_quant/configs/sft-gpt-oss-20b-lora.yaml --model_revision="$OSS_REV" --attn_implementation=flash_attention_4 --output_dir="$HALO_SCRATCH/oss-sft" --report_to=none --push_to_hub=false
 python scripts/training/sft.py tread_quant/configs/sft-qwen3-4b-lora.yaml --model_revision="$QWEN_REV" --output_dir="$HALO_SCRATCH/qwen-sft" --report_to=none --push_to_hub=false
@@ -125,6 +142,12 @@ python -m tread_quant.gates warm-start --track "$TRACK" --eval "$WARM_SUMMARY" -
 Run once per track before training GRPO. Start the matching stage-3 server below (only one endpoint is needed for the pilot), serving the stage-2 SFT export. Set `$TRAIN_URL` to its loopback `/v1` URL and `$TRAIN_SERVED_MODEL` to its served name (normally the exact export path). Set `$TRACK_ONLINE_YAML` to a scratch copy of the matching oracle-only online config, changing only `model_name_or_path` to the absolute local export and removing `model_revision` if present. The evaluator loads the rollout contract from that YAML, including temperature and the turn, per-generation and episode token caps. Do not override those settings or use `HALO_EVAL_EXTRA_BODY`. The pilot uses local bubblewrap for both tools and grading; stop if confinement is unavailable. Get approval before using rented GPUs. Use a fresh `$PILOT_TRAJECTORY`, `$HEADROOM_REPORT` and `$MIXED_TRAIN_JSONL` for each track and round.
 
 Staged rollouts use the same fit/commit protocol as the references. After commit, `read_file` and `list_files` see only the frozen script, state, released inputs and prediction outputs. Shell, Python, writes and refits are refused. Inspect the private verdict's `stage` record for the input, script and fit hashes, pre-fit canary checks and denied calls. A missing commit or denied access scores zero; a failed isolation backend is not a model miss. With Modal, budget a private sandbox for the fit workspace and one per staged script invocation, including every oracle replay.
+
+**Live serving parity.** Run once per track on its first approved serve, before the pilot or any metered reinforcement step, not as a separate paid job. Use that server's exact model name and the corresponding local tokenizer directory in `$SERVED_CHECKPOINT`. For the stage-3 GPT-OSS service, `$SERVE_DATE` is the server's actual calendar date; for the date-bound eval service use `2026-12-03`. The comparison binds the local SFT, online and evaluation renders to the same effective date without replacing the server's template. The receipt gives each token count, digest and first differing ID/index (including a missing suffix), plus whether the parser returned the requested file read and family-appropriate reasoning. It retains no reasoning text. A missing ID list, parser failure or mismatch blocks training. On the first approved HF Jobs Halo image run, separately record a non-skipped result for `test_gpt_oss_upstream_harmony_differs_from_halo`.
+
+```bash
+HF_HUB_OFFLINE=1 python -m scripts.tread.serve_parity --track "$TRACK" --model "$TRAIN_SERVED_MODEL" --base-url "$TRAIN_URL" --tokenizer "$SERVED_CHECKPOINT" --online-config "$TRACK_ONLINE_YAML" --harmony-date "$SERVE_DATE" --out "$SERVE_PARITY_RECEIPT"
+```
 
 ```bash
 HF_HUB_OFFLINE=1 python scripts/environments/inference/eval_env.py --env_type tread_quant --dataset data/tread_quant/train.jsonl --split train --id_field item_id --context_fields item_id --env_kwargs '{"manifest":"data/tread_quant/train.manifest.jsonl","sandbox_backend":"bubblewrap","grader_backend":"bwrap","sandbox_options":{}}' --training_config "$TRACK_ONLINE_YAML" --model "$TRAIN_SERVED_MODEL" --base_url "$TRAIN_URL" --api_key EMPTY --num_examples 0 --num_samples 8 --max_workers 4 --keep_reasoning --save_trajectories "$PILOT_TRAJECTORY"
@@ -300,6 +323,13 @@ python -m scripts.tread.eval_matrix --family qwen --base-model "$QWEN_BASE" --tr
 ```bash
 python -m tread_quant.primary --matrix "$HALO_SCRATCH/oss-final-matrix" --manifest "$FINAL_DATA/final.manifest.jsonl"
 python -m tread_quant.primary --matrix "$HALO_SCRATCH/qwen-final-matrix" --manifest "$FINAL_DATA/final.manifest.jsonl"
+```
+
+**One replay exhibit, after selection.** Use one frozen arm/seed trajectory and its manifest. Choose a trap with a witnessed change in a decision, its passing matched twin, and a different unsuccessful `not-witnessed` or `inconclusive` case. If the recorded episodes do not contain all three, report that instead of manufacturing a witness or relabeling a ledger error. Extraction runs the confined oracle and checks the original verdicts. The exhibit embeds the three scripts and final claims, any committed fit state, reconstructible input identities, changed input and unchanged known-prefix digests, first changed decision/asset and values, oracle digest and replay command. The replay needs the same checkout and bubblewrap, not the source manifests or trajectories. Review the executable content and its publication rights before sharing it. A not-witnessed result is not proof of no leakage.
+
+```bash
+python -m tread_quant.exhibit extract --trajectory "$EXHIBIT_TRAJECTORY" --manifest "$FINAL_DATA/final.manifest.jsonl" --witness "$WITNESS_ITEM" --miss "$MISS_ITEM" --out "$EXHIBIT_JSON"
+python -m tread_quant.exhibit replay --exhibit "$EXHIBIT_JSON" --out "$EXHIBIT_REPLAY_RECEIPT"
 ```
 
 **Optional secondary report panel — after selection, not part of the judged command.** Run separately per track on the locked candidate's matched raw-base and trained trajectories. Set `$FINAL_MATRIX` to that track's final matrix directory, `$STUDENT_FAMILY` to `gpt-oss` or `qwen`, and `$PANEL_OUT` to a new scratch directory. Without explicit spend approval, skip the panel. For an authorized Nebius run, supply its credential through the approved secret mechanism, `$PANEL_USD` as the total cap, and each judge's approved input/output USD per million tokens. Publish the per-judge outcomes, agreement, missing comparisons and usage separately from executable scores; never feed them back into training or selection.
