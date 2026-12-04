@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import html
 import json
 import os
 import re
@@ -14,10 +15,172 @@ from threading import Thread
 
 import pytest
 
+from scripts.tread.eval_matrix import METHODOLOGY_SHA256
 from tread_quant.dashboard import collect
 from tread_quant.dashboard import server as dashboard_server
 
 FIXTURES = Path(__file__).with_name("fixtures_dashboard")
+
+
+def _toy_matrix(root, family, case):
+    """Fabricated aggregate reports only. Never generate items, trajectories or model results."""
+    root.mkdir()
+    base, trained = f"fixture/{family}-base", f"fixture/{root.name}-checkpoint"
+    arms = [
+        {"name": "raw-base", "model": base, "prompt_sha256": None},
+        {"name": "prompted-base", "model": base, "prompt_sha256": METHODOLOGY_SHA256},
+        {"name": "trained", "model": trained, "prompt_sha256": None},
+    ]
+    schedule = {"arms": arms, "split": "final", "seeds": [0, 1, 2]}
+    plan = {**schedule, "schema": "tread-eval-run/1", "family": family, "env": {"private": "TOY-PLAN-CANARY"}}
+    summary = {
+        **schedule,
+        "schema": "tread-eval-summary/1",
+        "created_utc": "synthetic fixture",
+        "families": ["toy"],
+        "cells": [
+            {
+                "arm": "trained",
+                "family": "toy",
+                "variant": "trap",
+                "seed": None,
+                "n_valid": 8,
+                "n_pass": 6,
+                "n_infra_invalid": 0,
+                "rate": 0.75,
+            }
+        ],
+        "paired": [],
+        "end_reasons": [],
+    }
+    receipts = {}
+    for filename, artifact in (("eval-plan.json", plan), ("eval_summary.json", summary)):
+        data = json.dumps(artifact).encode()
+        (root / filename).write_bytes(data)
+        receipts[filename] = hashlib.sha256(data).hexdigest()
+    if case == "missing":
+        return
+
+    def counts(items):
+        return {a["name"]: {"scheduled": items * 3, "eligible": items * 3} for a in arms}
+
+    primary = {
+        "scheduled_items": 8,
+        "manifest_items": 8,
+        "arms": counts(8),
+        "contrasts": {},
+        "cohort": "eval-out",
+        "variant": "trap",
+        "decision_weighting": "item_weighted",
+        "superiority_boundary_pp": 0,
+    }
+    pooled = {"scheduled_items": 16, "manifest_items": 16, "arms": counts(16)}
+    for name, effect, ci in (("raw-base", 25, [1.25, 50]), ("prompted-base", 12.5, [0.125, 25])):
+        if case in ("not_shown", "invalid"):
+            effect, ci = (0, [-8, 8]) if name == "raw-base" else (12.5, [0, 25])
+        partial = case == "incomplete" and name == "prompted-base"
+        if partial:
+            primary["arms"][name]["eligible"] -= 1
+            pooled["arms"][name]["eligible"] -= 1
+        primary["contrasts"][name] = {
+            "status": "incomplete" if partial else "complete",
+            "interpretation": "incomplete" if partial else "positive" if ci[0] > 0 else "inconclusive",
+            "eligible_items": 7 if partial else 8,
+            "eligible_item_seeds": 23 if partial else 24,
+            "item_weighted": {"effect_pp": None if partial else effect, "ci95_pp": None if partial else ci},
+            "equal_family": {"effect_pp": -99, "ci95_pp": [-100, -98]},
+        }
+    report = {
+        **schedule,
+        "schema": "tread-primary-analysis/1",
+        "endpoint": "research_correct",
+        "decision": "superior" if case == "invalid" else case,
+        "primary": primary,
+        "secondary": {"pooled": pooled},
+        "inputs": {
+            "matrix_receipts": receipts,
+            "trajectories": [{"missing_item_ids": ["TOY-ITEM-CANARY"] if case == "incomplete" else []}],
+        },
+    }
+    (root / "primary_analysis.json").write_text(json.dumps(report), encoding="utf-8")
+    return report
+
+
+def test_primary_receipts_bind_model_identity_without_directory_inference(tmp_path):
+    root = tmp_path / "TOY-ft-hf"
+    _toy_matrix(root, "gpt-oss", "superior")
+    headline = collect.collect_run(root)["primary"]
+    assert headline == {
+        "decision": "superior",
+        "track": "ft-gpt-oss",
+        "trained": "fixture/TOY-ft-hf-checkpoint",
+        "base": "fixture/gpt-oss-base",
+        "contrasts": {
+            "raw-base": {"effect_pp": 25, "ci95_pp": [1.25, 50]},
+            "prompted-base": {"effect_pp": 12.5, "ci95_pp": [0.125, 25]},
+        },
+    }
+    plan = root / "eval-plan.json"
+    original = plan.read_bytes()
+    plan.unlink()
+    assert collect.collect_run(root)["primary"] == {**headline, "track": None}
+    plan.write_bytes(original.replace(b'"family": "gpt-oss"', b'"family": "qwen"'))
+    assert collect.collect_run(root)["primary"]["decision"] == "invalid"
+    plan.write_bytes(original)
+    with (root / "eval_summary.json").open("ab") as stream:
+        stream.write(b"\n")
+    assert collect.collect_run(root)["primary"]["decision"] == "invalid"
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("schema",), "other/1"),
+        (("split",), "dev"),
+        (("primary", "decision_weighting"), "equal_family"),
+        (("primary", "variant"), "twin"),
+        (("primary", "contrasts", "raw-base", "interpretation"), "adverse"),
+        (("primary", "contrasts", "raw-base", "item_weighted", "effect_pp"), float("nan")),
+        (("primary", "contrasts", "raw-base", "item_weighted", "ci95_pp"), [4, 2]),
+        (("primary", "contrasts", "raw-base", "item_weighted", "ci95_pp"), [True, 2]),
+        (("primary", "contrasts", "raw-base", "status"), "incomplete"),
+        (("primary", "contrasts", "raw-base", "eligible_items"), 7),
+        (("secondary", "pooled", "arms", "trained", "eligible"), 47),
+        (("arms", 1, "model"), "fixture/other"),
+    ],
+)
+def test_inconsistent_primary_never_reports_a_gain(tmp_path, path, value):
+    root = tmp_path / "TOY-invalid"
+    report = _toy_matrix(root, "qwen", "superior")
+    field = report
+    for key in path[:-1]:
+        field = field[key]
+    field[path[-1]] = value
+    (root / "primary_analysis.json").write_text(json.dumps(report), encoding="utf-8")
+    assert collect.collect_run(root)["primary"]["decision"] == "invalid"
+
+
+def test_incomplete_matrix_can_have_two_complete_positive_primary_contrasts(tmp_path):
+    root = tmp_path / "TOY-partial-twins"
+    report = _toy_matrix(root, "qwen", "superior")
+    report["decision"] = "incomplete"
+    report["secondary"]["pooled"]["arms"]["trained"]["eligible"] -= 1
+    (root / "primary_analysis.json").write_text(json.dumps(report), encoding="utf-8")
+    result = collect.collect_run(root)["primary"]
+    assert result["decision"] == "incomplete"
+    assert result["contrasts"]["prompted-base"] == {"effect_pp": 12.5, "ci95_pp": [0.125, 25]}
+
+
+def test_primary_report_malformed_or_linked_from_another_run_is_not_evidence(tmp_path):
+    own, other = tmp_path / "TOY-selected", tmp_path / "TOY-other"
+    own.mkdir()
+    _toy_matrix(other, "qwen", "superior")
+    path = own / "primary_analysis.json"
+    path.symlink_to(other / path.name)
+    assert collect.collect_run(own)["primary"] == {"decision": "invalid"}
+    path.unlink()
+    path.write_text('{"schema":', encoding="utf-8")
+    assert collect.collect_run(own)["primary"] == {"decision": "invalid"}
 
 
 def test_collect_full_run():
@@ -310,6 +473,101 @@ window.addEventListener('load', () => {
     reward = re.search(r"<figcaption>Reward</figcaption>(.*?)</figure>", html, re.S)
     assert reward and ">Total reward<" in reward[1]
     assert len(re.findall(r'<path[^>]+class="run-ink trace"', reward[1])) == 1
+
+
+def test_toy_primary_headlines_switch_with_the_selected_run(tmp_path):
+    chrome = shutil.which("google-chrome")
+    if chrome is None:
+        return pytest.skip("Chrome is not installed")
+    cases = ["superior", "not_shown", "incomplete", "missing", "invalid"]
+    runs = []
+    for case in cases:
+        for family in ("gpt-oss", "qwen"):
+            root = tmp_path / f"TOY-{len(runs)}-{case}"
+            _toy_matrix(root, family, case)
+            (root / "trainer_state.json").write_text('{"log_history":[{"step":1,"loss":0.5}]}', encoding="utf-8")
+            runs.append(root)
+    snapshot = tmp_path / "toy-dashboard.html"
+    subprocess.run([sys.executable, "-m", "tread_quant.dashboard", "--runs", *runs, "--export", snapshot], check=True)
+    page = snapshot.read_text(encoding="utf-8")
+    assert "TOY-ITEM-CANARY" not in page and "TOY-PLAN-CANARY" not in page
+    interaction = """
+window.addEventListener('load', async () => {
+  const buttons = document.querySelectorAll('#runs button'), seen = [];
+  for (let id = 0; id < buttons.length; id++) {
+    buttons[id].click();
+    const cleared = id === 0 || !document.querySelector('#run-data section.panel');
+    const baseline = document.getElementById('compare');
+    baseline.value = id === 0 ? '1' : '0';
+    baseline.dispatchEvent(new Event('change'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const panels = document.querySelectorAll('#run-data section.panel');
+    seen.push({cleared, baseline: document.querySelector('.training-header .section-note')?.textContent,
+      heading: document.getElementById('run-heading').textContent, primary: panels[0].innerText,
+      rows: [...panels[0].querySelectorAll('tbody tr')].map(r => [...r.cells].map(c => c.textContent)),
+      pooled: [...panels].find(p => p.querySelector('h3').innerText.includes('Descriptive'))?.innerText});
+  }
+  document.body.dataset.observed = JSON.stringify(seen);
+});
+"""
+    digest = base64.b64encode(hashlib.sha256(interaction.encode()).digest()).decode()
+    probe = tmp_path / "probe.html"
+    probe.write_text(
+        page.replace("script-src ", f"script-src 'sha256-{digest}' ", 1).replace(
+            "</body>", f"<script>{interaction}</script></body>"
+        ),
+        encoding="utf-8",
+    )
+    dom = subprocess.check_output(
+        [
+            chrome,
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--disable-background-networking",
+            "--no-first-run",
+            "--host-resolver-rules=MAP * ~NOTFOUND",
+            f"--user-data-dir={tmp_path / 'chrome'}",
+            "--virtual-time-budget=1500",
+            "--dump-dom",
+            probe.as_uri(),
+        ],
+        text=True,
+        stderr=subprocess.PIPE,
+        timeout=30,
+    )
+    seen = json.loads(html.unescape(re.search(r'data-observed="([^"]+)"', dom)[1]))
+    labels = [
+        "Superiority demonstrated",
+        "Superiority not demonstrated",
+        "Insufficient data",
+        "No primary analysis",
+        "Invalid primary analysis",
+    ]
+    for i, result in enumerate(seen):
+        headline, case = result["primary"], i // 2
+        assert result["heading"] == runs[i].name and labels[case] in headline
+        assert result["cleared"] and runs[1 if i == 0 else 0].name in result["baseline"]
+        assert "75.0%" in result["pooled"]
+        if cases[case] in ("missing", "invalid"):
+            assert not result["rows"] and "checkpoint" not in headline
+        else:
+            family, track = ("gpt-oss", "ft-gpt-oss") if i % 2 == 0 else ("qwen", "ft-hf")
+            assert f"fixture/{runs[i].name}-checkpoint" in headline and f"fixture/{family}-base" in headline
+            assert (
+                track in headline and "research_correct" in headline and "eval-out" in headline and "trap" in headline
+            )
+            assert all(other.name + "-checkpoint" not in headline for other in runs if other != runs[i])
+            expected = [
+                ["trained − raw-base", "+25", "[+1.25, +50]"],
+                ["trained − prompted-base", "+12.5", "[+0.125, +25]"],
+            ]
+            if cases[case] == "not_shown":
+                expected = [["trained − raw-base", "0", "[-8, +8]"], ["trained − prompted-base", "+12.5", "[0, +25]"]]
+            elif cases[case] == "incomplete":
+                expected[1][1:] = ["Not available", "Not available"]
+            assert result["rows"] == expected
+    assert len(seen) == len(runs)
 
 
 if __name__ == "__main__":

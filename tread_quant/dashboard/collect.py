@@ -1,10 +1,14 @@
 """Collect observed Halo metrics and optional dashboard summaries from one run directory."""
 
+import hashlib
 import json
 import math
 import re
 from collections import defaultdict
 from pathlib import Path
+
+from scripts.tread.eval_matrix import METHODOLOGY_SHA256, RECEIPT_FILE, SEEDS
+from scripts.tread.score_model import BASE_TRACKS, TRACKS
 
 _CHECKPOINT = re.compile(r"checkpoint-([0-9]+)")
 _COMPLETION_SET = re.compile(r"completions_([0-9]+)(_eval)?")
@@ -15,7 +19,8 @@ _LOG_WINDOW = 2**20
 _COMPLETION_LIMIT = 100
 _COMPLETION_COLUMNS = ("completion", "environment_reward", "advantage", "reward_components", "reward_details")
 
-_EVAL_SCHEMA = {
+_PRIMARY_ARMS = ("raw-base", "prompted-base", "trained")
+_LEGACY_EVAL_SCHEMA = {
     "schema": str,
     "created_utc": str,
     "split": str,
@@ -43,6 +48,18 @@ _EVAL_SCHEMA = {
             "ci_lo": (float, None),
             "ci_hi": (float, None),
             "n_pairs": int,
+        }
+    ],
+}
+_EVAL_SCHEMA = _LEGACY_EVAL_SCHEMA | {
+    "end_reasons": [
+        {
+            "arm": str,
+            "seed": int,
+            "final_answer": int,
+            "output_budget_exhausted": int,
+            "turn_cap": int,
+            "invalid_or_error": int,
         }
     ],
 }
@@ -108,12 +125,15 @@ def _within(root, path):
         return False
 
 
-def _read_json(root, path, notices):
+def _read_json(root, path, notices, digests=None):
     if not _within(root, path) or not path.is_file():
         return None
     label = path.relative_to(root)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        if digests is not None:
+            digests[path.name] = hashlib.sha256(raw).hexdigest()
+        data = json.loads(raw)
     except (OSError, UnicodeError, ValueError, RecursionError):
         notices.append(f"{label}: could not read JSON; the file may still be writing.")
         return None
@@ -123,8 +143,8 @@ def _read_json(root, path, notices):
     return data
 
 
-def _read_summary(root, filename, version, schema, notices):
-    data = _read_json(root, root / filename, notices)
+def _read_summary(root, filename, version, schema, notices, digests=None):
+    data = _read_json(root, root / filename, notices, digests)
     if data is None:
         return None
     if data.get("schema") != version:
@@ -133,7 +153,152 @@ def _read_summary(root, filename, version, schema, notices):
     if not _matches(data, schema):
         notices.append(f"{filename}: fields do not match {version}. File refused.")
         return None
-    return _clean_json(data)
+    return data
+
+
+def _primary_track(root, report, summary, digests, notices):
+    tracks = {BASE_TRACKS[a["model"]] for a in report["arms"] if a["model"] in BASE_TRACKS}
+    refs = report["inputs"]["matrix_receipts"]
+    schemas = {RECEIPT_FILE: "tread-eval-run/1", "eval_summary.json": "tread-eval-summary/1"}
+    if not isinstance(refs, dict) or not refs or not refs.keys() <= schemas.keys():
+        raise ValueError
+    for name, digest in refs.items():
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError
+        path = root / name
+        if not path.exists() and not path.is_symlink():
+            notices.append(f"{name}: recorded by primary_analysis.json but not present here.")
+            continue
+        receipt = _read_json(root, path, notices, digests) if name == RECEIPT_FILE else summary
+        if (
+            path.is_symlink()
+            or digests.get(name) != digest
+            or receipt is None
+            or receipt.get("schema") != schemas[name]
+            or any(receipt.get(key) != report[key] for key in ("arms", "split", "seeds"))
+        ):
+            notices.append(f"{name}: does not match primary_analysis.json. Primary result withheld.")
+            raise ValueError
+        if name == RECEIPT_FILE:
+            track = next((track for track, family in TRACKS.items() if family == receipt["family"]), None)
+            if track is None:
+                raise ValueError
+            tracks.add(track)
+    if len(tracks) > 1:
+        raise ValueError
+    return next(iter(tracks), None)
+
+
+def _coverage(endpoint):
+    items, present, arms = (endpoint[key] for key in ("scheduled_items", "manifest_items", "arms"))
+    if type(items) is not int or items <= 0 or type(present) is not int or not 0 <= present <= items:
+        raise ValueError
+    if set(arms) != set(_PRIMARY_ARMS):
+        raise ValueError
+    scheduled = items * len(SEEDS)
+    eligible = {}
+    for name in _PRIMARY_ARMS:
+        n, count = (arms[name][key] for key in ("scheduled", "eligible"))
+        if type(n) is not int or n != scheduled or type(count) is not int or not 0 <= count <= present * len(SEEDS):
+            raise ValueError
+        eligible[name] = count
+    return scheduled, eligible
+
+
+def _primary_snapshot(root, report, summary, digests, notices):
+    primary, arms, decision = (report[key] for key in ("primary", "arms", "decision"))
+    if (
+        (report["schema"], report["endpoint"], report["split"])
+        != ("tread-primary-analysis/1", "research_correct", "final")
+        or not _matches(report["seeds"], [int])
+        or tuple(report["seeds"]) != SEEDS
+        or not _matches(arms, _EVAL_SCHEMA["arms"])
+        or tuple(a["name"] for a in arms) != _PRIMARY_ARMS
+        or not all(a["model"].strip() for a in arms)
+        or arms[0]["model"] != arms[1]["model"]
+        or [a["prompt_sha256"] for a in arms] != [None, METHODOLOGY_SHA256, None]
+        or (primary["cohort"], primary["variant"], primary["decision_weighting"])
+        != ("eval-out", "trap", "item_weighted")
+        or _number(primary["superiority_boundary_pp"]) != 0
+        or set(primary["contrasts"]) != set(_PRIMARY_ARMS[:2])
+    ):
+        raise ValueError
+    scheduled, eligible = _coverage(primary)
+    total, pooled = _coverage(report["secondary"]["pooled"])
+    if any(not 0 <= pooled[a] - eligible[a] <= total - scheduled for a in _PRIMARY_ARMS):
+        raise ValueError
+    complete = all(n == total for n in pooled.values())
+    contrasts = {}
+    positive = True
+    for name in _PRIMARY_ARMS[:2]:
+        contrast = primary["contrasts"][name]
+        matched = contrast["eligible_item_seeds"]
+        items = contrast["eligible_items"]
+        # A fully paired item has all its seeds; every other present item can contribute at most one fewer.
+        if (
+            type(matched) is not int
+            or type(items) is not int
+            or not 0 <= items <= primary["manifest_items"]
+            or not items * len(SEEDS) <= matched <= items + primary["manifest_items"] * (len(SEEDS) - 1)
+            or not max(0, eligible[name] + eligible["trained"] - scheduled)
+            <= matched
+            <= min(eligible[name], eligible["trained"])
+        ):
+            raise ValueError
+        effect, ci = (contrast["item_weighted"][key] for key in ("effect_pp", "ci95_pp"))
+        if matched == scheduled:
+            if (
+                contrast["status"] != "complete"
+                or not isinstance(ci, list)
+                or len(ci) != 2
+                or any(_number(n) is None or not -100 <= n <= 100 for n in (effect, *ci))
+                or ci[0] > ci[1]
+            ):
+                raise ValueError
+            interpretation = "positive" if ci[0] > 0 else "adverse" if ci[1] < 0 else "inconclusive"
+        else:
+            if contrast["status"] != "incomplete" or effect is not None or ci is not None:
+                raise ValueError
+            interpretation = "incomplete"
+        if contrast["interpretation"] != interpretation:
+            raise ValueError
+        positive = positive and interpretation == "positive"
+        contrasts[name] = {"effect_pp": effect, "ci95_pp": ci}
+    # The producer requires the entire final matrix, not just the two primary contrasts, to be complete.
+    expected = "incomplete" if not complete else "superior" if positive else "not_shown"
+    if decision != expected:
+        raise ValueError
+    return {
+        "decision": decision,
+        "track": _primary_track(root, report, summary, digests, notices),
+        "trained": arms[2]["model"],
+        "base": arms[0]["model"],
+        "contrasts": contrasts,
+    }
+
+
+def _read_evaluation(root, notices):
+    path = root / "primary_analysis.json"
+    report = None if path.is_symlink() else _read_json(root, path, notices)
+    digests = {} if report is not None else None
+    summary = _read_summary(
+        root, "eval_summary.json", "tread-eval-summary/1", (_EVAL_SCHEMA, _LEGACY_EVAL_SCHEMA), notices, digests
+    )
+    if report is None:
+        primary = {"decision": "invalid" if path.exists() or path.is_symlink() else "missing"}
+    else:
+        try:
+            primary = _primary_snapshot(root, report, summary, digests, notices)
+        except (KeyError, TypeError, ValueError):
+            primary = {"decision": "invalid"}
+    if summary is not None:
+        del summary["schema"]
+        summary.pop("end_reasons", None)
+        for arm in summary["arms"]:
+            del arm["prompt_sha256"]
+        for cell in summary["cells"]:
+            del cell["n_pass"]
+    return primary, _clean_json(summary)
 
 
 def _read_states(root, notices):
@@ -324,6 +489,7 @@ def collect_run(directory):
         method = method or logged_method
         if "train_runtime" not in last:
             runtime = logged_runtime
+    primary, evaluation = _read_evaluation(root, notices)
     return {
         "name": root.name or str(root),
         "model": model,
@@ -333,8 +499,11 @@ def collect_run(directory):
         "wall_time_s": runtime,
         "metrics": metrics,
         "last": last,
-        "eval": _read_summary(root, "eval_summary.json", "tread-eval-summary/1", _EVAL_SCHEMA, notices),
-        "teacher": _read_summary(root, "teacher_funnel.json", "tread-teacher-funnel/1", _TEACHER_SCHEMA, notices),
+        "primary": primary,
+        "eval": evaluation,
+        "teacher": _clean_json(
+            _read_summary(root, "teacher_funnel.json", "tread-teacher-funnel/1", _TEACHER_SCHEMA, notices)
+        ),
         "completions": _read_completions(root, notices),
         "notices": notices,
     }

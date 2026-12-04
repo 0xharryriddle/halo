@@ -386,8 +386,25 @@ function pairedPlot(section, pairs) {
   section.append(figure);
 }
 
+function primaryResult(run) {
+  const section = panel("Final primary analysis");
+  const result = run.primary;
+  const verdict = {superior: "Superiority demonstrated", not_shown: "Superiority not demonstrated",
+    incomplete: "Insufficient data: the final matrix is incomplete", missing: "No primary analysis for this run",
+    invalid: "Invalid primary analysis: report or matrix receipts are inconsistent"};
+  section.append(el("strong", verdict[result.decision]));
+  if (!result.contrasts) return;
+  section.append(el("p", "Final research_correct on eval-out traps. Item-weighted differences in percentage points (pp).", "section-note"),
+    definitions([["Track", result.track ?? "Not verified"], ["Trained checkpoint", result.trained],
+      ["Matched base", result.base]], "run-meta"));
+  const signed = value => value > 0 ? `+${value}` : String(value);
+  table(section, "Final trained checkpoint minus each matched base arm", ["Comparison", ["Difference (pp)", 1], ["95% CI (pp)", 1]],
+    Object.entries(result.contrasts).map(([arm, {effect_pp, ci95_pp}]) => [`trained − ${arm}`,
+      number(effect_pp) ? signed(effect_pp) : unavailable, ci95_pp ? `[${ci95_pp.map(signed).join(", ")}]` : unavailable]));
+}
+
 function evaluation(data) {
-  const section = panel("Evaluation · trap and twin");
+  const section = panel("Descriptive evaluation · trap and twin");
   if (!data) { section.append(el("p", unavailable, "muted")); return; }
   section.append(el("p", `${data.split} split · ${data.created_utc} · Seeds: ${data.seeds.join(", ") || unavailable}`, "section-note"));
   const matrix = new Map();
@@ -465,6 +482,13 @@ async function fetchJson(path) {
 }
 
 function chooseRun(id) {
+  if (selected !== id) {
+    rendered = "";
+    output.replaceChildren();
+    byId("run-heading").textContent = runs[id].name;
+    byId("run-meta").replaceChildren();
+    status.textContent = "Loading run…";
+  }
   selected = id;
   for (const button of runMenu.querySelectorAll("button")) button.setAttribute("aria-pressed", button.dataset.id === String(selected));
   for (const option of compare.options) option.disabled = option.value === String(selected);
@@ -487,6 +511,8 @@ async function update(automatic = false) {
       ? new Set([...output.querySelectorAll("details[open]")].map(detail => detail.dataset.state)) : new Set();
     output.dataset.run = id;
     output.replaceChildren();
+    meta(run);
+    primaryResult(run);
     if (run.notices.length || baseline?.notices.length) {
       const notices = el("ul", null, "notices");
       for (const data of [run, baseline].filter(Boolean)) for (const message of data.notices) {
@@ -495,9 +521,8 @@ async function update(automatic = false) {
       notices.setAttribute("role", "alert");
       output.append(notices);
     }
-    meta(run);
-    training(run, baseline);
     evaluation(run.eval);
+    training(run, baseline);
     teacher(run.teacher);
     completions(run.completions);
     for (const detail of output.querySelectorAll("details")) detail.open = keepOpen.has(detail.dataset.state);
