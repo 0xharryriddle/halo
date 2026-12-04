@@ -144,6 +144,13 @@ python -m scripts.tread.eval_matrix --family gpt-oss --base-model "$OSS_BASE" --
 python -m scripts.tread.eval_matrix --family qwen --base-model "$QWEN_BASE" --trained-model "$HALO_SCRATCH/qwen-export" --dataset "$FINAL_DATA/final.jsonl" --manifest "$FINAL_DATA/final.manifest.jsonl" --prompt "$METHODOLOGY" --split final --output "$HALO_SCRATCH/qwen-final-matrix" --tp 1 --execute
 ```
 
+**Held-out primary analysis — CPU.** Run on the frozen final trajectories and manifest, not the pooled summary or dev data. `primary_analysis.json` records the protected trap comparisons, paired intervals, pooled score and clean-twin change. The [preregistration](configs/primary-preregistration.yaml) fixes the bootstrap and sparse-data rules. `incomplete` blocks a superiority claim; clean-twin accuracy alone is not a measure of over-correction.
+
+```bash
+python -m tread_quant.primary --matrix "$HALO_SCRATCH/oss-final-matrix" --manifest "$FINAL_DATA/final.manifest.jsonl"
+python -m tread_quant.primary --matrix "$HALO_SCRATCH/qwen-final-matrix" --manifest "$FINAL_DATA/final.manifest.jsonl"
+```
+
 **Retention — same single GPU per served arm, CPU grader and summary.** Run the following on each track, once per arm with that arm's loopback endpoint, set `$PANEL` to `dev` before the freeze and to `locked` only after it, and give each `$PANEL_TRACE` a distinct path. Use the evaluation serving contract (precision, template and parser) for each arm. For GPT-OSS set `$PANEL_EXTRA_BODY` to `{"seed":1729,"stop_token_ids":[200012]}` and for Qwen to `{"seed":1729}`. Use `bubblewrap` isolation. `$PANEL_ENV` is the JSON mapping with `panel_set` equal to `$PANEL` and `seed` 1729. Repeat the summary per track with its base and tuned traces. `general_summary.json` and `general_details.json` are separate from dashboard inputs. A `block` or `incomplete` verdict stops release.
 
 ```bash
