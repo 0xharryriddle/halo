@@ -547,6 +547,10 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                     "OSS_REPLAY_ROWS": "2",
                     "QWEN_REPLAY_ROWS": "2",
                     "SEED": "0",
+                    "WARM_SEED": "0",
+                    "CONFIRM_SEED": "1",
+                    "TRACK": "ft-hf",
+                    "SOURCE_STAGE": "warm-start",
                     "PANEL": "dev",
                 }
                 module = importlib.import_module(module_name)

@@ -22,10 +22,9 @@ from pathlib import Path
 from types import EllipsisType
 from typing import overload
 
-from tread_quant.budgets import load_budget_preregistration
-
 ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE = Path("/workspace")
+BUDGET_PREREGISTRATION = ROOT / "tread_quant/configs/budget-preregistration.yaml"
 RECEIPT_FILE = "eval-plan.json"
 _SNAPSHOT = re.compile(r"(?:^|/)snapshots/([0-9a-f]{40})(?:/|$)")
 SERVED_MODEL = "tread-quant-eval"
@@ -126,6 +125,14 @@ def require_halo_vllm(executable: str, env: dict[str, str]) -> None:
         raise RuntimeError(HALO_VLLM_REQUIRED) from exc
 
 
+def get_serving_window(path: Path = BUDGET_PREREGISTRATION) -> int:
+    """The frozen ``serving_window``, read without a YAML parser: the judged command runs on a stdlib-only host."""
+    found = re.findall(r"^\s+serving_window:\s*(\d+)\s*$", path.read_text(), re.MULTILINE)
+    if len(found) != 1:
+        raise ValueError(f"{path}: expected exactly one serving_window entry, found {len(found)}")
+    return int(found[0])
+
+
 def build_vllm_command(model: str, family: str, *, port: int, host: str, tp: int = 1, root: Path = ROOT) -> list[str]:
     if family not in FAMILIES:
         raise ValueError(f"unknown model family: {family}")
@@ -150,7 +157,7 @@ def build_vllm_command(model: str, family: str, *, port: int, host: str, tp: int
         "--tensor-parallel-size",
         str(tp),
         "--max-model-len",
-        str(load_budget_preregistration().raise_rule.serving_window),
+        str(get_serving_window()),
         "--dtype",
         "bfloat16",
         "--enable-auto-tool-choice",
