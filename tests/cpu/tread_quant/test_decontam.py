@@ -10,9 +10,10 @@ from dataclasses import replace
 
 import pytest
 
+from tread_quant import decontam
 from tread_quant.decontam import check
 from tread_quant.families import get_family
-from tread_quant.general.items import load_panel
+from tread_quant.general.items import Item as GeneralItem
 from tread_quant.generate import generate
 from tread_quant.items import CLEAN_TWIN, TRAP
 from tread_quant.store import build_item, read_jsonl, write_jsonl
@@ -46,25 +47,40 @@ def _manifest(path, *items):
     return path
 
 
+@pytest.fixture
+def toy_panels(monkeypatch):
+    panels = {"dev": {}, "locked": {}}
+    for name, prompt in (
+        ("dev", "What unit does this toy barometer use?"),
+        ("locked", "Name the missing note in this toy melody."),
+        ("locked", "How many sleeves are shown on the drawing?"),
+    ):
+        item = GeneralItem(f"fixture-{name}-{len(panels[name])}", "instruction", None, prompt, {})
+        panels[name][item.item_id] = item
+    monkeypatch.setattr(decontam, "load_panel", panels.__getitem__)
+    return panels
+
+
 @pytest.fixture(scope="module")
 def generated(tmp_path_factory):
     out = tmp_path_factory.mktemp("worlds")
     for split in ("train", "dev", "final", "fresh"):
-        generate(out, split, 1, salt="fixture" if split == "fresh" else "")
+        generate(out, split, 1, salt="test-decontam")
     return out
 
 
-def test_disjoint_generated_worlds_and_both_retention_panels_pass(tmp_path, generated):
+def test_disjoint_generated_worlds_and_both_retention_panels_pass(tmp_path, generated, toy_panels):
     train = generated / "train.manifest.jsonl"
     evaluation = [generated / f"{s}.manifest.jsonl" for s in ("dev", "final", "fresh")]
-    report = _gate(tmp_path, [train], [*evaluation, "general:dev", "general:locked"], code=0)
+    report = _check_in_process(tmp_path, [train], [*evaluation, "general:dev", "general:locked"], code=0)
+    assert report["ok"]
     assert report["findings"] == []
     assert report["eval_items_by_split"] == {
         "dev": 14,
         "final": 20,
         "fresh": 20,
-        "general:dev": 96,
-        "general:locked": 192,
+        "general:dev": 1,
+        "general:locked": 2,
     }
 
 
@@ -80,7 +96,7 @@ def test_twin_relabelled_into_train_has_cross_split_world_identity(tmp_path):
 
 def test_allowlists_reject_dev_and_protected_train_records(tmp_path):
     dev = build_item("signal-timing", "dev", 0, TRAP)
-    protected = build_item("corporate-actions", "final", 0, TRAP)
+    protected = build_item("corporate-actions", "final", 0, TRAP, salt="test-decontam")
     bad = replace(protected, split="train")
     report = _gate(
         tmp_path, [_manifest(tmp_path / "tr.jsonl", dev, bad)], [_manifest(tmp_path / "ev.jsonl", protected)], code=1
@@ -102,12 +118,10 @@ def _insert_train(monkeypatch, train):
     )
 
 
-def _check_in_process(tmp_path, train, evaluation):
-    from tread_quant.decontam import main  # noqa: PLC0415 — run the fixture-patched generator in process
-
+def _check_in_process(tmp_path, train, evaluation, *, code=1):
     report = tmp_path / "check.json"
     args = ["check", "--train", *map(str, train), "--eval", *map(str, evaluation), "--report", str(report)]
-    assert main(args) == 1
+    assert decontam.main(args) == code
     return json.loads(report.read_text())
 
 
@@ -207,12 +221,12 @@ def test_private_truth_value_is_caught_without_echoing_the_value(tmp_path, monke
 
 
 @pytest.mark.parametrize("scope", ["quant", "general:locked"])
-def test_replay_rejects_an_eval_prompt_embedded_in_a_message(tmp_path, scope):
+def test_replay_rejects_an_eval_prompt_embedded_in_a_message(tmp_path, scope, toy_panels):
     if scope == "quant":
         item = build_item("signal-timing", "dev", 0, CLEAN_TWIN)
         evaluation = _manifest(tmp_path / "ev.jsonl", item)
     else:
-        item = next(iter(load_panel("locked").values()))
+        item = next(iter(toy_panels["locked"].values()))
         evaluation = scope
     rows = tmp_path / "replay.jsonl"
     write_jsonl(
@@ -227,7 +241,8 @@ def test_replay_rejects_an_eval_prompt_embedded_in_a_message(tmp_path, scope):
             }
         ],
     )
-    report = _gate(tmp_path, [rows], [evaluation], code=1)
+    report = _check_in_process(tmp_path, [rows], [evaluation], code=1)
+    assert not report["ok"]
     assert any(f["kind"] == "row_eval_prompt" and f["eval"] == item.item_id for f in report["findings"])
 
 

@@ -132,7 +132,9 @@ def test_reference_attribution_survives_bundle_and_decontamination(corpus, tmp_p
 def test_mixed_manifest_is_refused_without_publishing_rows(tmp_path, family, split, error):
     manifest, out = tmp_path / "manifest.jsonl", tmp_path / "references.jsonl"
     train = build_item("no-edge", TRAIN, 0, TRAP).record()
-    forbidden = build_item(family, FINAL if split == TRAIN else split, 0, TRAP).record() | {"split": split}
+    forbidden = build_item(family, FINAL if split == TRAIN else split, 0, TRAP, salt="test-references").record() | {
+        "split": split
+    }
     write_jsonl(manifest, [train, forbidden])
     with pytest.raises(ValueError, match=error):
         references.build(manifest, out, trusted_local_tools=True)
