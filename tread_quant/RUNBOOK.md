@@ -458,7 +458,7 @@ hf upload "$OSS_TRAIN_REPO" "$OSS_TRAIN_PUBLIC" . --repo-type dataset
 hf upload "$QWEN_TRAIN_REPO" "$QWEN_TRAIN_PUBLIC" . --repo-type dataset
 ```
 
-For a local snapshot, pass each track's final matrix directory, with its own `primary_analysis.json`. Select a directory to see its trained checkpoint versus both matched bases. A missing or invalid report has no verdict. The curve baseline never changes this comparison. Omit `--export` to serve on loopback; add training run directories there to inspect their curves and saved completions without including those samples in the matrix-only snapshot.
+For a local snapshot, pass each track's final matrix directory, with its own `primary_analysis.json`. Select a directory to see its trained checkpoint versus both matched bases. The report must match the checkout's preregistration, scheduled item counts and any co-located matrix receipts. Incomplete observations never establish superiority. The curve baseline never changes this comparison. Omit `--export` to serve on loopback; add training run directories there to inspect their curves and saved completions without including those samples in the matrix-only snapshot.
 
 ```bash
 python -m tread_quant.dashboard --runs "$HALO_SCRATCH/oss-final-matrix" "$HALO_SCRATCH/qwen-final-matrix" --export "$HALO_SCRATCH/dashboard.html"

@@ -5,6 +5,7 @@ import json
 import math
 import re
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 from scripts.tread.eval_matrix import METHODOLOGY_SHA256, RECEIPT_FILE, SEEDS
@@ -19,6 +20,7 @@ _LOG_WINDOW = 2**20
 _COMPLETION_LIMIT = 100
 _COMPLETION_COLUMNS = ("completion", "environment_reward", "advantage", "reward_components", "reward_details")
 
+_CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 _PRIMARY_ARMS = ("raw-base", "prompted-base", "trained")
 _LEGACY_EVAL_SCHEMA = {
     "schema": str,
@@ -143,15 +145,16 @@ def _read_json(root, path, notices, digests=None):
     return data
 
 
-def _read_summary(root, filename, version, schema, notices, digests=None):
-    data = _read_json(root, root / filename, notices, digests)
+def _validated_summary(data, filename, version, schema, notices):
     if data is None:
         return None
     if data.get("schema") != version:
         notices.append(f"{filename}: Unsupported schema {data.get('schema')!r}; expected {version}. File refused.")
         return None
     if not _matches(data, schema):
-        notices.append(f"{filename}: fields do not match {version}. File refused.")
+        notices.append(
+            f"{filename}: fields do not match the {version} dashboard summary. Descriptive panel unavailable."
+        )
         return None
     return data
 
@@ -162,44 +165,88 @@ def _primary_track(root, report, summary, digests, notices):
     schemas = {RECEIPT_FILE: "tread-eval-run/1", "eval_summary.json": "tread-eval-summary/1"}
     if not isinstance(refs, dict) or not refs or not refs.keys() <= schemas.keys():
         raise ValueError
-    for name, digest in refs.items():
-        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+    for name, schema in schemas.items():
+        bound = name in refs
+        if bound and (not isinstance(refs[name], str) or not re.fullmatch(r"[0-9a-f]{64}", refs[name])):
             raise ValueError
         path = root / name
         if not path.exists() and not path.is_symlink():
-            notices.append(f"{name}: recorded by primary_analysis.json but not present here.")
+            if bound:
+                notices.append(f"{name}: recorded by primary_analysis.json but not present here.")
             continue
-        receipt = _read_json(root, path, notices, digests) if name == RECEIPT_FILE else summary
+        receipt = _read_json(root, path, notices, digests if bound else None) if name == RECEIPT_FILE else summary
         if (
             path.is_symlink()
-            or digests.get(name) != digest
             or receipt is None
-            or receipt.get("schema") != schemas[name]
+            or receipt.get("schema") != schema
+            or (bound and digests.get(name) != refs[name])
+            or not _matches(receipt.get("seeds"), [int])
             or any(receipt.get(key) != report[key] for key in ("arms", "split", "seeds"))
         ):
-            notices.append(f"{name}: does not match primary_analysis.json. Primary result withheld.")
+            notices.append(f"{name}: conflicts with this run's primary report. Primary result withheld.")
             raise ValueError
         if name == RECEIPT_FILE:
-            track = next((track for track, family in TRACKS.items() if family == receipt["family"]), None)
-            if track is None:
-                raise ValueError
-            tracks.add(track)
+            track = receipt.get("track")
+            if "family" in receipt:
+                family_track = next((key for key, family in TRACKS.items() if family == receipt["family"]), None)
+                if family_track is None or (track is not None and track != family_track):
+                    raise ValueError
+                track = family_track
+            if track is not None:
+                if track not in TRACKS or (tracks and tracks != {track}):
+                    raise ValueError
+                # An unbound receipt can contradict this run, but cannot identify it.
+                if bound:
+                    tracks.add(track)
     if len(tracks) > 1:
         raise ValueError
     return next(iter(tracks), None)
 
 
-def _coverage(endpoint):
+@lru_cache(maxsize=1)
+def _registered_design(registration, split):
+    from ruamel.yaml import YAML, YAMLError  # noqa: PLC0415 — only primary reports need the project's YAML reader
+
+    yaml = YAML(typ="safe")
+    try:
+        rule, weights = yaml.load(registration), yaml.load(split)
+    except YAMLError as exc:
+        raise ValueError("Invalid public primary design") from exc
+    split_hash = hashlib.sha256(split).hexdigest()
+    if rule["version"] != 1 or rule["final_split_sha256"] != split_hash or rule["primary"]["cohort"] != "eval-out":
+        raise ValueError
+    held_out, seen = weights["eval-out"], weights["eval-in"]
+    if not isinstance(held_out, dict) or not isinstance(seen, dict):
+        raise ValueError
+    # One held-out trap per world; the pooled schedule includes the trap and its twin in both cohorts.
+    return (
+        hashlib.sha256(registration).hexdigest(),
+        split_hash,
+        sum(held_out.values()),
+        2 * sum((seen | held_out).values()),
+    )
+
+
+def _coverage(endpoint, registered_items):
     items, present, arms = (endpoint[key] for key in ("scheduled_items", "manifest_items", "arms"))
-    if type(items) is not int or items <= 0 or type(present) is not int or not 0 <= present <= items:
+    if type(items) is not int or items != registered_items or type(present) is not int or not 0 <= present <= items:
         raise ValueError
     if set(arms) != set(_PRIMARY_ARMS):
         raise ValueError
     scheduled = items * len(SEEDS)
     eligible = {}
     for name in _PRIMARY_ARMS:
-        n, count = (arms[name][key] for key in ("scheduled", "eligible"))
-        if type(n) is not int or n != scheduled or type(count) is not int or not 0 <= count <= present * len(SEEDS):
+        arm = arms[name]
+        n, count, passed, missed, missing, invalid = (
+            arm[k] for k in ("scheduled", "eligible", "passes", "misses", "missing", "infra_invalid")
+        )
+        if (
+            any(type(v) is not int or v < 0 for v in (n, count, passed, missed, missing, invalid))
+            or n != scheduled
+            or count + missing + invalid != n
+            or passed + missed != count
+            or count + invalid > present * len(SEEDS)
+        ):
             raise ValueError
         eligible[name] = count
     return scheduled, eligible
@@ -223,8 +270,14 @@ def _primary_snapshot(root, report, summary, digests, notices):
         or set(primary["contrasts"]) != set(_PRIMARY_ARMS[:2])
     ):
         raise ValueError
-    scheduled, eligible = _coverage(primary)
-    total, pooled = _coverage(report["secondary"]["pooled"])
+    registration_hash, split_hash, primary_items, pooled_items = _registered_design(
+        (_CONFIGS / "primary-preregistration.yaml").read_bytes(), (_CONFIGS / "final-split.yaml").read_bytes()
+    )
+    if (report.get("preregistration_sha256"), report.get("final_split_sha256")) != (registration_hash, split_hash):
+        notices.append("primary_analysis.json: missing or stale hashes for this checkout's registered final design.")
+        raise ValueError
+    scheduled, eligible = _coverage(primary, primary_items)
+    total, pooled = _coverage(report["secondary"]["pooled"], pooled_items)
     if any(not 0 <= pooled[a] - eligible[a] <= total - scheduled for a in _PRIMARY_ARMS):
         raise ValueError
     complete = all(n == total for n in pooled.values())
@@ -252,7 +305,7 @@ def _primary_snapshot(root, report, summary, digests, notices):
                 or not isinstance(ci, list)
                 or len(ci) != 2
                 or any(_number(n) is None or not -100 <= n <= 100 for n in (effect, *ci))
-                or ci[0] > ci[1]
+                or ci[0] >= ci[1]
             ):
                 raise ValueError
             interpretation = "positive" if ci[0] > 0 else "adverse" if ci[1] < 0 else "inconclusive"
@@ -281,16 +334,20 @@ def _read_evaluation(root, notices):
     path = root / "primary_analysis.json"
     report = None if path.is_symlink() else _read_json(root, path, notices)
     digests = {} if report is not None else None
-    summary = _read_summary(
-        root, "eval_summary.json", "tread-eval-summary/1", (_EVAL_SCHEMA, _LEGACY_EVAL_SCHEMA), notices, digests
-    )
+    summary = _read_json(root, root / "eval_summary.json", notices, digests)
     if report is None:
         primary = {"decision": "invalid" if path.exists() or path.is_symlink() else "missing"}
     else:
         try:
             primary = _primary_snapshot(root, report, summary, digests, notices)
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, OSError, TypeError, ValueError):
             primary = {"decision": "invalid"}
+        except ImportError:
+            notices.append("Cannot verify the registered final design without the project's ruamel.yaml dependency.")
+            primary = {"decision": "invalid"}
+    summary = _validated_summary(
+        summary, "eval_summary.json", "tread-eval-summary/1", (_EVAL_SCHEMA, _LEGACY_EVAL_SCHEMA), notices
+    )
     if summary is not None:
         del summary["schema"]
         summary.pop("end_reasons", None)
@@ -490,6 +547,7 @@ def collect_run(directory):
         if "train_runtime" not in last:
             runtime = logged_runtime
     primary, evaluation = _read_evaluation(root, notices)
+    teacher = _read_json(root, root / "teacher_funnel.json", notices)
     return {
         "name": root.name or str(root),
         "model": model,
@@ -502,7 +560,7 @@ def collect_run(directory):
         "primary": primary,
         "eval": evaluation,
         "teacher": _clean_json(
-            _read_summary(root, "teacher_funnel.json", "tread-teacher-funnel/1", _TEACHER_SCHEMA, notices)
+            _validated_summary(teacher, "teacher_funnel.json", "tread-teacher-funnel/1", _TEACHER_SCHEMA, notices)
         ),
         "completions": _read_completions(root, notices),
         "notices": notices,

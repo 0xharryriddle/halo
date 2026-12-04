@@ -391,7 +391,7 @@ function primaryResult(run) {
   const result = run.primary;
   const verdict = {superior: "Superiority demonstrated", not_shown: "Superiority not demonstrated",
     incomplete: "Insufficient data: the final matrix is incomplete", missing: "No primary analysis for this run",
-    invalid: "Invalid primary analysis: report or matrix receipts are inconsistent"};
+    invalid: "Invalid primary analysis: the final report could not be verified for this run"};
   section.append(el("strong", verdict[result.decision]));
   if (!result.contrasts) return;
   section.append(el("p", "Final research_correct on eval-out traps. Item-weighted differences in percentage points (pp).", "section-note"),
