@@ -526,7 +526,7 @@ def test_pinned_hf_jobs_reach_halo_preflight(
 def _eval_fixture(split, tmp_path):
     data = tmp_path / "bundle"
     n_worlds = 2 if split == "dev" else 1
-    generate(data, split, n_worlds, ["signal-timing"])
+    generate(data, split, n_worlds, ["signal-timing"], salt="test-matrix-preflight")
     dataset, manifest = data / f"{split}.jsonl", data / f"{split}.manifest.jsonl"
     grading = Manifest.load(manifest)
     cases = {"method": METHOD}

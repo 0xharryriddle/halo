@@ -72,7 +72,7 @@ def corpus(tmp_path):
     all_pass = build_item("signal-timing", "train", 0, CLEAN_TWIN)
     all_fail = build_item("signal-timing", "train", 1, TRAP)
     dev = build_item("signal-timing", "dev", 0, TRAP)
-    unlisted = build_item("signal-timing", "final", 0, TRAP)
+    unlisted = build_item("signal-timing", "final", 0, TRAP, salt="test-offline-rows")
     manifest = tmp_path / "manifest.jsonl"
     write_jsonl(manifest, [item.record() for item in (mixed, all_pass, all_fail, dev)])
     first = tmp_path / "episodes-a.jsonl"
@@ -158,7 +158,7 @@ def test_round_two_requires_exact_promoted_policy_and_remaining_envelope(tmp_pat
 
 @pytest.mark.parametrize("family", ["corporate-actions", "timestamp-alignment", "purged-cross-validation"])
 def test_protected_trajectory_is_refused_even_if_its_manifest_claims_train(tmp_path, family):
-    item = build_item(family, "final", 0, TRAP)
+    item = build_item(family, "final", 0, TRAP, salt="test-offline-rows")
     manifest = tmp_path / "manifest.jsonl"
     write_jsonl(manifest, [{**item.record(), "split": "train"}])
     trajectories = tmp_path / "episodes.jsonl"

@@ -248,7 +248,7 @@ def test_public_bundle_download_requests_one_anonymous_snapshot(tmp_path, monkey
 
 def test_local_bundle_and_worker_score_one_json_line(tmp_path, monkeypatch, capsys):
     source, out = tmp_path / "source", tmp_path / "out"
-    generate(source, "final", 2, families=["signal-timing"])
+    generate(source, "final", 2, families=["signal-timing"], salt="test-score-model")
     out.mkdir()
     manifest = out / "final.manifest.jsonl"
     records = list(read_jsonl(source / manifest.name))
