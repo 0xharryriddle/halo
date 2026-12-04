@@ -32,6 +32,13 @@ class RunProgram:
 
 
 @dataclass(frozen=True)
+class ReadOnlyRun(RunProgram):
+    """A fresh interpreted workspace whose only writable entry is this output directory."""
+
+    writable_dir: str
+
+
+@dataclass(frozen=True)
 class WriteFile:
     file: SourceFile
 
@@ -120,6 +127,7 @@ MESSAGES = {
         PreparedEntry,
         RunProgram,
         WriteFile,
+        ReadOnlyRun,
         ReadFile,
         ListFiles,
         Reset,

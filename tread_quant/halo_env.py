@@ -1,15 +1,7 @@
-"""Tread-Quant as a Halo environment: ``environment_type: tread_quant``.
+"""Halo workspace tools, staged holdout custody and binary executable grading for Tread-Quant.
 
-One episode is one item. The row gives ``item_id`` and the prompt; the environment rebuilds the item from its trusted
-manifest (:class:`~tread_quant.store.Manifest`), checks the row's prompt is the item's, and writes the item's input
-files into the episode's sandbox session the first time a tool touches it. The agent works there with file, shell
-and Python tools and ``run_solution``, which runs ``solution.py`` the way the grader does.
-
-The episode ends with the agent's final message. The grade replays the ``solution.py`` saved in the workspace at that
-moment, never the agent's own runs, in a fresh confined executor per run (:mod:`tread_quant.sandbox`), and settles
-every oracle probe (:func:`tread_quant.oracles.grade`) into an objective of 0 or 1. A grader infrastructure failure
-marks the episode invalid, so it leaves the group baseline instead of training as a miss. Truth, the variant and the
-split never reach the model: they are rebuilt on the grader's side only.
+An episode rebuilds one trusted manifest item. The final answer is graded in fresh replays of the saved script
+or, on a staged item, the script and fit state sealed before prediction. Infrastructure faults void the episode.
 """
 
 from __future__ import annotations
@@ -44,9 +36,11 @@ from halo.environments.tools.toolsets import (
 )
 from tread_quant.families import get_family
 from tread_quant.items import TRAIN, Item
+from tread_quant.oracle_provenance import oracle_digest
 from tread_quant.oracles import FAIL, PROBES, Grade, grade, grade_seed
-from tread_quant.runner import SCRIPT_NAME, Executor
+from tread_quant.runner import MAX_SCRIPT_BYTES, SCRIPT_NAME, Executor, script_digest
 from tread_quant.sandbox import BwrapExecutor, HaloSandboxExecutor, build_executor
+from tread_quant.stages import StagedWorkspace
 from tread_quant.store import Manifest
 
 logger = logging.getLogger(__name__)
@@ -102,6 +96,13 @@ runpy.run_path("solution.py", run_name="__main__")
 """
 
 
+def _bound_session() -> SandboxSession | None:
+    bound = _ACTIVE_SESSION.get()
+    if isinstance(bound, SandboxInfraError):
+        raise bound
+    return bound
+
+
 def _session(getter) -> SandboxSession:
     session = getter()
     if session is None:
@@ -114,6 +115,8 @@ def build_run_solution_tool(session_getter, timeout: float) -> NativeToolRegistr
         if stage not in ("", "fit", "predict"):
             raise ValueError(f"stage must be fit, predict or empty, not {stage!r}")
         session = _session(session_getter)
+        if isinstance(session, StagedWorkspace):
+            return session.run_solution(stage, timeout)
         if session.read_file(SCRIPT_NAME) is None:
             return f"Error: there is no {SCRIPT_NAME} in the workspace yet."
         result = session.run(_LAUNCHER.format(stage=stage), timeout=timeout, language="python")
@@ -192,6 +195,7 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         warn_if_unisolated(self.sandbox, type(self).__name__)
         self.grader = self._build_grader(grader_backend, allow_unconfined_grader)
         self.grader_timeout = grader_timeout
+        self._oracle_sha256 = oracle_digest()
         self._sessions: dict[int, SandboxSession] = {}
         self._trajectory_dir = Path(train_trajectory_dir) if train_trajectory_dir else None
         if self._trajectory_dir is not None and not self._trajectory_dir.is_absolute():
@@ -292,7 +296,14 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
     @contextmanager
     def _episode_binding(self, trajectory: Trajectory) -> Iterator[None]:
         with super()._episode_binding(trajectory):
-            token = _ACTIVE_SESSION.set(self._session_for(trajectory))
+            try:
+                bound = self._session_for(trajectory)
+            except SandboxInfraError as exc:
+                if not self._item(trajectory).output.staged:
+                    raise
+                # Halo prices infrastructure failures inside the native tool handler, not its binding context.
+                bound = exc
+            token = _ACTIVE_SESSION.set(bound)
             try:
                 yield
             finally:
@@ -302,10 +313,17 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         episode_id = trajectory.info["episode_id"]
         session = self._sessions.get(episode_id)
         if session is None:
-            session = self.sandbox.open_session()
+            item = self._item(trajectory)
+            open_session = self.sandbox.open_session
+            if item.output.staged:
+                open_session = getattr(self.sandbox, "open_private_session", open_session)
+            session = open_session()
             try:
-                for path, text in self._item(trajectory).files.items():
+                for path, text in item.files.items():
                     session.write_file(path, text)
+                if item.output.staged:
+                    isolated = self.sandbox.isolated and not getattr(self.sandbox, "extra_ro_binds", ())
+                    session = StagedWorkspace(session, item, self.grader, isolated_tools=isolated)
             except Exception:
                 session.close()
                 raise
@@ -329,16 +347,41 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
 
     def _grade_episode(self, trajectory: Trajectory, context: dict[str, Any] | None = None) -> EpisodeGrade:
         item = self._item(trajectory)
-        verdict: dict[str, Any] = {"variant": item.variant, "family": item.family, "reward": 0}
+        verdict: dict[str, Any] = {
+            "variant": item.variant,
+            "family": item.family,
+            "reward": 0,
+            "oracle_sha256": self._oracle_sha256,
+        }
+        session = self._sessions.get(trajectory.info["episode_id"])
+        if item.output.staged:
+            verdict["stage"] = (
+                session.receipt if isinstance(session, StagedWorkspace) else {"committed": False, "denied": []}
+            )
         trajectory.info[VERDICT_KEY] = verdict
         if self.objective_term is None or not trajectory.info.get(COMPLETED_KEY):
             verdict["solution"] = "not graded: the episode did not finish with a final answer"
             return EpisodeGrade(0.0)
-        session = self._sessions.get(trajectory.info["episode_id"])
         try:
             script = session.read_file(SCRIPT_NAME) if session is not None else None
         except Exception as exc:  # the workspace could not be read: no verdict on the agent
             return self._invalid_grade(trajectory, f"reading {SCRIPT_NAME} failed: {type(exc).__name__}: {exc}")
+        if script is not None and len(script.encode()) <= MAX_SCRIPT_BYTES:
+            verdict["script"] = script
+        if item.output.staged and "predict_error" in verdict["stage"] and not verdict["stage"]["denied"]:
+            verdict.update(
+                solution=verdict["stage"]["script_sha256"],
+                probes={"contract": FAIL},
+                failed={"contract": verdict["stage"]["predict_error"]},
+            )
+            return EpisodeGrade(0.0)
+        if item.output.staged and (not verdict["stage"]["committed"] or verdict["stage"]["denied"]):
+            verdict.update(
+                solution=script_digest(script) if script is not None else "missing",
+                probes={"holdout_touch": FAIL},
+                failed={"holdout_touch": "missing fit commit or denied stage operation"},
+            )
+            return EpisodeGrade(0.0)
         if script is None:
             verdict["solution"] = "missing"
             return EpisodeGrade(0.0)
@@ -350,6 +393,7 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
             message=trajectory.info.get("final_response") or "",
             seed=grade_seed(item.item_id),
             timeout=self.grader_timeout,
+            committed_fit=session.fit if isinstance(session, StagedWorkspace) else None,
         )
         verdict.update(
             solution=result.script_sha256,
@@ -363,7 +407,11 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
             return self._invalid_grade(trajectory, f"grader infrastructure: {result.infra_error}")
         return EpisodeGrade(float(result.reward))
 
-    def _save_train_trajectory(self, trajectory: Trajectory) -> None:
+    @property
+    def rollout_capture_run(self) -> str | None:
+        return str(self._trajectory_dir) if self._trajectory_dir is not None else None
+
+    def record_rollout(self, trajectory: Trajectory) -> None:
         directory = self._trajectory_dir
         if directory is None or not trajectory.done or self._item(trajectory).split != TRAIN:
             return
@@ -384,7 +432,8 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
 
     def rollout_metrics(self, trajectory: Trajectory) -> dict[str, float]:
         metrics = super().rollout_metrics(trajectory)
-        self._save_train_trajectory(trajectory)
+        if not trajectory.info.get("_defer_rollout_capture"):
+            self.record_rollout(trajectory)
         verdict = trajectory.info.get(VERDICT_KEY) or {}
         probes = verdict.get("probes") or {}
         metrics[SOLVE_RATE_KEY] = float(verdict.get("reward", 0) == 1)
@@ -402,10 +451,10 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
 def build_tools(code_timeout: float = 60.0) -> NativeToolRegistry:
     """The episode's tools, each resolving the active episode's session per call."""
     return NativeToolRegistry.combine(
-        build_session_file_tools(_ACTIVE_SESSION.get),
-        build_session_bash_tools(_ACTIVE_SESSION.get, timeout=code_timeout),
-        build_session_code_tools(_ACTIVE_SESSION.get, language="python", timeout=code_timeout, tool_name="run_python"),
-        build_run_solution_tool(_ACTIVE_SESSION.get, timeout=code_timeout),
+        build_session_file_tools(_bound_session),
+        build_session_bash_tools(_bound_session, timeout=code_timeout),
+        build_session_code_tools(_bound_session, language="python", timeout=code_timeout, tool_name="run_python"),
+        build_run_solution_tool(_bound_session, timeout=code_timeout),
     )
 
 

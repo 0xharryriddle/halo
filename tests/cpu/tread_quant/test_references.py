@@ -72,18 +72,20 @@ def test_reference_runs_emit_native_observations_and_a_passing_claim(corpus):
         calls = [turn["tool_calls"][0] for turn in assistants[:-1] if len(turn["tool_calls"]) == 1]
         assert len(calls) == len(replies) == len(assistants) - 1
         observed_shapes.add(tuple(call["function"]["name"] for call in calls))
-        run, read = calls[-2:]
-        assert json.loads(run["function"]["arguments"]) == ({"stage": "fit"} if item.output.staged else {})
-        files = item.output.collect("fit" if item.output.staged else None)
-        assert replies[run["id"]].endswith(f"out/ now holds: {', '.join('out/' + name for name in sorted(files))}")
-        observed = json.loads(replies[read["id"]])
-        assert observed.keys() == (item.output.fit if item.output.staged else item.output.results).keys()
         if item.output.staged:
-            assert observed["chosen"] == item.truth.claims["chosen"]
-    assert observed_shapes == {
-        ("write_file", "run_solution", "run_python"),
-        ("run_bash_command", "write_file", "run_solution", "run_python"),
-    }
+            fit, predict, read = calls[-3:]
+            assert json.loads(fit["function"]["arguments"]) == {"stage": "fit"}
+            assert json.loads(predict["function"]["arguments"]) == {"stage": "predict"}
+            assert "out/results.json" in replies[predict["id"]]
+            assert json.loads(replies[read["id"]])["chosen"] == item.truth.claims["chosen"]
+            assert record["info"][VERDICT_KEY]["stage"]["fit"] == replies[read["id"]]
+        else:
+            run, read = calls[-2:]
+            files = item.output.collect()
+            assert replies[run["id"]].endswith(f"out/ now holds: {', '.join('out/' + name for name in sorted(files))}")
+            assert json.loads(replies[read["id"]]).keys() == item.output.results.keys()
+    assert ("write_file", "run_solution", "run_solution", "read_file") in observed_shapes
+    assert ("write_file", "run_solution", "run_python") in observed_shapes
 
 
 @pytest.mark.parametrize("track", traces.TRACKS)

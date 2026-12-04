@@ -5,8 +5,9 @@ import time
 
 import pytest
 
+from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.runner import LocalExecutor
-from tread_quant.sandbox import BwrapExecutor, build_executor
+from tread_quant.sandbox import BwrapExecutor, HaloSandboxExecutor, build_executor
 
 
 def _jail() -> BwrapExecutor | None:
@@ -81,6 +82,13 @@ def test_the_unconfined_executor_says_so():
     assert build_executor("local").confined is False
     with pytest.raises(ValueError, match="unknown executor backend"):
         build_executor("docker")
+
+
+def test_staged_replay_refuses_a_writable_workspace_backend():
+    backend = WorkdirSandbox()
+    run = HaloSandboxExecutor(backend).run("print('fit')", INPUTS, argv=("fit",))
+    assert run.infra_error and "read-only" in run.infra_error
+    assert not backend.opened
 
 
 if __name__ == "__main__":

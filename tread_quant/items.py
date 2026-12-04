@@ -1,9 +1,7 @@
 """Task items: what the agent sees, what the grader keeps, and the identity that ties them together.
 
-An item is rebuilt from ``(family, seed, variant, split)``; the generator is deterministic, so the trusted store
-holds only that identity and the digest of the public content (:mod:`tread_quant.generate`). The agent sees the
-prompt and ``files`` (written under the episode's working directory). Truth, parameters, cuts, the variant and the
-split stay with the grader: they never enter a prompt, a tool result, a file the agent reads or a public row.
+An item is rebuilt from its manifest identity. The public digest binds its prompt and initial files and, on a
+staged item, the prediction files released after the fit commits. Truth and generator parameters stay private.
 """
 
 from __future__ import annotations
@@ -112,6 +110,8 @@ class Item:
     def public_digest(self) -> str:
         """Hash of everything the agent can see, to detect generator drift between build and grade."""
         payload = {"version": CONTRACT_VERSION, "prompt": self.prompt, "files": self.files}
+        if self.output.staged:
+            payload["predict_files"] = self.predict_files
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
     def public_row(self) -> dict[str, Any]:

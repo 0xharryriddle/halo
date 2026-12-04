@@ -8,8 +8,8 @@ Two confining backends share the :class:`~tread_quant.runner.Executor` contract:
   ``state/`` and ``solution.py``) bound read-only over a fresh writable working directory; a private ``/tmp``; no
   inherited environment. When the jail's runner is killed its PID namespace dies with it, so no descendant
   outlives a run. It needs no root, which Halo's own bubblewrap backend does.
-- :class:`HaloSandboxExecutor` adapts any Halo ``SandboxExecutor`` (``bubblewrap`` in the training image, ``modal``,
-  ``remote``): a fresh session per replay, inputs written into it, and a check that the script left them unchanged.
+- :class:`HaloSandboxExecutor` uses a fresh Halo session per replay. Staged runs need a private sandbox with
+  read-only input files; other runs check that the program left its inputs unchanged.
 
 :func:`build_executor` picks one by name. ``local`` (:class:`~tread_quant.runner.LocalExecutor`) is unconfined and is
 marked so; the Halo environment refuses it for model-written code unless told otherwise.
@@ -30,6 +30,7 @@ from typing import Any
 
 from tread_quant.runner import (
     DEFAULT_TIMEOUT,
+    MAX_OUTPUT_BYTES,
     OUT_DIR,
     SCRIPT_NAME,
     Executor,
@@ -113,10 +114,15 @@ class BwrapExecutor:
         cmd = [str(self.bwrap), "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
         for path in (*SYSTEM_BINDS, *_interpreter_binds(self.python), *self.extra_ro_binds):
             cmd += ["--ro-bind-try", path, path]
-        cmd += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", str(workdir), JAIL_WORKDIR]
-        for name in (*READONLY_DIRS, SCRIPT_NAME):
-            if (workdir / name).exists():
-                cmd += ["--ro-bind", str(workdir / name), f"{JAIL_WORKDIR}/{name}"]
+        cmd += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+        if argv in (("fit",), ("predict",)):
+            cmd += ["--ro-bind", str(workdir), JAIL_WORKDIR]
+            cmd += ["--bind", str(workdir / OUT_DIR), f"{JAIL_WORKDIR}/{OUT_DIR}"]
+        else:
+            cmd += ["--bind", str(workdir), JAIL_WORKDIR]
+            for name in (*READONLY_DIRS, SCRIPT_NAME):
+                if (workdir / name).exists():
+                    cmd += ["--ro-bind", str(workdir / name), f"{JAIL_WORKDIR}/{name}"]
         cmd += ["--chdir", JAIL_WORKDIR]
         for key, value in program_env(JAIL_WORKDIR).items():
             cmd += ["--setenv", key, value]
@@ -136,6 +142,8 @@ class BwrapExecutor:
         refused = check_script(script)
         if refused:
             return RunResult(returncode=1, stderr=refused)
+        if self.extra_ro_binds and argv in (("fit",), ("predict",)):
+            return RunResult(None, infra_error="staged runs cannot expose additional host mounts")
         workdir = Path(tempfile.mkdtemp(prefix="tread-jail-"))
         try:
             stage_workdir(workdir, script, files)
@@ -188,20 +196,37 @@ class HaloSandboxExecutor:
         collect: tuple[str, ...] = (),
         timeout: float = DEFAULT_TIMEOUT,
     ) -> RunResult:
+        from halo.environments.sandbox.results import SandboxInfraError  # noqa: PLC0415 — optional Halo backend
+
         refused = check_script(script)
         if refused:
             return RunResult(returncode=1, stderr=refused)
-        payload = {**files, SCRIPT_NAME: script, f"{OUT_DIR}/.keep": ""}
-        with self.sandbox.open_session() as session:
-            result = session.run(_LAUNCHER.format(argv=list(argv)), language="python", files=payload, timeout=timeout)
-            if result.error:
-                return RunResult(result.returncode, result.stdout, result.stderr, infra_error=result.error)
-            outputs = {}
-            for name in collect:
-                text = session.read_file(f"{OUT_DIR}/{name}")
-                if text is not None:
-                    outputs[name] = text
-            changed = tuple(name for name, text in files.items() if session.read_file(name) != text)
+        staged = argv in (("fit",), ("predict",))
+        open_session = self.sandbox.open_session
+        payload = {**files, SCRIPT_NAME: script}
+        options = {}
+        if staged:
+            open_session = getattr(self.sandbox, "open_private_session", None)
+            if not self.confined or open_session is None:
+                return RunResult(None, infra_error="staged runs require bwrap or a private, read-only sandbox")
+            options["writable_dir"] = OUT_DIR
+        else:
+            payload[f"{OUT_DIR}/.keep"] = ""
+        try:
+            with open_session() as session:
+                result = session.run(
+                    _LAUNCHER.format(argv=list(argv)), language="python", files=payload, timeout=timeout, **options
+                )
+                if result.error:
+                    return RunResult(result.returncode, result.stdout, result.stderr, infra_error=result.error)
+                outputs = {}
+                for name in collect:
+                    text = session.read_file(f"{OUT_DIR}/{name}")
+                    if text is not None and (not staged or len(text.encode()) <= MAX_OUTPUT_BYTES):
+                        outputs[name] = text
+                changed = () if staged else tuple(p for p, text in files.items() if session.read_file(p) != text)
+        except SandboxInfraError as exc:
+            return RunResult(None, infra_error=str(exc))
         return RunResult(
             result.returncode,
             result.stdout[-20000:],

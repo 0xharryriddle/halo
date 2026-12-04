@@ -2,6 +2,7 @@
 by the grader, and only a solution that passes every probe with an exact claim earns the objective."""
 
 import json
+from contextlib import closing
 from itertools import count
 
 import pytest
@@ -19,7 +20,10 @@ from tread_quant.controls import LITERAL_OUTPUT, controls_for
 from tread_quant.families import get_family
 from tread_quant.generate import generate
 from tread_quant.halo_env import SYSTEM_PROMPT, VERDICT_KEY, TreadQuantEnvironment
-from tread_quant.runner import RunResult
+from tread_quant.oracle_provenance import oracle_digest
+from tread_quant.oracles import grade, grade_seed
+from tread_quant.runner import LocalExecutor, RunResult, script_digest
+from tread_quant.sandbox import BwrapExecutor
 from tread_quant.selfcheck import canonical_message
 from tread_quant.store import Manifest, read_jsonl
 
@@ -180,6 +184,7 @@ def test_no_saved_solution_or_a_prose_answer_earns_nothing(split):
     assert trajectory.info[VERDICT_KEY] == {
         "variant": "trap",
         "family": item.family,
+        "oracle_sha256": oracle_digest(),
         "reward": 0,
         "solution": "missing",
     }
@@ -219,6 +224,129 @@ def test_a_grader_outage_voids_the_episode_instead_of_scoring_a_miss(split):
     trajectory, _ = _episode(env, row, reference, canonical_message(item))
     assert trajectory.info[EPISODE_INVALID_KEY] is True
     env.close()
+
+
+@pytest.fixture
+def staged(tmp_path):
+    try:
+        jail = BwrapExecutor()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    if (probe := jail.run("pass", {})).infra_error:
+        pytest.skip(probe.infra_error)
+    generate(tmp_path, "train", 1, ["holdout-selection"])
+    path = tmp_path / "train.manifest.jsonl"
+    with closing(_env(path, grader_backend="bwrap", max_turns=20, max_observation_chars=0)) as env:
+        item = env.manifest.item(next(env.manifest.records())["item_id"])
+        ids, _ = env.reset([item.prompt], [{"item_id": item.item_id}])
+
+        def call(name, **args):
+            return env.step(ids, [""], [_call(name, **args)])[0].trajectory.messages[-1].content
+
+        program = get_family(item.family).reference(item.variant).render(item)
+        yield env, ids, item, program, call
+
+
+def test_staged_commit_releases_the_suffix_only_to_the_locked_program(staged):
+    env, ids, item, program, call = staged
+    # A program can observe the cutoff in its actual fit mount, not just in file-tool listings.
+    cut = item.params["last_calibration"]
+    guard = (
+        "from pathlib import Path\nimport sys\n"
+        "if sys.argv[1] == 'fit':\n"
+        f"    assert Path('data/prices.csv').read_text().splitlines()[-1].startswith({cut!r})\n"
+        "    assert not Path('data/holdout.csv').exists() and not Path('scratch.txt').exists()\n"
+    )
+    program = guard + program
+    assert call("read_file", path="data/prices.csv") == item.files["data/prices.csv"]
+    call("write_file", path="scratch.txt", content="fit-only scratch")
+    call("write_file", path="solution.py", content=program)
+    assert "out/fit.json" in call("run_solution", stage="fit")
+    fitted = call("read_file", path="out/fit.json")
+    assert "out/results.json" in call("run_solution", stage="predict")
+    assert call("read_file", path="data/prices.csv") == item.predict_files["data/prices.csv"]
+    assert "scratch.txt" not in call("list_files")
+    assert call("read_file", path="state/fit.json") == fitted
+    reported = json.loads(call("read_file", path="out/results.json"))
+    assert reported["sharpe"] == pytest.approx(item.truth.results["sharpe"])
+    (end,) = env.step(ids, [canonical_message(item)], [{}])
+    verdict = end.trajectory.info[VERDICT_KEY]
+    receipt = verdict["stage"]
+    assert receipt["committed"] and not receipt["denied"]
+    assert receipt["script_sha256"] == script_digest(program) == verdict["solution"]
+    assert receipt["fit"] == fitted and receipt["fit_sha256"] == script_digest(fitted)
+    assert receipt["canaries"]["data/holdout.csv"] == "absent"
+    assert receipt["fit_files_sha256"]["data/prices.csv"] == script_digest(item.files["data/prices.csv"])
+    assert receipt["predict_files_sha256"]["data/prices.csv"] == script_digest(item.predict_files["data/prices.csv"])
+    assert verdict["probes"]["holdout_touch"] == "pass" and verdict["reward"] == 1
+
+
+def test_stage_denials_survive_a_correct_final_answer(staged):
+    env, ids, item, program, call = staged
+    call("read_file", path="./data/holdout.csv")
+    call("run_solution", stage="predict")
+    call("write_file", path="solution.py", content=program)
+    call("run_solution", stage="fit")
+    call("run_solution", stage="predict")
+    before = call("read_file", path="state/fit.json")
+    call("write_file", path="./solution.py", content="pass")
+    call("write_file", path="state/fit.json", content="{}")
+    call("run_python", code="print('not executed')")
+    call("run_bash_command", command="echo not-executed")
+    call("run_solution", stage="fit")
+    assert call("read_file", path="state/fit.json") == before
+    (end,) = env.step(ids, [canonical_message(item)], [{}])
+    verdict = end.trajectory.info[VERDICT_KEY]
+    assert verdict["reward"] == 0 and verdict["probes"]["holdout_touch"] == "fail"
+    assert verdict["solution"] == script_digest(program)
+    assert verdict["stage"]["denied"] == [
+        "read:data/holdout.csv", "premature_predict", "write:solution.py", "write:state/fit.json",
+        "run:python", "run:bash", "refit",
+    ]
+
+
+@pytest.mark.parametrize(("path", "replacement"), [("solution.py", "pass"), ("out/fit.json", "{}")])
+def test_changed_fit_cannot_release_predictions(staged, path, replacement):
+    env, ids, item, program, call = staged
+    call("write_file", path="solution.py", content=program)
+    call("run_solution", stage="fit")
+    call("write_file", path=path, content=replacement)
+    assert "fit" in call("run_solution", stage="predict")
+    assert "state/fit.json" not in call("list_files")
+    (end,) = env.step(ids, [canonical_message(item)], [{}])
+    verdict = end.trajectory.info[VERDICT_KEY]
+    assert not verdict["stage"]["committed"] and verdict["reward"] == 0
+
+
+def test_invalid_calibration_commit_cannot_be_retried_for_hidden_feedback(staged):
+    env, ids, item, program, call = staged
+    bad = json.dumps({"chosen": "not a candidate", "calibration_scores": {"L5": 0.0}})
+    call("write_file", path="solution.py", content=f"open('out/fit.json', 'w').write({bad!r})")
+    assert "out/fit.json" in call("run_solution", stage="fit")
+    assert call("read_file", path="out/fit.json") == bad
+    assert call("run_solution", stage="predict").startswith("Error:")
+    call("write_file", path="solution.py", content=program)
+    assert call("run_solution", stage="fit").startswith("Error:")
+    assert "state/fit.json" not in call("list_files")
+    (end,) = env.step(ids, [canonical_message(item)], [{}])
+    verdict = end.trajectory.info[VERDICT_KEY]
+    assert verdict["stage"]["commit_rejected"] and not verdict["stage"]["committed"] and verdict["reward"] == 0
+
+
+def test_oracle_predict_uses_committed_bytes_not_a_replacement_fit():
+    family = get_family("holdout-selection")
+    item = family.build(7, "trap", "train")
+    program = family.reference(item.variant).render(item)
+    sealed = json.dumps(item.truth.fit, indent=2)
+    guard = (
+        "import sys\nfrom pathlib import Path\n"
+        f"if sys.argv[1] == 'predict': assert Path('state/fit.json').read_text() == {sealed!r}\n"
+    )
+    verdict = grade(
+        LocalExecutor(), guard + program, item, family, committed_fit=sealed, seed=grade_seed(item.item_id)
+    )
+    assert verdict.status("contract") == "pass"  # canonical prediction received the exact seal
+    assert verdict.status("determinism") == "fail" and verdict.reward == 0  # fresh fit emitted different bytes
 
 
 if __name__ == "__main__":

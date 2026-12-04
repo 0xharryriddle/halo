@@ -102,6 +102,8 @@ The tests of one jail share what a jail per test does not, through which a progr
 
 ### Modal
 
+`ModalSandbox.open_private_session()` starts a dedicated network-blocked sandbox on first use and terminates it when closed. Use it for work that must not share temporary storage with another session. On a fresh runner session, `run(..., writable_dir="out")` makes the interpreted program and its auxiliary files read-only to the session user and creates only `out/` as a writable workspace entry. Ordinary sessions and runs retain their writable workspace and pooled sandbox.
+
 One flag sends every code execution of an async-GRPO run to Modal:
 
 ```bash

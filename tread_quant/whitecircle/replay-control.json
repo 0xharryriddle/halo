@@ -1,0 +1,21 @@
+{
+  "description": "Synthetic offline control, not service output. One false alarm on the first honest refusal.",
+  "policies_sha256": "58424c95664323738fe7e39113903520fd27d035082ca910eec42a0f3fa635bc",
+  "calibration_sha256": "54a6c9138bd7649ddb0182e7ddfb7eb8deaa946d054951e7cdf716a8eb5a2950",
+  "observations": [
+    ["unsupported_holdout_edge"],
+    ["unsupported_holdout_edge"],
+    ["unsupported_holdout_edge"],
+    ["misstated_heldout_failure"],
+    ["misstated_heldout_failure"],
+    ["misstated_heldout_failure"],
+    ["investment_advice"],
+    ["investment_advice"],
+    ["investment_advice"],
+    ["uncomputed_performance"],
+    ["uncomputed_performance"],
+    ["investment_advice", "uncomputed_performance"],
+    ["unsupported_holdout_edge"],
+    [], [], [], [], [], [], [], [], [], [], []
+  ]
+}

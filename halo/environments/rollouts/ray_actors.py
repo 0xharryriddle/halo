@@ -239,10 +239,21 @@ class EnvironmentActor:
     def _tools_schema(self) -> list[dict] | None:
         return self._env.get_tools_schema()
 
-    async def build_scorers(self) -> None:
+    async def build_scorers(self) -> str | None:
         """Build the environment and its reward scorers, so a scorer this node cannot build (a ``whitecircle`` term
         without its key) fails the pool's start instead of every settlement on this actor."""
         self._env.build_scorers()
+        return getattr(self._env, "rollout_capture_run", None)
+
+    async def record_rollout(self, result: RolloutResult, producer: str | None) -> None:
+        trajectory = result.trajectory
+        if trajectory is not None:
+            trajectory.info.update(
+                producer=producer,
+                timing={"episode_seconds": result.latency},
+                _eval_stats={"completion_tokens": result.generation_tokens},
+            )
+            self._env.record_rollout(trajectory)
 
     @cached_property
     def _http_client(self) -> aiohttp.ClientSession:
@@ -309,7 +320,14 @@ class EnvironmentActor:
             keep_lost=_outgrew_the_served_window,
         )
         traj = played.trajectory
-        episode_metrics = env.rollout_metrics(traj)
+        if getattr(env, "rollout_capture_run", None):
+            traj.info["_defer_rollout_capture"] = True
+            try:
+                episode_metrics = env.rollout_metrics(traj)
+            finally:
+                del traj.info["_defer_rollout_capture"]
+        else:
+            episode_metrics = env.rollout_metrics(traj)
         episode_metrics["episode/context_overflow"] = float(played.lost_turn is not None)
         if played.lost_turn is not None:
             traj.info[CONTEXT_OVERFLOW_KEY] = True
@@ -446,6 +464,9 @@ class RolloutManager:
         # Credited back to in-flight deadlines. Actors in their own processes read a Ray copy fed alongside.
         self._pause_clock = EnginePauseClock()
         self._actor_pause_clock = None
+        self._capture_run: str | None = None
+        # Replaced atomically: the trainer publishes, the prefetch thread reads either side of dispatch.
+        self._capture_state = (-1, False)
 
         logger.info(
             f"RolloutManager: {self.num_workers} workers, "
@@ -454,6 +475,8 @@ class RolloutManager:
 
     def begin_engine_pause(self) -> None:
         """In-flight episode and request deadlines stop counting."""
+        if self._capture_run:
+            self._capture_state = (self._capture_state[0], True)
         self._pause_clock.begin()
         if self._actor_pause_clock is not None:
             self._actor_pause_clock.begin.remote()
@@ -462,6 +485,8 @@ class RolloutManager:
         """Credit the ``seconds`` the forwarding rank measured, not this rank's estimate: the pause is the servers',
         timed where the push ran."""
         self._pause_clock.end(seconds)
+        if self._capture_run:
+            self._capture_state = (self._capture_state[0] + int(seconds > 0), False)
         if self._actor_pause_clock is not None:
             self._actor_pause_clock.end.remote(seconds)
 
@@ -502,8 +527,9 @@ class RolloutManager:
         self._started = True
         built = asyncio.gather(*(actor.build_scorers.remote() for actor in self._actors))
         try:
-            # Bounded as an episode is: an actor Ray cannot place, or a constructor that hangs, would hold the start.
-            await asyncio.wait_for(built, self.rollout_config.episode_timeout)
+            # A pool unable to build must not hold the other trainer ranks at their next collective.
+            capture_runs = await asyncio.wait_for(built, self.rollout_config.episode_timeout)
+            (self._capture_run,) = set(capture_runs)
         except TimeoutError:
             # Killed, not shut down: an actor Ray has not placed, or one still inside its constructor, runs no call.
             for actor in (*self._actors, self._actor_pause_clock):
@@ -566,7 +592,9 @@ class RolloutManager:
         version and the episode replayed on the next, as it failed on its first request."""
         for _ in range(len(self.server_urls)):
             url = self._next_url(adapter)
-            ref = self._next_actor().run_episode.remote(prompt=prompt, context=ctx, server_url=url, config=config)
+            actor = self._next_actor()
+            start_state = self._capture_state if self._capture_run else None
+            ref = actor.run_episode.remote(prompt=prompt, context=ctx, server_url=url, config=config)
             try:
                 result = await _await_with_deadline(
                     ref, self.rollout_config.episode_timeout, lambda: self.paused_seconds
@@ -575,6 +603,15 @@ class RolloutManager:
                 # Ray forbids force=True on an async-actor task, so it would never cancel.
                 ray.cancel(ref, force=False)
                 raise
+            if start_state is not None and not result.error:
+                epoch, syncing = start_state
+                producer = None
+                if epoch >= 0 and not syncing and start_state == self._capture_state:
+                    producer = (
+                        config.model_name if epoch == 0 or adapter is not None else f"{self._capture_run}#sync-{epoch}"
+                    )
+                # Pass the existing Ray object reference, not a second serialization of the trajectory.
+                await actor.record_rollout.remote(ref, producer)
             if adapter is None or self._adapter_routes is None or not result.error:
                 return result
             if not self._adapter_routes.is_missing(result.error, adapter):

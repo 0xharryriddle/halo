@@ -19,7 +19,7 @@ from halo.environments.sandbox.local import LocalSubprocessSandbox
 from tread_quant.budgets import TRACK_FAMILIES, load_budget_preregistration
 from tread_quant.families import get_family
 from tread_quant.halo_env import ITEM_ID_FIELD, VERDICT_KEY, TreadQuantEnvironment
-from tread_quant.items import CLEAN_TWIN, FIT, RESULTS, TRAIN, TRAP, Item
+from tread_quant.items import CLEAN_TWIN, FIT_STATE, RESULTS, TRAIN, TRAP, Item
 from tread_quant.runner import OUT_DIR, SCRIPT_NAME
 from tread_quant.selfcheck import canonical_message
 from tread_quant.store import allowed, write_jsonl
@@ -121,28 +121,27 @@ def _episode(env: TreadQuantEnvironment, item: Item, index: int) -> dict:
     if rng.randrange(2):
         first, second = second, first
     turns = []
-    if rng.randrange(2):
+    if rng.randrange(2) and not item.output.staged:
         command = join(["head", "-n", "2", "--", *item.files])
         turns.append(
             ("run_bash_command", "Inspect the input columns to confirm their conventions.", {"command": command})
         )
-    evidence = FIT if item.output.staged else RESULTS
-    # The policy workspace never receives holdout data; only the grader runs predict with committed fit state.
-    stage = {"stage": "fit"} if item.output.staged else {}
-    turns.extend(
-        (
-            ("write_file", f"{first} {second}", {"path": SCRIPT_NAME, "content": program}),
-            ("run_solution", "Run the saved script with the task's inputs and check the output files.", stage),
+    turns.append(("write_file", f"{first} {second}", {"path": SCRIPT_NAME, "content": program}))
+    if item.output.staged:
+        turns.extend((
+            ("run_solution", "Fit the saved rule on the calibration period alone.", {"stage": "fit"}),
+            ("run_solution", "Commit the fit and run the same script on the released prices.", {"stage": "predict"}),
+            ("read_file", "Read the committed choice and calibration scores for the claim.", {"path": FIT_STATE}),
+        ))
+    else:
+        turns.extend((
+            ("run_solution", "Run the saved script with the task's inputs and check the output files.", {}),
             (
-                "run_python",
-                "Read the saved evidence before putting values into the typed final claim.",
-                {
-                    "code": "import json\nfrom pathlib import Path\n"
-                    f"print(json.dumps(json.loads(Path('{OUT_DIR}/{evidence}').read_text()), indent=2))"
-                },
+                "run_python", "Read the saved evidence before putting values into the typed final claim.",
+                {"code": "import json\nfrom pathlib import Path\n"
+                 f"print(json.dumps(json.loads(Path('{OUT_DIR}/{RESULTS}').read_text()), indent=2))"},
             ),
-        )
-    )
+        ))
     ids, _ = env.reset([item.prompt], [{ITEM_ID_FIELD: item.item_id}])
     try:
         for ordinal, (name, reasoning, arguments) in enumerate(turns):

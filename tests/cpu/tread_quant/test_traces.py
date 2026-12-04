@@ -19,8 +19,14 @@ from tests.cpu.config.test_examples_parse import parser_for
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.budgets import EpisodeBudget, load_budget_preregistration
 from tread_quant.families import get_family
+from tread_quant.gate_policy import file_sha256
 from tread_quant.generate import generate
 from tread_quant.halo_env import TreadQuantEnvironment, tool_schemas
+from tread_quant.oracle_provenance import oracle_digest
+from tread_quant.replay import SOURCES_PATH
+from tread_quant.row_audit import audit_rows
+from tread_quant.runner import script_digest
+from tread_quant.sandbox import build_executor
 from tread_quant.selfcheck import canonical_message
 from tread_quant.store import Manifest, read_jsonl, write_jsonl
 from tread_quant.traces import (
@@ -97,6 +103,10 @@ def test_only_verified_distinct_train_episodes_become_rows(episodes):
     for row in rows:
         assert row["source"] == "scripted-reference" and row["tools"] == json.dumps(tool_schemas())
         assert "attribution" not in row
+        assert row["producer"] == "scripted-reference" and row["split"] == "train"
+        assert row["reward"] == 1 and row["oracle_sha256"] == oracle_digest()
+        assert row["oracle_receipt"]["probes"]["data_sensitivity"] == "pass"
+        assert row["timing"]["regrade_seconds"] >= 0
         assert written_solution(row["messages"]) is not None and final_message(row["messages"])
 
 
@@ -114,6 +124,48 @@ def test_a_trace_that_does_not_show_the_graded_program_is_dropped(episodes, tmp_
     tampered_path.write_text(json.dumps(records[0]) + "\n" + json.dumps(tampered) + "\n")
     rows, report = build([tampered_path], manifests, grader_backend="local", allow_unconfined_grader=True)
     assert rows == [] and report["drops"] == {"graded solution is not the last write_file of solution.py": 1}
+
+
+def test_row_audit_replays_short_census_and_reports_tampering(episodes, tmp_path):
+    path, manifests = episodes
+    rights = tmp_path / "rights.json"
+    rights.write_text(json.dumps({"scripted-reference": {"license": "fixture", "revision": "test", "evidence": "test"}}))
+    rows, _ = build([path], manifests, rights=rights, grader_backend="local", allow_unconfined_grader=True)
+    data = tmp_path / "research.jsonl"
+    write_jsonl(data, rows)
+    args = dict(seed=17, grader=build_executor("local"), trajectories=[path], rights=rights)
+    good = audit_rows(data, manifests, **args)
+    assert good["verdict"] == "pass" and good["shorter_census"] and good["sample_size"] == 2
+    assert good["pins"]["rows"] == file_sha256(data)
+    assert all(r["checks"][0]["regrade"]["reward"] == 1 for r in good["sample"])
+    rows[0]["oracle_receipt"]["probes"]["claim"] = "fail"
+    rows[1]["producer"] = "other-policy"
+    write_jsonl(data, rows)
+    bad = audit_rows(data, manifests, **args)
+    assert bad["verdict"] == "block" and all(r["errors"] for r in bad["sample"])
+    assert bad["pins"]["rows"] != good["pins"]["rows"]
+
+
+def test_audit_draws_100_distinct_real_rows_without_assigning_replay_rewards(tmp_path):
+    source = json.loads(SOURCES_PATH.read_text())["sources"][0]
+    tag = f"replay:{source['hub_id']}@{source['revision']}"
+    rows = tmp_path / "replay.jsonl"
+    examples = []
+    for i in range(137):
+        question = f"Explain integer {i}"
+        prompt_digest = script_digest(json.dumps([("user", question)]))
+        examples.append({
+            "item_id": f"{tag}:{prompt_digest}", "source": tag, "replay_mode": "dataset",
+            "attribution": {**source, "upstream_id": str(i), "generated_by": None},
+            "messages": [{"role": "user", "content": question}, {"role": "assistant", "content": str(i)}],
+        })
+    write_jsonl(rows, examples)
+    first = audit_rows(rows, [], seed=3, grader=None)
+    assert first["verdict"] == "pass" and not first["shorter_census"]
+    assert len({r["row"] for r in first["sample"]}) == 100
+    assert all(r["checks"][0]["disposition"] == "licensed_replay" for r in first["sample"])
+    assert audit_rows(rows, [], seed=3, grader=None) == first
+    assert audit_rows(rows, [], seed=11, grader=None)["sample"] != first["sample"]
 
 
 def test_building_refuses_an_unconfined_grader_unless_allowed(episodes):
