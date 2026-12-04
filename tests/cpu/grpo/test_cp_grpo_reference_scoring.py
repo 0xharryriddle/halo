@@ -82,6 +82,25 @@ def test_reference_scores_reassemble_in_token_order_and_reject_reversed_shards()
     run_gloo_ranks(_reassembly_worker, 4, 4, pg_timeout=datetime.timedelta(seconds=30))
 
 
+def test_reference_sweep_scores_all_real_completion_tokens():
+    row = {
+        "prompt_input_ids": [1, 2],
+        "completion_input_ids": [3, 4, 5],
+        "completion_loss_mask": [1, 0, 1],
+        "group_id": 0,
+        "group_size": 2,
+        "advantage": 1.0,
+    }
+    batch = OfflineGRPOCPDataCollatorWithPadding()([row])
+    trainer = SimpleNamespace(
+        model=object(),
+        cp_config=SimpleNamespace(cp_size=1, cp_rank=0, process_group=None),
+        _cp_chunked_logps=lambda model, ids, mask, labels: (-labels[:, 1:].float(), labels[:, 1:]),
+    )
+    assert batch["labels"].tolist() == [[-100, -100, 3, -100, 5]]
+    assert OfflineGRPOTrainer._cp_score_reference_batch(trainer, batch)[0].tolist() == [-3.0, -4.0, -5.0]
+
+
 def _ragged_batch(cp_size):
     generator = torch.Generator().manual_seed(cp_size)
     rows = []

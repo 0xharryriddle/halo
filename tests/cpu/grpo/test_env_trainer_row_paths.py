@@ -301,6 +301,7 @@ def _cut_episode_batch(trainer, advantage: float, flag: dict):
         1,
         batch.to_rows(torch.tensor([advantage])),
         "train",
+        degenerate_basis=None,
     )
     return rows, ratio, tool_mask, num_items
 

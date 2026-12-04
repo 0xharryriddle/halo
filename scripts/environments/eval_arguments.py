@@ -55,3 +55,9 @@ def add_eval_args(parser: argparse.ArgumentParser) -> None:
         help="Optional output folder for trajectories; the file is auto-named per run from the model "
         "and the dataset/split it ran on.",
     )
+    parser.add_argument(
+        "--keep_reasoning",
+        action="store_true",
+        help="Write each assistant turn's reasoning into the trajectories, for building supervised traces from "
+        "them. Off by default: trajectory files get shared, and the reasoning stays out of them.",
+    )

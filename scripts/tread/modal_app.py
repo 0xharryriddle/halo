@@ -1,0 +1,311 @@
+"""Preview with `python -m scripts.tread.modal_app --help`; add --execute for eval, sft or offline-grpo on Modal.
+Use Modal Image Builder 2025.06+; authenticate with MODAL_TOKEN_ID/MODAL_TOKEN_SECRET or `modal setup`.
+Eval takes named Modal secrets containing MODAL_TOKEN_ID/MODAL_TOKEN_SECRET (agent sandbox) and VLLM_API_KEY
+(private eval requests); optionally attach an HF_TOKEN secret. Inputs can be staged on /outputs. Cost is unmeasured.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import yaml
+
+from scripts.tread.eval_matrix import (
+    FAMILIES,
+    ROOT,
+    SEEDS,
+    VLLM_IMAGE,
+    WORKSPACE,
+    build_eval_contract,
+    build_eval_run,
+    build_train_command,
+    build_vllm_command,
+    require_commit,
+    require_run_name,
+    wait_for_server,
+)
+
+GPUS = ("B200", "H100", "H200")
+TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
+KINDS = ("eval", *TRAIN_SCRIPTS)
+CACHE = "/hf-cache"
+OUTPUTS = "/outputs"
+
+
+def build_spec(
+    kind: str,
+    *,
+    gpu: str,
+    gpus: int,
+    commit: str,
+    output_name: str,
+    config: str | None = None,
+    model: str | None = None,
+    family: str | None = None,
+    dataset: str | None = None,
+    manifest: str | None = None,
+    prompt: str | None = None,
+    split: str = "dev",
+    max_workers: int = 4,
+    keep_reasoning: bool = False,
+    timeout: int = 14400,
+    startup_timeout: int = 900,
+    hf_secret: str | None = None,
+    sandbox_secret: str | None = None,
+    vllm_secret: str | None = None,
+    dirty: bool = False,
+) -> dict:
+    require_commit(commit)
+    require_run_name(output_name)
+    if kind not in KINDS or gpu not in GPUS or gpus not in (1, 2, 4, 8):
+        raise ValueError("select eval/sft/offline-grpo, a supported GPU and 1, 2, 4 or 8 GPUs")
+    if timeout < 1 or startup_timeout < 1:
+        raise ValueError("timeouts must be positive")
+    output = Path(OUTPUTS) / output_name
+    architecture = "blackwell" if gpu == "B200" else "hopper"
+    job: dict = {
+        "kind": kind,
+        "image": f"public.ecr.aws/whitecircle/halo:{architecture}-1.3.0",
+        "commit": commit,
+        "dirty": dirty,
+        "gpu": f"{gpu}:{gpus}" if gpus > 1 else gpu,
+        "cwd": str(WORKSPACE),
+        "timeout": timeout,
+        "output": str(output),
+        "env": {
+            "PYTHONPATH": str(WORKSPACE),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "HF_HOME": CACHE,
+            "HF_DATASETS_CACHE": f"{CACHE}/datasets",
+            "HALO_DATA_ROOT": OUTPUTS,
+            "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+        },
+        "secret_names": [name for name in (hf_secret, sandbox_secret, vllm_secret) if name],
+    }
+    if kind != "eval":
+        if not config or Path(config).suffix not in (".yaml", ".yml"):
+            raise ValueError("training needs a checkout-relative or volume-mounted --config YAML file")
+        job["argv"] = build_train_command(TRAIN_SCRIPTS[kind], config, output / "training", gpus)
+        return job
+    if not model or family not in FAMILIES or not dataset or not manifest:
+        raise ValueError("eval needs --model, --family, --dataset and --manifest")
+    if split not in ("dev", "final") or max_workers < 1:
+        raise ValueError("eval needs split dev/final and a positive max-workers")
+    if not sandbox_secret or not vllm_secret or len(set(job["secret_names"])) != len(job["secret_names"]):
+        raise ValueError(
+            "eval needs distinct --sandbox-secret and --vllm-secret names and a separate optional --hf-secret"
+        )
+    job.update(
+        server_image=VLLM_IMAGE,
+        server_argv=build_vllm_command(model, family, port=8000, host="0.0.0.0", tp=gpus),
+        server_env={"HF_HOME": CACHE, "VLLM_SERVER_DEV_MODE": "0"},
+        startup_timeout=startup_timeout,
+        sandbox_secret=sandbox_secret,
+        hf_secret=hf_secret,
+        vllm_secret=vllm_secret,
+        model=model,
+        family=family,
+        dataset=dataset,
+        manifest=manifest,
+        prompt=prompt,
+        split=split,
+        max_workers=max_workers,
+        keep_reasoning=keep_reasoning,
+    )
+    return job
+
+
+def get_checkout_pin(root: Path, requested_commit: str | None, *, allow_dirty: bool = False) -> tuple[str, bool]:
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    require_commit(commit)
+    if requested_commit is not None and require_commit(requested_commit) != commit:
+        raise ValueError("requested commit is not the current checkout's HEAD")
+    dirty = bool(subprocess.check_output(["git", "status", "--porcelain=v1", "--untracked-files=all"], cwd=root))
+    if dirty and not allow_dirty:
+        raise ValueError("dirty checkout: commit the changes first or explicitly pass --allow-dirty")
+    return commit, dirty
+
+
+def stage_checkout(root: Path, destination: Path, *, commit: str, dirty: bool) -> str:
+    """Copy tracked files only and hash their relative names and contents (even when a dirty tree is allowed)."""
+    out = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=root)
+    digest = hashlib.sha256()
+    for name in sorted(set(out.split(b"\0")) - {b""}):
+        source = root / os.fsdecode(name)
+        if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(root.resolve()):
+            continue
+        dest = destination / os.fsdecode(name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+        digest.update(name + b"\0" + hashlib.sha256(dest.read_bytes()).digest())
+    if get_checkout_pin(root, commit, allow_dirty=dirty) != (commit, dirty):
+        raise ValueError("checkout changed while staging files")
+    return digest.hexdigest()
+
+
+def _prepare_remote_output(job: dict, snapshot: str) -> Path:
+    os.chdir(job["cwd"])
+    if not Path("data").exists() and Path(OUTPUTS, "data").is_dir():
+        Path("data").symlink_to(Path(OUTPUTS, "data"), target_is_directory=True)
+    Path(job["env"]["HF_DATASETS_CACHE"]).mkdir(parents=True, exist_ok=True)
+    output = Path(job["output"])
+    output.mkdir(parents=True, exist_ok=False)
+    (output / "launch.json").write_text(
+        json.dumps({**job, "snapshot_sha256": snapshot}, indent=2) + "\n", encoding="utf-8"
+    )
+    return output
+
+
+def _run_eval(job: dict, endpoint: str, output: Path) -> None:
+    cfg = output / "eval-contract.yaml"
+    cfg.write_text(yaml.safe_dump(build_eval_contract(job["family"])), encoding="utf-8")
+    prompt = Path(job["prompt"]) if job["prompt"] else None
+    digest = hashlib.sha256(prompt.read_bytes()).hexdigest() if prompt else None
+    (output / "arm.json").write_text(
+        json.dumps({"name": output.name, "model": job["model"], "prompt_sha256": digest, "seeds": SEEDS}, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
+    for seed in SEEDS:
+        run = build_eval_run(
+            dataset=Path(job["dataset"]),
+            manifest=Path(job["manifest"]),
+            output=output,
+            split=job["split"],
+            seed=seed,
+            base_url=endpoint + "/v1",
+            contract=cfg,
+            family=job["family"],
+            sandbox="modal",
+            max_workers=job["max_workers"],
+            prompt=prompt,
+            prompt_sha256=digest,
+            keep_reasoning=job["keep_reasoning"],
+        )
+        subprocess.run(run["argv"], env={**os.environ, **run["env"]}, check=True)
+
+
+def run_modal(job: dict, *, cache_volume: str, output_volume: str, root: Path) -> None:
+    import modal  # noqa: PLC0415 — optional local launcher dependency
+
+    with tempfile.TemporaryDirectory(prefix="tread-modal-") as stage:
+        snapshot = stage_checkout(root, Path(stage), commit=job["commit"], dirty=job["dirty"])
+        app = modal.App(f"tread-{job['kind']}")
+        cache = modal.Volume.from_name(cache_volume, create_if_missing=True, version=2)
+        outputs = modal.Volume.from_name(output_volume, create_if_missing=True, version=2)
+        volumes = {CACHE: cache, OUTPUTS: outputs}
+        image = (
+            modal.Image.from_registry(job["image"])
+            .entrypoint([])
+            .run_commands("find /workspace -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +")
+            .env(job["env"])
+            .add_local_dir(stage, remote_path=job["cwd"], copy=True)
+        )
+        is_eval = job["kind"] == "eval"
+        secrets = [modal.Secret.from_name(name) for name in job["secret_names"]]
+        if is_eval:
+            required = {
+                job["vllm_secret"]: ["VLLM_API_KEY"],
+                job["sandbox_secret"]: ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"],
+            }
+            if job["hf_secret"]:
+                required[job["hf_secret"]] = ["HF_TOKEN"]
+            secrets = [modal.Secret.from_name(name, required_keys=keys) for name, keys in required.items()]
+
+        @app.function(
+            image=image,
+            gpu=None if is_eval else job["gpu"],
+            timeout=job["timeout"],
+            volumes=volumes,
+            secrets=secrets,
+            serialized=True,
+            include_source=False,
+            name=job["kind"].replace("-", "_"),
+        )
+        def execute(spec: dict, digest: str, endpoint: str | None = None) -> None:
+            output = _prepare_remote_output(spec, digest)
+            try:
+                if endpoint is None:
+                    subprocess.run(spec["argv"], check=True)
+                else:
+                    _run_eval(spec, endpoint, output)
+            finally:
+                cache.commit()
+                outputs.commit()
+
+        with modal.enable_output(), app.run():
+            if not is_eval:
+                execute.remote(job, snapshot)
+                return
+            engine_image = modal.Image.from_registry(job["server_image"]).entrypoint([]).env(job["server_env"])
+            auth = [modal.Secret.from_name(job["vllm_secret"], required_keys=["VLLM_API_KEY"])]
+            if job["hf_secret"]:
+                auth.append(modal.Secret.from_name(job["hf_secret"], required_keys=["HF_TOKEN"]))
+            server = modal.Sandbox.create(
+                "bash",
+                "-c",
+                'test -n "${VLLM_API_KEY:-}" || exit 1; exec ' + shlex.join(job["server_argv"]),
+                image=engine_image,
+                app=app,
+                gpu=job["gpu"],
+                volumes={CACHE: cache, OUTPUTS: outputs},
+                secrets=auth,
+                timeout=job["timeout"] + job["startup_timeout"],
+                encrypted_ports=[8000],
+            )
+            try:
+                endpoint = server.tunnels()[8000].url
+                wait_for_server(endpoint, timeout=job["startup_timeout"])
+                execute.remote(job, snapshot, endpoint)
+            finally:
+                server.terminate()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("kind", choices=KINDS, help="Job to run")
+    parser.add_argument("--gpu", choices=GPUS, required=True, help="Modal GPU type")
+    parser.add_argument("--gpus", type=int, default=1, help="GPUs on the one node")
+    parser.add_argument("--commit", help="Expected full git SHA; defaults to the current checkout's HEAD")
+    parser.add_argument(
+        "--allow-dirty", action="store_true", help="Allow modified tracked files; never upload untracked files"
+    )
+    parser.add_argument("--output-name", required=True, help="New run directory name below /outputs")
+    parser.add_argument("--timeout", type=int, default=14400, help="Modal function timeout (seconds)")
+    parser.add_argument("--startup-timeout", type=int, default=900, help="Maximum seconds to wait for vLLM")
+    parser.add_argument("--config", help="Training config in the checkout or on the outputs volume")
+    parser.add_argument("--model", help="Eval Hub ID or checkpoint in /outputs")
+    parser.add_argument("--family", choices=FAMILIES, help="Eval model family; picks the serving recipe")
+    parser.add_argument("--dataset", help="Eval rows on the outputs volume or in the checkout")
+    parser.add_argument("--manifest", help="Trusted item manifest on the outputs volume or in the checkout")
+    parser.add_argument("--prompt", help="Optional methodology prompt in the checkout or on the outputs volume")
+    parser.add_argument("--split", choices=("dev", "final"), default="dev", help="Eval split")
+    parser.add_argument("--max-workers", type=int, default=4, help="Concurrent eval episodes")
+    parser.add_argument("--keep-reasoning", action="store_true", help="Keep reasoning in saved eval trajectories")
+    parser.add_argument("--cache-volume", default="tread-hf-cache", help="Modal volume for the HF cache")
+    parser.add_argument("--output-volume", default="tread-runs", help="Modal volume for run outputs")
+    parser.add_argument("--hf-secret", help="Optional Modal secret holding HF_TOKEN")
+    parser.add_argument("--sandbox-secret", help="Eval Modal secret holding MODAL_TOKEN_ID and MODAL_TOKEN_SECRET")
+    parser.add_argument("--vllm-secret", help="Eval Modal secret holding VLLM_API_KEY for the engine and its client")
+    parser.add_argument("--execute", action="store_true", help="Run on Modal instead of printing the job spec")
+    kwargs = vars(parser.parse_args())
+    execute, cache, output = (kwargs.pop(key) for key in ("execute", "cache_volume", "output_volume"))
+    try:
+        commit, dirty = get_checkout_pin(ROOT, kwargs.pop("commit"), allow_dirty=kwargs.pop("allow_dirty"))
+        job = build_spec(commit=commit, dirty=dirty, **kwargs)
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+        parser.error(str(exc))
+    if execute:
+        run_modal(job, cache_volume=cache, output_volume=output, root=ROOT)
+    else:
+        print(json.dumps({**job, "cache_volume": cache, "output_volume": output}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

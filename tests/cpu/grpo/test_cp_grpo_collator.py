@@ -8,7 +8,11 @@ from halo.data.collators.offline_grpo import (
     OfflineGRPOCPDataCollatorWithPadding,
     OfflineGRPODataCollatorWithPadding,
 )
+from halo.data.completion_spans import completion_labels
 from halo.trainers.grpo.offline.group_rows import tokenize_offline_grpo_rows
+from scripts.training.grpo.offline import render_offline_grpo_row
+from tests.common.models import QWEN3_4B_INSTRUCT
+from tests.common.tokenizers import load_cached_tokenizer
 
 
 class _Tokenizer:
@@ -94,6 +98,15 @@ def test_cp_collator_refuses_a_nonpositive_cp_size_at_construction(cp_size):
         OfflineGRPOCPDataCollatorWithPadding(pad_token_id=0, cp_size=cp_size)
 
 
+def test_cp_collator_keeps_masked_completion_tokens_in_context():
+    row = {**_row([1], [2, 3, 4], reference=[-1.0, 0.0, -3.0]), "completion_loss_mask": [1, 0, 1]}
+    batch = OfflineGRPOCPDataCollatorWithPadding()([row])
+    assert batch["input_ids"].tolist() == [[1, 2, 3, 4]]
+    assert batch["attention_mask"].tolist() == [[1, 1, 1, 1]]
+    assert batch["labels"].tolist() == [[-100, 2, -100, 4]]
+    assert batch[REF_PER_TOKEN_LOGPS_COLUMN].tolist() == [[0.0, -1.0, 0.0, -3.0]]
+
+
 def test_grouped_tokenization_drops_unused_supplied_scores():
     batch = {
         "prompt": ["p"],
@@ -110,6 +123,110 @@ def test_tokenization_does_not_invent_reference_scores():
     batch = {"prompt": ["p"], "completions": [["a"]], "rewards": [[1.0]]}
     expanded = tokenize_offline_grpo_rows(batch, [0], **_TOKENIZE_KWARGS)
     assert REF_PER_TOKEN_LOGPS_COLUMN not in expanded
+
+
+@pytest.fixture(scope="module")
+def qwen():
+    return load_cached_tokenizer(QWEN3_4B_INSTRUCT)
+
+
+def _tokenized_group(tokenizer, prompt, completions, cap=None, marker="<|im_start|>assistant\n"):
+    group = {"prompt": prompt, "completions": completions, "rewards": [1.0] * len(completions)}
+    rendered = render_offline_grpo_row(group, tokenizer, None, None)
+    columns = tokenize_offline_grpo_rows(
+        {key: [value] for key, value in rendered.items()},
+        [7],
+        **{
+            **_TOKENIZE_KWARGS,
+            "processing_class": tokenizer,
+            "max_prompt_length": None,
+            "max_completion_length": cap,
+            "assistant_message_template": marker,
+        },
+    )
+    return [dict(zip(columns, values, strict=True)) for values in zip(*columns.values(), strict=True)]
+
+
+@pytest.mark.parametrize("cp", [False, True], ids=["local", "cp"])
+def test_multiturn_labels_only_supervise_assistants_and_their_stops(qwen, cp):
+    prompt = [{"role": "user", "content": "Initial question"}]
+    completion = [
+        {"role": "assistant", "content": "Call a tool"},
+        {"role": "tool", "content": "Tool output"},
+        {"role": "system", "content": "New system context"},
+        {"role": "user", "content": "Follow-up question"},
+        {"role": "assistant", "content": "Final answer"},
+    ]
+    rows = _tokenized_group(qwen, prompt, [completion])
+    pad = qwen.pad_token_id
+    if cp:
+        batch = OfflineGRPOCPDataCollatorWithPadding(pad_token_id=pad)(rows)
+        ids = batch["input_ids"][0]
+        attention = batch["attention_mask"][0]
+        labels = batch["labels"][0]
+    else:
+        batch = OfflineGRPODataCollatorWithPadding(pad_token_id=pad)(rows)
+        ids = torch.cat([batch["prompt_input_ids"], batch["completion_input_ids"]], dim=1)[0]
+        attention = torch.cat([batch["prompt_attention_mask"], batch["completion_attention_mask"]], dim=1)[0]
+        labels = torch.cat(
+            [
+                torch.full_like(batch["prompt_input_ids"], -100),
+                completion_labels(batch["completion_input_ids"], batch["completion_loss_mask"]),
+            ],
+            dim=1,
+        )[0]
+    encoded = qwen.apply_chat_template(prompt + completion, tokenize=False)
+    assert all(turn in encoded for turn in ("Tool output", "New system context", "Follow-up question"))
+    expected_ids = qwen.encode(encoded, add_special_tokens=False)
+    expected_labels = [-100] * len(expected_ids)
+    for text in ("Call a tool", "Final answer"):
+        prefix = qwen.encode(encoded.split("<|im_start|>assistant\n" + text)[0], add_special_tokens=False)
+        target = qwen.encode(f"<|im_start|>assistant\n{text}<|im_end|>", add_special_tokens=False)
+        assert target[-1] == qwen.eos_token_id
+        expected_labels[len(prefix) : len(prefix) + len(target)] = target
+    assert ids.tolist() == expected_ids
+    assert attention.tolist() == [1] * len(expected_ids)
+    assert labels.tolist() == expected_labels
+
+
+@pytest.mark.parametrize("cap", [None, 4])
+def test_single_turn_matches_legacy_token_ids_and_labels(qwen, cap):
+    prompt = [{"role": "user", "content": "Initial question"}]
+    completion = [{"role": "assistant", "content": "Final answer"}]
+    rows = _tokenized_group(qwen, prompt, [completion], cap=cap)
+    prompt_text = qwen.apply_chat_template(prompt, tokenize=False)
+    full_text = qwen.apply_chat_template(prompt + completion, tokenize=False)
+    old_prompt = qwen.encode(prompt_text, add_special_tokens=False)
+    old_completion = qwen.encode(full_text[len(prompt_text) :], add_special_tokens=False)
+    if cap is not None:
+        old_completion = old_completion[:cap]
+    batch = OfflineGRPOCPDataCollatorWithPadding(pad_token_id=qwen.pad_token_id)(rows)
+    assert batch["input_ids"].tolist() == [old_prompt + old_completion]
+    assert batch["labels"].tolist() == [[-100] * len(old_prompt) + old_completion]
+
+
+def test_no_assistant_turn_is_rejected_before_collation(qwen):
+    prompt = [{"role": "user", "content": "Initial question"}]
+    row = {"prompt": prompt, "completions": [[{"role": "user", "content": "Another question"}]], "rewards": [1.0]}
+    with pytest.raises(ValueError, match="no assistant"):
+        render_offline_grpo_row(row, qwen, None, None)
+
+
+def test_multiturn_without_an_assistant_marker_is_refused(qwen):
+    prompt = [{"role": "user", "content": "Initial question"}]
+    completion = [{"role": "assistant", "content": "Final answer"}, {"role": "user", "content": "Follow-up"}]
+    with pytest.raises(ValueError, match="set assistant_message_template"):
+        _tokenized_group(qwen, prompt, [completion], marker=None)
+
+
+def test_truncating_all_assistant_targets_is_rejected_before_collation(qwen):
+    prompt = [{"role": "user", "content": "Initial question"}]
+    completion = [
+        {"role": "user", "content": "Follow-up question"},
+        {"role": "assistant", "content": "Final answer"},
+    ]
+    with pytest.raises(ValueError, match="no assistant tokens"):
+        _tokenized_group(qwen, prompt, [completion], cap=5)
 
 
 if __name__ == "__main__":

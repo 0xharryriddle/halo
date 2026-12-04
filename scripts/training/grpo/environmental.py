@@ -365,6 +365,8 @@ def main():
         ParallelismArguments,
     )
 
+    if async_config.degenerate_groups_exclude_external_terms:
+        async_config.resolve_degenerate_group_external_keys(env_config.reward_terms)
     reject_unsupported_args(
         "Environmental GRPO (the environment renders every episode with its own tools; a row's own level reaches it "
         "as a reasoning_effort column named in context_fields)",

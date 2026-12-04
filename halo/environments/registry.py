@@ -108,6 +108,19 @@ def _build_native_combined(search_backend: str | None = None, **kwargs) -> Nativ
     return NativeToolUseEnvironment(tool_registry=build_combined_tools(search_backend=search_backend), **kwargs)
 
 
+def _build_tread_quant(**kwargs) -> EnvironmentBase:
+    """Quant research coding tasks graded by executable oracles (``tread_quant/``, beside ``halo/``)."""
+    from tread_quant.halo_env import TreadQuantEnvironment  # noqa: PLC0415 — loaded on first use, never by other envs
+
+    return TreadQuantEnvironment(**kwargs)
+
+
+def _build_tread_general(**kwargs) -> EnvironmentBase:
+    from tread_quant.general.environment import TreadGeneralEnvironment  # noqa: PLC0415 — loaded on first use
+
+    return TreadGeneralEnvironment(**kwargs)
+
+
 def _register_builtins():
     """Every factory forwards the full env_config, so YAML ``environment_kwargs`` reach the environment."""
     register_environment("react_math", lambda c: build_react_math_environment(**c))
@@ -135,6 +148,8 @@ def _register_builtins():
     register_environment("code_contests", lambda c: CodeContestsEnvironment(**c))
     register_environment("codeforces", lambda c: CodeContestsEnvironment(**{"output_comparison": "tokens", **c}))
     register_environment("exam_qa", lambda c: ExamQAEnvironment(**c))
+    register_environment("tread_quant", lambda c: _build_tread_quant(**c))
+    register_environment("tread_general", lambda c: _build_tread_general(**c))
 
 
 _register_builtins()

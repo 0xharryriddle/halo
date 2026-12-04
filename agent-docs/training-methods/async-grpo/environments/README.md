@@ -25,6 +25,8 @@ An episode ends when the environment reports it done, or at `max_turns`.
 | `code_contests` | `CodeContestsEnvironment` | scratchpad test tool, `submit_solution` (+ [`notes`](tasks/code-contests/tools.md#notes) under `notes`) | 15 |
 | `codeforces` | `CodeContestsEnvironment` | same, graded by token comparison | 15 |
 | `mcp` | `NativeMCPClientEnvironment` | whatever the server advertises | 10 |
+| `tread_quant` | `TreadQuantEnvironment` | workspace file ops, `run_bash_command`, `run_python`, `run_solution` ([Tread-Quant](tasks/tread-quant.md)) | 24 |
+| `tread_general` | `TreadGeneralEnvironment` | `currency_rate`, `unit_converter`, `calendar_lookup`, `catalogue_search` (fixture lookups; general-capability panel in `tread_quant/general/`) | 10 |
 
 The last column is the class's own turn budget, which `max_turns: null` keeps.
 
@@ -37,6 +39,8 @@ Actors run environments on CPU and inherit the `ray start` daemon's environment,
 | Environment | Actor nodes need |
 |---|---|
 | `code_contests`, `codeforces`, `swe` | A sandbox backend and a large `TMPDIR` ([Code Execution Sandboxes](sandbox.md)) |
+| `tread_quant` | A sandbox backend for the agent's workspace, and for grading either `bwrap` on `PATH` with unprivileged user namespaces or a confining sandbox backend ([Tread-Quant](tasks/tread-quant.md#grading)) |
+| `tread_general` | For grading the code-repair items, `bwrap` on `PATH` with unprivileged user namespaces or a confining sandbox backend (`grader_backend: halo:<backend>`); the lookup tools run in process |
 | `react_math`, `native_math`, `native_coding`, closed-book `exam_qa` | Nothing beyond the image (in-process tools) |
 | `react_search`, `qa_search`, `native_combined`, open-book `exam_qa` | Outbound network. `SERPER_API_KEY` / `BRAVE_API_KEY` / `TAVILY_API_KEY` / `KEENABLE_API_KEY` picks a keyed search backend, else keyless DuckDuckGo. `search_backend` names one instead ([QA Benchmarks](tasks/qa-benchmarks.md#configuration)) |
 | `mcp` | The preset's launcher on `PATH` (`npx`; `uvx` for `fetch`) and its credential. An SSE server needs only network to `server_url` |
@@ -71,7 +75,7 @@ Every environment accepts these `environment_kwargs`, beside the top-level `max_
 | `tool_reward_cap` | `tool_success_reward × max_turns` | Episode cap on successful-call pay, so call spam cannot out-earn the objective. A closed-book `exam_qa`, with no tool to price, refuses all three pricing knobs |
 | `max_observation_chars` | `16384` | Longer tool observations are truncated; an integer `>= 0`, `0` = no cap |
 | `reasoning_effort` | `None` (code contests `medium`) | `low` / `medium` / `high` / `random` CoT steer ([Effort levels](../reasoning.md#effort-levels)) |
-| `carry_reasoning` | `false` | Sends the last assistant turn's reasoning back to the engine; vLLM only ([Carried reasoning](../episodes.md#carried-reasoning)) |
+| `carry_reasoning` | `false` | Sends the latest assistant reasoning (`true`) or the active user turn's tool-call reasoning (`current_turn`); vLLM only ([Carried reasoning](../episodes.md#carried-reasoning)) |
 | `max_length_cutoff_recoveries` | `null` | Unproductive turns (engine-cut, or no visible content and no tool call) one episode may retry; an integer `>= 0`, `null` = all within `max_turns` ([Unproductive turns](../episodes.md#unproductive-turns)) |
 | `requires_answer` | `false`; `true` for code contests, `exam_qa`, `qa_search`, the ReAct presets and [`swe`](tasks/swe.md#reward) (unless judge-only) | The reward grades against the dataset's `answer` column, so a dataset without one is refused at trainer construction; code contests refuse `false` |
 

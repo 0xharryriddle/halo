@@ -121,7 +121,7 @@ def _template_check(env_grpo_module, template: str, *, thinking: bool = True, pr
 def test_a_notes_run_on_its_recipes_template_passes_every_check(env_grpo_module):
     _template_check(env_grpo_module, "qwen3/qwen3.6-reasoning-effort.jinja", preserve=False)
     _template_check(env_grpo_module, "qwen3/qwen3.6-reasoning-effort.jinja", thinking=False)
-    _template_check(env_grpo_module, "gpt-oss/gpt-oss-harmony.jinja", notes=False, carry_reasoning=False)
+    _template_check(env_grpo_module, "gpt-oss/gpt-oss-harmony.jinja", notes=False, carry_reasoning="current_turn")
 
 
 @pytest.mark.parametrize(
@@ -130,10 +130,9 @@ def test_a_notes_run_on_its_recipes_template_passes_every_check(env_grpo_module)
         ("qwen3/qwen3-native.jinja", {}, "same generation prompt at two of them"),
         ("qwen3/qwen3.8-reasoning-effort.jinja", {"reasoning_effort": "high"}, "refuses reasoning_effort='high'"),
         ("step3p7/step3.7-reasoning-effort.jinja", {"thinking": False}, "same generation prompt either way"),
-        ("gpt-oss/gpt-oss-harmony.jinja", {"carry_reasoning": True}, "drops the reasoning of a tool-calling turn"),
         ("qwen3/qwen3.6-reasoning-effort.jinja", {"preserve": True}, "changes nothing"),
     ],
-    ids=["levels-alike", "refused-fixed-level", "no-switch", "carry-dropped", "preserve-ignored"],
+    ids=["levels-alike", "refused-fixed-level", "no-switch", "preserve-ignored"],
 )
 def test_the_script_refuses_what_the_template_cannot_render(env_grpo_module, template, settings, refusal):
     with pytest.raises(ValueError, match=refusal):

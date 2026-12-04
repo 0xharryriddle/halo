@@ -1,0 +1,32 @@
+{
+  "schema": "tread-replay-sources/1",
+  "panel_policy": "Exclude these sources and all derivatives from the general-capability panel, regardless of split or revision.",
+  "sources": [
+    {
+      "hub_id": "OpenAssistant/oasst1",
+      "revision": "fdf72ae0827c1cda404aff25b6603abec9e3399b",
+      "license": "apache-2.0",
+      "license_url": "https://huggingface.co/datasets/OpenAssistant/oasst1/blob/fdf72ae0827c1cda404aff25b6603abec9e3399b/LICENSE",
+      "card_url": "https://huggingface.co/datasets/OpenAssistant/oasst1/blob/fdf72ae0827c1cda404aff25b6603abec9e3399b/README.md",
+      "attribution": "OpenAssistant Conversations (OASST1), Kopf et al. and OpenAssistant contributors; https://arxiv.org/abs/2304.07327",
+      "gated": false,
+      "adapter": "oasst1",
+      "split": "train",
+      "files": ["data/train-00000-of-00001-b42a775f407cee45.parquet"],
+      "why": "Human-written instruction following, conversation, general knowledge and explanations. Use English, reviewed, non-synthetic train paths only."
+    },
+    {
+      "hub_id": "NousResearch/hermes-function-calling-v1",
+      "revision": "dae3e1d28cfbcf4b915c04ea1e072030529b4bda",
+      "license": "apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "card_url": "https://huggingface.co/datasets/NousResearch/hermes-function-calling-v1/blob/dae3e1d28cfbcf4b915c04ea1e072030529b4bda/README.md",
+      "attribution": "Hermes Function-Calling V1, interstellarninja, Nous Research, teknium, THEODOROS and contributors; https://github.com/NousResearch/Hermes-Function-Calling",
+      "gated": false,
+      "adapter": "hermes",
+      "split": "train",
+      "files": ["func-calling.json"],
+      "why": "Original Hermes function-calling conversations with structured tool schemas, arguments, recorded tool responses and user-facing finals. Excludes the separate Glaive and JSON-mode configs."
+    }
+  ]
+}

@@ -4,6 +4,7 @@ A `whitecircle` reward term scores each completion with the White Circle API (`P
 completion and its conversation, the API returns a verdict for each policy of a White Circle environment (flagged or
 not flagged), and Halo converts the verdicts into a score in `[0, 1]`. The term is available in online GRPO,
 environmental GRPO and offline reward scoring. Fields shared by all reward terms, `on_error` and the launch probe: [Reward Terms](README.md).
+In environmental GRPO, [`degenerate_groups_exclude_external_terms`](../../async-grpo/objective.md#advantages) keeps White Circle scores out of the group filter.
 
 ```yaml
 rewards:

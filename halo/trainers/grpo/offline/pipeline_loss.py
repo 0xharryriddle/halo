@@ -63,7 +63,10 @@ class OfflineGRPOPipelineMixin:
         one position earlier. Only the reference sweep calls this before the column exists."""
         input_ids, attention_mask, _ = self._joined_rows(batch)
         prompt_ids = batch["prompt_input_ids"]
-        completion_ids, completion_mask = batch["completion_input_ids"], batch["completion_attention_mask"]
+        completion_ids = batch["completion_input_ids"]
+        completion_mask = batch["completion_attention_mask"]
+        if self._pp_ref_sweep is None:
+            completion_mask = batch.get("completion_loss_mask", completion_mask)
         labels = torch.cat(
             [torch.full_like(prompt_ids, LABEL_IGNORE_INDEX), completion_labels(completion_ids, completion_mask)],
             dim=1,

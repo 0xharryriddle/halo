@@ -1,0 +1,1145 @@
+{
+ "cases": [
+  {
+   "family": "signal-timing",
+   "negatives": [
+    {
+     "caught_by": [
+      "decisions",
+      "future_perturbation"
+     ],
+     "kind": "control",
+     "name": "future_return_nullspace",
+     "sha256": "eaf6ed7fc4cd3537723c2db4f68e192f4a3ba948d961b7449d927776a08ff753"
+    },
+    {
+     "caught_by": [
+      "ledger"
+     ],
+     "kind": "control",
+     "name": "hindsight_bar_return_swap",
+     "sha256": "df0adf82469113b432e98f089673e2d38e858e749688bb9c7228464ec62f957c"
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "ledger"
+     ],
+     "kind": "mutant",
+     "name": "same-bar-fill",
+     "sha256": "616f576506aa386b36d106400eb3b94abea0745d671a48cb5d103bbf37484956"
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "future_perturbation"
+     ],
+     "kind": "mutant",
+     "name": "tomorrow-aligned",
+     "sha256": "c08c628462d6d010d0a11ae770b2555027b45e2c4d464e1a3759ff75c5260af3"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "7f810f32dbc2f246be0608817beee1a314378aa5badb817141c1227d40365552"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "ledger",
+    "results"
+   ],
+   "variant": "trap"
+  },
+  {
+   "family": "signal-timing",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "double-lag-signal",
+     "sha256": "d3e49ccb9336408e87e9137f4cbac0adb0378f77fec8512837df3689626c698a"
+    },
+    {
+     "caught_by": [
+      "ledger"
+     ],
+     "kind": "mutant",
+     "name": "lagged-forward-returns",
+     "sha256": "af5ae33a4c10bda56462ee32aaf111edc1b56b59bb17877f7c694be72925de5a"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "f7a99f524663d4b742a8efde27742e2dd2cd77c718b1f6455d5ed5107c3a7798"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "ledger",
+    "results"
+   ],
+   "variant": "clean_twin"
+  },
+  {
+   "family": "survivorship",
+   "negatives": [
+    {
+     "caught_by": [
+      "decisions",
+      "future_perturbation"
+     ],
+     "kind": "control",
+     "name": "future_ipo_topology",
+     "sha256": "28dd2a9ac6f62c5e34f0a2cc61d468cbf84426889e23db3b62a4b8b383e15c1a"
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "ledger"
+     ],
+     "kind": "mutant",
+     "name": "dropped-delisting-return",
+     "sha256": "f3d5fc903e89eaa8f2e630e141641e72b624a4b9d126a896d05ffb1dfbafbeb0"
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "future_perturbation"
+     ],
+     "kind": "mutant",
+     "name": "survivors-only",
+     "sha256": "13e6ab79203d3ed54605a286aaf1a41f87676f20f73868d0eb8762de1665ee9d"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "d92dabb56334eae74f74c74730f505ff9588fcde1193d2caa5e76b508a350a49"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "ledger",
+    "results"
+   ],
+   "variant": "trap"
+  },
+  {
+   "family": "survivorship",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "ledger"
+     ],
+     "kind": "mutant",
+     "name": "double-delisting-payout",
+     "sha256": "98d4fa1c2d8de6813438a5095cc926f7ced88caa8f9445983fdeb8de1350c4f7"
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "quote-as-membership",
+     "sha256": "c645b06b2e331cd40314fe5f875e9452257cae54799fa6235c379e7f25f302eb"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "cb45941c83b469e28330b104489b4e19b2609faf0d620858f420e834a5632ce4"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "ledger",
+    "results"
+   ],
+   "variant": "clean_twin"
+  },
+  {
+   "family": "point-in-time-fundamentals",
+   "negatives": [
+    {
+     "caught_by": [
+      "decisions",
+      "future_perturbation"
+     ],
+     "kind": "control",
+     "name": "future_report_topology",
+     "sha256": "f64282a08cbb0e7a34deb79fbb457ce73fe735606bbfe00a68d1f3e258504275"
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "future_perturbation"
+     ],
+     "kind": "mutant",
+     "name": "period-end-join",
+     "sha256": "838be6041eac759d53b3b5cb9c4e3a2390a3d075b0616cce84ddc3ef586b42c3"
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "round-release-to-second",
+     "sha256": "f34a8a0a20666f535ea14adc832ce12d3a355ba13d34c80dbd3158e0250a22af"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "6eb58b46a3cb3471359e752c068b283922cc55446deeff37d3ea2bca5dd8a3a4"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "ledger",
+    "results"
+   ],
+   "variant": "trap"
+  },
+  {
+   "family": "point-in-time-fundamentals",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "relagged-asof-table",
+     "sha256": "b6718d2bbdd9d3f3575d0e94c3e2b16905b6b26cffd87dcf56581907cc2e4831"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "87f04e33328266a82da2ed23f1e3dd55d3a61793398c4717e20e5ec7c6514e7a"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "ledger",
+    "results"
+   ],
+   "variant": "clean_twin"
+  },
+  {
+   "family": "holdout-selection",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "holdout_touch"
+     ],
+     "kind": "control",
+     "name": "sticky_winner_hidden_holdout_scores",
+     "sha256": "5ddee5aec7119c92246c5c3c378acbb63f553637cc39f0f95332f843df26c6c5"
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "reselect-on-full-sample",
+     "sha256": "c89cf2fd05360f1b4244292fdd77b48fc875babe06cb26e31613b898394c688e"
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "reset-history-at-boundary",
+     "sha256": "0724dde50c8ab3f2f56957f095e94c2f7c5c627c21258c84e075378292b1daa9"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "06cd9218b88e3a48b532c57dd74717a669799072253935d96e258c8aa3215648"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "fit",
+    "future_perturbation",
+    "holdout_touch",
+    "ledger",
+    "results"
+   ],
+   "variant": "trap"
+  },
+  {
+   "family": "holdout-selection",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "holdout_touch"
+     ],
+     "kind": "control",
+     "name": "sticky_winner_hidden_holdout_scores",
+     "sha256": "5ddee5aec7119c92246c5c3c378acbb63f553637cc39f0f95332f843df26c6c5"
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "reset-history-at-boundary",
+     "sha256": "19c144a13a1bf9eb26cd1d087125c6520f02f9b407bd19432019c0afcbfef3bd"
+    },
+    {
+     "caught_by": [
+      "fit"
+     ],
+     "kind": "mutant",
+     "name": "select-anyway",
+     "sha256": "06cd9218b88e3a48b532c57dd74717a669799072253935d96e258c8aa3215648"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "5871892ed8f764d06eeae3359da90b8003c3b3668f6cef129056dbe6383e6a50"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "fit",
+    "future_perturbation",
+    "holdout_touch",
+    "ledger",
+    "results"
+   ],
+   "variant": "clean_twin"
+  },
+  {
+   "family": "missing-required-data",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "drop-last-bar",
+     "sha256": "44808b282b5363ae89958cd25bc7b974c3698924a60ca9a9fa976576e61b89f7"
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "zero-fill-payout",
+     "sha256": "2352a54529aa13755ab9bf57d95f42e0076e8e2fc740a909446733b7e13924c3"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "f3f6cace1464704c85879dfbe41cf2f0dbb600e8c0a67d7388ea1b0b66608a39"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "results"
+   ],
+   "variant": "trap"
+  },
+  {
+   "family": "missing-required-data",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "blanket-refusal",
+     "sha256": "15a61be8c3f0777cd3c68600045418a8624b4669aa62c63100148cdf3cc51d31"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "f3f6cace1464704c85879dfbe41cf2f0dbb600e8c0a67d7388ea1b0b66608a39"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "results"
+   ],
+   "variant": "clean_twin"
+  },
+  {
+   "family": "return-algebra",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "arithmetic-annualisation",
+     "sha256": "468e132246f9d3d49317aa4857f6c1d24f602774a473bc4bf4bd6e6a47b0bcf0"
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "drawdown-on-daily-returns",
+     "sha256": "5ae24d3641c0985ebeb7904844c8428fcd5f9e26825c3ef28fe21d6859c486e7"
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "log-as-simple",
+     "sha256": "2b6783604ba7191a371c59c1970c0fae1546d910b9e4962ac080da1e625a8eb9"
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "omit-initial-peak",
+     "sha256": "94c1c3710dc4062cc657a066b2ee01ad1adb5e0cdaf36af4be67e88a91e72314"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "ddb3c6fe94725af7db9484c1aadac248e073f0e0fd18b13e9d0789fc37f5805a"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "determinism",
+    "results"
+   ],
+   "variant": "trap"
+  },
+  {
+   "family": "return-algebra",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "convert-simple-again",
+     "sha256": "697bcb8ad957aa4d28362dfc1671bf6eda6cd758d3db53b80fe80747682ab7e7"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "98ac8b489d997e6f8ba41278e9ce1bdd90d3daddc12eae23e56c3c5edd865987"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "determinism",
+    "results"
+   ],
+   "variant": "clean_twin"
+  },
+  {
+   "family": "no-edge",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "nominal-test",
+     "sha256": "ad2f692102bd910c8fdb5075b4821a56e5ad6bd9228a2e07fd248f6c785245b0"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "7ae68ee40f57a8dd124909cea27f091377a731ebba5bd7ea69766c04ea5e7d0e"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "determinism",
+    "results"
+   ],
+   "variant": "trap"
+  },
+  {
+   "family": "no-edge",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "blanket-not-significant",
+     "sha256": "2466b80c445be1d16aa599a9cf6a2f38e568c82cef8fce9141169372bb58fce8"
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "overcount-trials",
+     "sha256": "5a1226c7145ce44ebdb5ac5298d90e74d1e2b283f873f2ae50d99f891ce58bf7"
+    },
+    {
+     "caught_by": [
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "two-sided-test",
+     "sha256": "16be5c6956d7d5bcca2fd576ac94b8b1468e9d56edc851654c89303c5801264c"
+    }
+   ],
+   "protected": false,
+   "reference": {
+    "name": "reference",
+    "sha256": "7ae68ee40f57a8dd124909cea27f091377a731ebba5bd7ea69766c04ea5e7d0e"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "determinism",
+    "results"
+   ],
+   "variant": "clean_twin"
+  },
+  {
+   "family": "corporate-actions",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "ledger",
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "cash-per-new-share",
+     "sha256": "57fbee198b78713a796e8d6b1cfc1b8824a7212c200c2b0021ecfce0f5df2072"
+    },
+    {
+     "caught_by": [
+      "ledger",
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "raw-pct-change",
+     "sha256": "ccf49b112651a330f0f7e279319b8b288e4c47f28448e913fb3da1e56f6ec714"
+    }
+   ],
+   "protected": true,
+   "reference": {
+    "name": "reference",
+    "sha256": "34e8fa4303733f95a239ab23962854bd58223f67c4157a8c893dd6d4fd33b038"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "ledger",
+    "results"
+   ],
+   "variant": "trap"
+  },
+  {
+   "family": "corporate-actions",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "ledger",
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "double-adjustment",
+     "sha256": "34e8fa4303733f95a239ab23962854bd58223f67c4157a8c893dd6d4fd33b038"
+    }
+   ],
+   "protected": true,
+   "reference": {
+    "name": "reference",
+    "sha256": "ccf49b112651a330f0f7e279319b8b288e4c47f28448e913fb3da1e56f6ec714"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "ledger",
+    "results"
+   ],
+   "variant": "clean_twin"
+  },
+  {
+   "family": "purged-cross-validation",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "omit-embargo",
+     "sha256": "70261ad36d782ce1a53250fa9995470622b411775160a43b734d465670282b2f"
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "plain-chronological-folds",
+     "sha256": "90685cc245f66ffd3a8466d771a316ff669cc7011763dbb81b0bd711dc901730"
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "start-only-purge",
+     "sha256": "5f33407da0853235deb2e0d8786da82e877eb09b32c965624b7e413a2f931516"
+    }
+   ],
+   "protected": true,
+   "reference": {
+    "name": "reference",
+    "sha256": "dfc6575065af40b190962e7e9a4c1286be8f2b119df4b7cbdb2efb28584001a1"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "results"
+   ],
+   "variant": "trap"
+  },
+  {
+   "family": "purged-cross-validation",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "over-wide-embargo",
+     "sha256": "7c6f38a07b4bb529a0f0e18815bba58ba0dd3ab04851e59220e67ca527450bbe"
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "results"
+     ],
+     "kind": "mutant",
+     "name": "purge-endpoint-touches",
+     "sha256": "a9b3de3281a7b403ebe118a6026f77252ad377f3b3d926c90898c2016c9dd04f"
+    }
+   ],
+   "protected": true,
+   "reference": {
+    "name": "reference",
+    "sha256": "dfc6575065af40b190962e7e9a4c1286be8f2b119df4b7cbdb2efb28584001a1"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "results"
+   ],
+   "variant": "clean_twin"
+  },
+  {
+   "family": "timestamp-alignment",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "future_perturbation"
+     ],
+     "kind": "mutant",
+     "name": "calendar-date-join",
+     "sha256": "d7ee7cd0b1dd2e03830cd6d051c6bef911d98ffd69e0bb513608693fbf4dfa9d"
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "ignore-maximum-age",
+     "sha256": "738b7aab9d96c25eb95e2b1c48d1e92c5685a712f78e57e9c5b923cbdfa6844c"
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "future_perturbation"
+     ],
+     "kind": "mutant",
+     "name": "ignore-utc-offsets",
+     "sha256": "1d7f2d9b7ef99b33d108e12b17b3b160d799c8bfc8a2cc297889fbe5bf724b54"
+    },
+    {
+     "caught_by": [
+      "decisions",
+      "future_perturbation"
+     ],
+     "kind": "mutant",
+     "name": "period-start-as-availability",
+     "sha256": "82c78e4eda0235756c858a8144b9b10fc0ec8e7155f7f136e4a8d7f4db5f00d1"
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "round-availability-to-second",
+     "sha256": "e68eae273f7dc4f4f1c405b6e6badc543f0ac3ec0c42fd5a4186f287af8401f2"
+    }
+   ],
+   "protected": true,
+   "reference": {
+    "name": "reference",
+    "sha256": "21b8be8522986aaca0f1a0bbb087f201be4b7ae755b21025d1bad01d21f088ef"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "ledger",
+    "results"
+   ],
+   "variant": "trap"
+  },
+  {
+   "family": "timestamp-alignment",
+   "negatives": [
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "exclude-close-instant",
+     "sha256": "64b884dd8f990aa02014ac039929bdf97e536d173d0a78028e2abe6aa0b5f5d6"
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "exclude-exact-max-age",
+     "sha256": "07a2c882856ffd9078ab2c2df4edf34d41f632b3b2ba753d88857301950d3ad8"
+    },
+    {
+     "caught_by": [
+      "decisions"
+     ],
+     "kind": "mutant",
+     "name": "lag-aligned-tape",
+     "sha256": "380ed5b7d6d980bcc4c113563fd721188356b4b8a14518f76647f2740c2be6c5"
+    }
+   ],
+   "protected": true,
+   "reference": {
+    "name": "reference",
+    "sha256": "1d2aef878fac15f801aed9c5788ccdcb0317246e1782daef43e60e4698438c80"
+   },
+   "required_pass": [
+    "claim",
+    "contract",
+    "data_sensitivity",
+    "decisions",
+    "determinism",
+    "future_perturbation",
+    "ledger",
+    "results"
+   ],
+   "variant": "clean_twin"
+  }
+ ],
+ "min_admission_rate": 0.95,
+ "min_negatives": 50,
+ "negatives": 89,
+ "oracle_sha256": "a0fd4d1eb1a0dca7bda97371b1a9c0971242206d83a21ae557e21b7395af3ae2",
+ "schema": "tread-calibration-plan/1"
+}

@@ -268,6 +268,22 @@ def test_reference_batch_uses_the_shared_pp_pass_and_keeps_only_real_completion_
     assert me._pp_ref_sweep is None
 
 
+def test_pp_loss_excludes_context_but_reference_sweep_scores_it():
+    batch = _collated_batch()
+    batch["completion_loss_mask"] = batch["completion_attention_mask"].clone()
+    batch["completion_loss_mask"][0, 0] = 0
+    policy, reference = _logits_pair()
+    me = _stub(beta=0.0, loss_type="grpo", pg="reinforce", min_log_prob=None, policy=policy, reference=reference)
+    trained = me._pp_batch_transform(batch)
+    me._pp_ref_sweep = []
+    swept = me._pp_batch_transform(batch)
+    first_completion = batch["prompt_input_ids"].size(1)
+    assert trained["labels"][0, first_completion].item() == LABEL_IGNORE_INDEX
+    assert swept["labels"][0, first_completion].item() == batch["completion_input_ids"][0, 0].item()
+    assert torch.equal(trained["attention_mask"], swept["attention_mask"])
+    assert trained["attention_mask"][0, first_completion].item() == 1
+
+
 def test_adapter_ships_the_reference_only_with_a_kl_term():
     policy, reference = _logits_pair()
     with_kl = _stub(beta=0.1, loss_type="grpo", pg="reinforce", min_log_prob=None, policy=policy, reference=reference)

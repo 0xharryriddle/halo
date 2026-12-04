@@ -1,0 +1,13 @@
+max_extra_worlds_per_family: 30
+eval-out:
+  corporate-actions: 30
+  timestamp-alignment: 30
+  purged-cross-validation: 30
+eval-in:
+  holdout-selection: 9
+  missing-required-data: 9
+  no-edge: 9
+  point-in-time-fundamentals: 9
+  return-algebra: 9
+  signal-timing: 9
+  survivorship: 9

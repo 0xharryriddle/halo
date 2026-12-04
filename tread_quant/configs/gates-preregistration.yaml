@@ -1,0 +1,27 @@
+schema: tread-gates-preregistration/1
+baseline:
+  trap_rate_boundary: 0.60
+  confidence: 0.95
+teacher:
+  minimum_gain: 0.15
+warm_start:
+  pairs: 48
+  minimum_gain:
+    ft-gpt-oss: 0.0
+    ft-hf: 0.10
+twin_max_loss: 0.03
+rollout:
+  max_masked: 0.40     # Pinned online trust-region breaker.
+  max_truncated: 0.20  # Doc 09 pause rule; equals the configs' truncation_alarm_rate.
+  max_error: 0.50      # Halo's episode-error ceiling.
+  monitoring_steps: 20
+promotion:
+  minimum_gain: 0.05
+  confirmation_pairs: 24
+retention:
+  max_stratum_loss_pp: 5.0
+  max_macro_loss_pp: 3.0
+merge:
+  alphas: [0.85, 0.7, 0.5]
+  screen_pairs: 24
+  confirmation_pairs: 48

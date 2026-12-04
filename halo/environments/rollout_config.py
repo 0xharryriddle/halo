@@ -114,9 +114,8 @@ def verify_template_closes_thinking(tokenizer, template_kwargs: Mapping[str, Any
 
 
 def verify_template_carries_reasoning(tokenizer, template_kwargs: Mapping[str, Any]) -> None:
-    """The chat-template check of ``carry_reasoning``. Raises when the template drops the reasoning of the last
-    assistant turn of a tool loop, the one the environment carries into the next turn's prompt: the carry would reach
-    neither the engine nor the trainer's renders."""
+    """The chat-template check of ``carry_reasoning``. Raises when the template drops the reasoning of an
+    assistant tool call, which would keep the carried reasoning out of engine and trainer renders."""
     reasoning = "Carried probe reasoning."
     call = {"id": "probe", "type": "function", "function": {"name": "probe", "arguments": {}}}
     messages = [
@@ -127,7 +126,7 @@ def verify_template_carries_reasoning(tokenizer, template_kwargs: Mapping[str, A
     rendered = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, **template_kwargs)
     if reasoning not in rendered:
         raise ValueError(
-            "carry_reasoning: true carries the last turn's reasoning into the next prompt, but the chat template drops "
+            "carry_reasoning is enabled, but the chat template drops "
             "the reasoning of a tool-calling turn, so nothing would be carried. Set chat_template: to one that renders "
             "it (the family's jinja-templates/<family>/*-reasoning-effort.jinja) and serve the same file, or set "
             "carry_reasoning: false."
