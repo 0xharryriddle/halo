@@ -19,7 +19,7 @@ from halo.environments.episodes.episode_keys import (
     SANDBOX_FAULT_KEY,
 )
 from halo.environments.rollouts.eval_runner import GENERATION_ERROR_KEY
-from tread_quant.items import CLEAN_TWIN, DEV, FINAL, TRAP
+from tread_quant.items import CLEAN_TWIN, DEV, FINAL, FRESH, TRAP
 from tread_quant.store import read_jsonl
 
 VARIANTS = (TRAP, "twin")
@@ -255,8 +255,8 @@ def summarize(
     Only seeds with all four scores for a trap/twin pair enter that pair's mean delta. Bootstrap whole pairs once per
     draw, stratified by family, with surviving seeds kept together. Rates and deltas are fractions, not percentages.
     """
-    if split not in (DEV, FINAL):
-        raise ValueError("split must be dev or final")
+    if split not in (DEV, FINAL, FRESH):
+        raise ValueError("split must be dev, final or fresh")
     names = [a["name"] for a in arms]
     if not names or len(set(names)) != len(names) or any(not name for name in names):
         raise ValueError("arm names must be non-empty and distinct")

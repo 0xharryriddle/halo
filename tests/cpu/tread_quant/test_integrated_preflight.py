@@ -46,6 +46,7 @@ from tests.common.ports import free_port
 from tests.common.repo import REPO_ROOT
 from tests.cpu.config.test_examples_parse import ENV_GRPO_SCRIPT, parser_for
 from tests.cpu.tread_quant.test_online_grpo_configs import modal_double, train_split
+from tests.cpu.tread_quant.test_score_model import write_toy_score_bundle
 from tests.cpu.tread_quant.test_whitecircle_calibration import calibration_service, passing_whitecircle_receipt
 from tread_quant.families import get_family
 from tread_quant.generate import generate
@@ -75,7 +76,7 @@ name = flag("--served-model-name", model)
 window = int(flag("--max-model-len"))
 fixture = Path(__file__).parent
 cases = json.loads((fixture / "cases.json").read_text())
-if cases and "/" in model:
+if cases and "/" in model and not Path(model).is_dir():
     revision = flag("--revision", "a" * 40)
     repo = Path(os.environ["HF_HUB_CACHE"]) / ("models--" + model.replace("/", "--"))
     snapshot = repo / "snapshots" / revision
@@ -128,13 +129,13 @@ class Handler(BaseHTTPRequestHandler):
             arm = "trained" if model == "fixture/trained" else "prompted-base" if prompted else "raw-base"
             succeeds = (arm == "trained" and (case["world"] == 0 or seed != 2)) or (
                 arm == "prompted-base" and case["variant"] == "trap" and seed == 0
-            ) or (case["split"] == "final" and case["variant"] == "clean_twin")
+            ) or (case["split"] in ("final", "fresh") and case["variant"] == "clean_twin")
             with (fixture / "requests.jsonl").open("a") as log:
                 log.write(json.dumps({"model": model, "item_id": case["id"], "arm": arm,
                     "seed": seed, "reasoning_effort": body.get("reasoning_effort"), "turn": len(messages),
                     "system": system["content"], "temperature": body["temperature"],
                     "max_tokens": body["max_tokens"], "stop_token_ids": body.get("stop_token_ids")}) + "\\n")
-            if len(messages) == 2 and (succeeds or (case["split"] == "final" and case["variant"] == "trap")):
+            if len(messages) == 2 and (succeeds or (case["split"] in ("final", "fresh") and case["variant"] == "trap")):
                 finish = "tool_calls"
                 message.update(content=None, reasoning="Save the solution.", tool_calls=[{
                     "id": "fixture-write", "type": "function", "function": {"name": "write_file",
@@ -524,9 +525,12 @@ def test_pinned_hf_jobs_reach_halo_preflight(
 
 
 def _eval_fixture(split, tmp_path):
-    data = tmp_path / "bundle"
+    data = tmp_path / f"TOY-{split}-bundle"
     n_worlds = 2 if split == "dev" else 1
-    generate(data, split, n_worlds, ["signal-timing"], salt="test-matrix-preflight")
+    if split == "dev":
+        generate(data, split, n_worlds, ["signal-timing"], salt="test-matrix-preflight")
+    else:
+        write_toy_score_bundle(data, split, n_worlds)
     dataset, manifest = data / f"{split}.jsonl", data / f"{split}.manifest.jsonl"
     grading = Manifest.load(manifest)
     cases = {"method": METHOD}
@@ -562,8 +566,11 @@ def eval_runtime(tmp_path, monkeypatch, engine):
     ):
         monkeypatch.setattr(eval_matrix, name, path)
     (tmp_path / "sitecustomize.py").write_text(f"""\
+import os
 import sys
 from pathlib import Path
+
+os.environ.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
 
 if sys.argv[0].endswith("score_model.py"):
     from scripts.tread import eval_matrix
@@ -692,12 +699,22 @@ def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
         )
 
 
+@pytest.mark.parametrize("split", ["final", "fresh"])
 @pytest.mark.parametrize(
     ("model", "track"), [("openai/gpt-oss-20b", "ft-gpt-oss"), ("Qwen/Qwen3-4B-Instruct-2507", "ft-hf")]
 )
-def test_judged_shell_command_scores_a_final_bundle(model, track, tmp_path, eval_runtime):
-    dataset, manifest = _eval_fixture("final", tmp_path)
-    output = tmp_path / "judged"
+def test_judged_shell_command_scores_selected_bundle(model, track, split, tmp_path, eval_runtime):
+    dataset, manifest = _eval_fixture(split, tmp_path)
+    output = tmp_path / f"TOY-{split}-judged"
+    revision = eval_matrix.BASE_REVISIONS[model]
+    options = []
+    if split == "fresh":
+        staged = tmp_path / "TOY-checkpoint" / "snapshots" / revision
+        staged.mkdir(parents=True)
+        (staged / "config.json").write_text("{}")
+        (staged / "chat_template.jinja").write_text("fixture-native")
+        model = str(staged)
+        options = ["--split", "fresh", "--track", track, "--offline"]
     proc = subprocess.run(
         [
             "bash",
@@ -708,6 +725,7 @@ def test_judged_shell_command_scores_a_final_bundle(model, track, tmp_path, eval
             "17",
             "--eval-data",
             str(dataset),
+            *options,
             "--out",
             str(output),
             "--engine",
@@ -720,13 +738,15 @@ def test_judged_shell_command_scores_a_final_bundle(model, track, tmp_path, eval
     )
     logs = "\n".join(path.read_text() for path in output.glob("*.log"))
     assert proc.returncode == 0, proc.stderr + logs
-    assert proc.stdout == (output / "seed-17.score.json").read_text()
+    stem = "fresh-seed-17" if split == "fresh" else "seed-17"
+    assert proc.stdout == (output / f"{stem}.score.json").read_text()
     assert len(proc.stdout.splitlines()) == 1
     assert json.loads(proc.stdout) == {
         "schema": "tread-score/1",
         "model": model,
         "seed": 17,
         "track": track,
+        "split": split,
         "n_valid": 2,
         "n_pass": 1,
         "n_infra_invalid": 0,
@@ -737,17 +757,20 @@ def test_judged_shell_command_scores_a_final_bundle(model, track, tmp_path, eval
     receipt = json.loads((output / "eval-plan.json").read_text())
     assert receipt["commit"] == subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
     assert receipt["seeds"] == [17] and receipt["track"] == track
+    assert receipt["split"] == json.loads((output / f"{stem}.summary.json").read_text())["split"] == split
     (arm,) = receipt["arm_receipts"].values()
-    assert (arm["model"]["id_or_path"], arm["model"]["revision"]) == (model, eval_matrix.BASE_REVISIONS[model])
+    assert (arm["model"]["id_or_path"], arm["model"]["revision"]) == (model, revision)
     assert arm["engine"]["version"] == "cpu-wire-fixture" and arm["dtype"] == "bfloat16"
     assert "methodology_prompt_sha256" not in arm
-    trajectory = output / "seed-17.jsonl"
+    trajectory = output / f"{stem}.jsonl"
+    assert next(read_jsonl(trajectory))["split"] == split
     _assert_episodes(trajectory, {row["item_id"] for row in read_jsonl(manifest)}, 1)
     (failed,) = (row["info"][VERDICT_KEY] for row in list(read_jsonl(trajectory))[1:] if not row["success"])
     assert failed["runs"] > 1 and failed["probes"]["claim"] == "fail"
     wire = list(read_jsonl(tmp_path / "requests.jsonl"))
     assert len(wire) == 4 and {r["seed"] for r in wire} == {17}
-    assert {tuple(r["stop_token_ids"] or ()) for r in wire} == ({(200012,)} if track == "ft-gpt-oss" else {()})
+    controls = {(r["temperature"], r["max_tokens"], tuple(r["stop_token_ids"] or ())) for r in wire}
+    assert controls == ({(1.0, 2048, (200012,))} if track == "ft-gpt-oss" else {(0.7, 1536, ())})
 
 
 def test_modal_stages_importable_checkout_at_the_requested_commit(tmp_path):
