@@ -14,6 +14,7 @@ import yaml
 from halo.entrypoints.run_setup import _validate_output_dir
 from scripts.tread import eval_matrix, modal_app
 from scripts.tread import launch_hf_online_grpo as hf
+from tread_quant.budgets import load_budget_preregistration
 from tread_quant.halo_env import SYSTEM_PROMPT
 
 PIN = "c" * 40
@@ -164,6 +165,9 @@ def test_modal_eval_separates_engine_and_evaluator():
     assert job["server_image"] == "public.ecr.aws/whitecircle/halo:vllm-0.32.0"
     assert job["image"].endswith(":blackwell-1.3.0")
     assert job["server_argv"][:3] == ["vllm", "serve", "org/model"]
+    assert int(eval_matrix.option(job["server_argv"], "--max-model-len")) == (
+        load_budget_preregistration().raise_rule.serving_window
+    )
     assert job["sandbox_secret"] == "tread-sandbox"
     assert job["hf_secret"] == "tread-hub"
     assert job["output"] == "/outputs/test"
@@ -232,10 +236,13 @@ def test_hf_jobs_use_pinned_code_and_disjoint_gpu_allocations(tmp_path, family, 
     if family == "gpt-oss":
         assert runtime["force_chat_template"] is True
         assert runtime["chat_template"].endswith("gpt-oss-harmony.jinja")
+    window = load_budget_preregistration().raise_rule.serving_window
     for server in jobs[:-1]:
         assert server["gpus"] == 1
         assert "MODAL_TOKEN_ID" not in server["secret_names"]
         assert "--tensor-parallel-size 1" in server["argv"][-1]
+        server_argv = shlex.split(server["argv"][-1].rsplit("\nexec ", 1)[1])
+        assert int(eval_matrix.option(server_argv, "--max-model-len")) == window
         if family == "gpt-oss":
             assert "VLLM_ENABLE_R3=1" in server["argv"]
             for option in (

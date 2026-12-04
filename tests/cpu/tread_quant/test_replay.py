@@ -6,15 +6,19 @@ from pathlib import Path
 import httpx
 import pytest
 from openai import OpenAI
+from transformers import AutoTokenizer
 
-from tests.cpu.tread_quant.test_teacher import tokenizer_dir as tokenizer_dir
-from tests.cpu.tread_quant.test_traces import qwen_tokenizer_dir as qwen_tokenizer_dir
+from tests.cpu.tread_quant.test_teacher import tokenizer_dir as _teacher_tokenizer_dir
+from tests.cpu.tread_quant.test_traces import qwen_tokenizer_dir as _qwen_tokenizer_dir
+from tread_quant.budgets import load_budget_preregistration
 from tread_quant.replay import SOURCES_PATH, build_replay, main, validate_source
 from tread_quant.store import read_jsonl, write_jsonl
 from tread_quant.teacher import OpenAITransport
 from tread_quant.traces import ANALYSIS_CONTENT, MAX_SFT_TOKENS, TRACKS, render_check
 
 FIXTURES = Path(__file__).with_name("fixtures_replay")
+tokenizer_dir = _teacher_tokenizer_dir
+qwen_tokenizer_dir = _qwen_tokenizer_dir
 
 
 @pytest.fixture
@@ -46,6 +50,7 @@ def test_dataset_keeps_native_tool_results_and_deduplicates(tmp_path, sources, q
 
 def test_gpt_oss_regenerates_every_assistant_turn_with_reasoning(sources, tokenizer_dir):
     bodies = []
+    budget = load_budget_preregistration().families["gpt-oss"]
 
     def respond(request):
         body = json.loads(request.content)
@@ -93,6 +98,7 @@ def test_gpt_oss_regenerates_every_assistant_turn_with_reasoning(sources, tokeni
             sources, track="ft-gpt-oss", tokenizer=tokenizer_dir, rows_per_source=1, transport=OpenAITransport(client)
         )
     assert len(bodies) == 3
+    assert all(0 < body["max_completion_tokens"] <= budget.rollout_max_tokens for body in bodies)
     assert [r["kept"] for r in report.values()] == [1, 1]
     assert ANALYSIS_CONTENT not in rows[-1]["messages"][1]
     assert rows[-1]["messages"][1]["content"] == ""
@@ -101,6 +107,55 @@ def test_gpt_oss_regenerates_every_assistant_turn_with_reasoning(sources, tokeni
     assert all(r["messages"][-1]["thinking"] == "Find the needed data." for r in rows)
     spec = TRACKS["ft-gpt-oss"]
     assert render_check(rows, str(tokenizer_dir), spec.chat_template, spec.marker, spec.packing)["problems"] == {}
+
+
+def test_replay_limits_the_request_to_remaining_context(tmp_path, sources, tokenizer_dir):
+    window = load_budget_preregistration().raise_rule.serving_window
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_dir, local_files_only=True)
+    empty_prompt = tokenizer.apply_chat_template(
+        [{"role": "user", "content": ""}], add_generation_prompt=True, tokenize=False
+    )
+    overhead = len(tokenizer(empty_prompt, add_special_tokens=False)["input_ids"])
+    source, original = sources[0]
+    records = list(read_jsonl(original))
+    records[0]["text"] = "a" * (window - overhead - 128)
+    records[2]["text"] = "a" * window
+    path = tmp_path / "near-window.jsonl"
+    write_jsonl(path, records)
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert body["messages"][0]["content"] == records[0]["text"]
+        assert body["max_completion_tokens"] == 128
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": "The Seed Ledger.",
+                            "reasoning_content": "Give a short name.",
+                        },
+                    }
+                ]
+            },
+        )
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(respond)) as http,
+        OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY", http_client=http, max_retries=0) as client,
+    ):
+        rows, report = build_replay(
+            [(source, path)],
+            track="ft-gpt-oss",
+            tokenizer=tokenizer_dir,
+            rows_per_source=2,
+            transport=OpenAITransport(client),
+        )
+    assert [row["messages"][-1]["content"] for row in rows] == ["The Seed Ledger."]
+    assert next(iter(report.values()))["drops"] == {"prompt fills the serving window": 1}
 
 
 @pytest.mark.parametrize(

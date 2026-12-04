@@ -18,6 +18,7 @@ from pathlib import Path
 from ruamel.yaml import YAML, YAMLError
 
 from scripts.tread.eval_matrix import FAMILIES, ROOT, build_train_command, require_commit, require_run_name
+from tread_quant.budgets import load_budget_preregistration
 
 TRAIN_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 ROLLOUT_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
@@ -25,7 +26,6 @@ PORT = 8000
 GIT_SECRET = "TREAD_GIT_TOKEN"
 SANDBOX_SECRETS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 HARMONY_TEMPLATE = "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
-ROLLOUT_WINDOW = 32768
 WHITECIRCLE_SECRET = "WHITECIRCLE_API_KEY"
 WHITECIRCLE_SETTINGS = ("WHITECIRCLE_ENVIRONMENT_ID", "WHITECIRCLE_POLICY_IDS", "WHITECIRCLE_REGION")
 
@@ -85,7 +85,7 @@ yaml.dump(config, Path(dst))
 """
 
 
-def _server_command(model: str, family: str, template: str | None, revision: str | None) -> list[str]:
+def _server_command(model: str, family: str, template: str | None, revision: str | None, *, window: int) -> list[str]:
     argv = [
         "vllm",
         "serve",
@@ -97,7 +97,7 @@ def _server_command(model: str, family: str, template: str | None, revision: str
         "--tensor-parallel-size",
         "1",
         "--max-model-len",
-        str(ROLLOUT_WINDOW),
+        str(window),
         "--dtype",
         "bfloat16",
         "--weight-transfer-config",
@@ -235,6 +235,7 @@ def build_jobs(
     shared_secrets = (GIT_SECRET, "HF_TOKEN") if with_hf_secret else (GIT_SECRET,)
     gpus = 2 if family == "gpt-oss" else 1
     aliases = [f"vllm-{index + 1}" for index in range(gpus)]
+    window = load_budget_preregistration().raise_rule.serving_window
     servers = []
     for index, alias in enumerate(aliases):
         server_env = {
@@ -243,7 +244,7 @@ def build_jobs(
             "HF_HOME": "/tmp/hf",
             **({"VLLM_ENABLE_R3": "1"} if family == "gpt-oss" else {}),
         }
-        server = "exec " + shlex.join(_server_command(start_model, family, template, revision))
+        server = "exec " + shlex.join(_server_command(start_model, family, template, revision, window=window))
         servers.append(
             _job(
                 group=group,

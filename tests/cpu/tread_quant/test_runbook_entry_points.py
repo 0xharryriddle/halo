@@ -24,10 +24,12 @@ from transformers import PreTrainedTokenizerFast
 from halo.environments.episodes.messages import Message, Trajectory
 from scripts.tread import export_checkpoint, score_model
 from scripts.tread import launch_hf_online_grpo as hf_launch
+from scripts.tread.eval_matrix import option
 from tests.common.repo import REPO_ROOT
 from tests.cpu.config.test_examples_parse import parser_for
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant import offline_rows, traces
+from tread_quant.budgets import load_budget_preregistration
 from tread_quant.families import FAMILIES
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, TreadQuantEnvironment
 from tread_quant.runner import script_digest
@@ -458,6 +460,16 @@ def _runbook_commands():
                 while re.match(r"^[A-Z_][A-Z0-9_]*=", argv[0]):
                     argv.pop(0)
                 yield line, argv
+
+
+def test_runbook_training_servers_use_the_frozen_eval_window():
+    window = load_budget_preregistration().raise_rule.serving_window
+    servers = [
+        next(word.partition("=")[2] for word in shlex.split(line) if word.startswith("VLLM_EXTRA_ARGS="))
+        for line, argv in _runbook_commands()
+        if argv[:2] == ["docker", "compose"] and "up" in argv and "vllm-server" in argv
+    ]
+    assert [int(option(shlex.split(args), "--max-model-len")) for args in servers] == [window] * 4
 
 
 @pytest.fixture
