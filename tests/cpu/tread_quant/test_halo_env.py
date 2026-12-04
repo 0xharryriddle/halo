@@ -22,6 +22,7 @@ from tread_quant.generate import generate
 from tread_quant.halo_env import SYSTEM_PROMPT, VERDICT_KEY, TreadQuantEnvironment
 from tread_quant.oracle_provenance import oracle_digest
 from tread_quant.oracles import grade, grade_seed
+from tread_quant.row_provenance import recorded_oracle
 from tread_quant.runner import LocalExecutor, RunResult, script_digest
 from tread_quant.sandbox import BwrapExecutor
 from tread_quant.selfcheck import canonical_message
@@ -279,6 +280,26 @@ def test_staged_commit_releases_the_suffix_only_to_the_locked_program(staged):
     assert receipt["fit_files_sha256"]["data/prices.csv"] == script_digest(item.files["data/prices.csv"])
     assert receipt["predict_files_sha256"]["data/prices.csv"] == script_digest(item.predict_files["data/prices.csv"])
     assert verdict["probes"]["holdout_touch"] == "pass" and verdict["reward"] == 1
+
+
+@pytest.mark.parametrize(
+    ("paths", "probe"),
+    [
+        (("state/fit.json",), "contract"),
+        (("data/holdout.csv",), "holdout_touch"),
+        (("state/fit.json", "data/holdout.csv"), "holdout_touch"),
+    ],
+)
+def test_only_withheld_data_reads_are_holdout_touches(staged, paths, probe):
+    env, ids, item, _, call = staged
+    for path in paths:
+        call("read_file", path=path)
+    (end,) = env.step(ids, [canonical_message(item)], [{}])
+    verdict = end.trajectory.info[VERDICT_KEY]
+    assert verdict["stage"]["denied"] == [f"read:{path}" for path in paths]
+    assert verdict["reward"] == 0 and verdict["probes"] == {probe: "fail"}
+    _, evidence = recorded_oracle(item, verdict, oracle_digest())
+    assert evidence["disposition"] == "stage_rejected"
 
 
 def test_stage_denials_survive_a_correct_final_answer(staged):

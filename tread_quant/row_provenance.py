@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from tread_quant.gate_policy import read_object
-from tread_quant.oracles import FAIL, INCONCLUSIVE, NOT_APPLICABLE, PASS, PROBES, grade_seed
+from tread_quant.oracles import FAIL, INCONCLUSIVE, NOT_APPLICABLE, PASS, PROBES, grade_seed, stage_refusal_probe
 from tread_quant.runner import script_digest
 
 IDENTITY_FIELDS = ("item_id", "pair_id", "family", "variant", "split", "public_sha256")
@@ -49,14 +49,6 @@ def attribution(record: dict, producer: str, rights: dict | None) -> dict | None
     if any(captured[key] != entry[key] for key in captured.keys() & entry.keys()):
         raise ValueError(f"{producer}: rights manifest contradicts recorded attribution")
     return {**entry, **captured, "producer": producer}
-
-
-def stage_refusal_probe(stage: dict) -> str:
-    """The probe an ungraded staged episode fails: a denied withheld read is a holdout touch, a rejected fit is a
-    fit failure, and any other protocol breach (no commit, premature predict, sealed-stage edit) is a contract one."""
-    if any(event.startswith("read:") for event in stage["denied"]):
-        return "holdout_touch"
-    return "fit" if stage.get("commit_rejected") else "contract"
 
 
 def replay_arguments(item, stage: dict | None, solution_sha: str | None) -> dict | None:

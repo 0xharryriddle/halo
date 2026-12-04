@@ -37,8 +37,7 @@ from halo.environments.tools.toolsets import (
 from tread_quant.families import get_family
 from tread_quant.items import TRAIN, Item
 from tread_quant.oracle_provenance import oracle_digest
-from tread_quant.oracles import FAIL, PROBES, Grade, grade, grade_seed
-from tread_quant.row_provenance import stage_refusal_probe
+from tread_quant.oracles import FAIL, PROBES, Grade, grade, grade_seed, stage_refusal_probe
 from tread_quant.runner import MAX_SCRIPT_BYTES, SCRIPT_NAME, Executor, script_digest
 from tread_quant.sandbox import BwrapExecutor, HaloSandboxExecutor, build_executor
 from tread_quant.stages import StagedWorkspace
