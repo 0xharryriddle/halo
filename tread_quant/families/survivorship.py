@@ -390,8 +390,22 @@ class Survivorship(PortfolioFamily):
         else:
             listed = 0
             prices[: listing.listed, column] = prices[listing.listed, column]
+        listings = {**listings, name: replace(listing, listed=listed)}
+        start, end = (world.days.index(item.params[key]) for key in ("start", "end"))
+        candidates = [
+            (issuer, live, lo, hi)
+            for issuer, live in listings.items()
+            if (lo := max(start, live.listed + 1)) <= (hi := min(end, end if live.delisted is None else live.delisted))
+        ]
+        issuer, live, lo, hi = candidates[int(rng.integers(len(candidates)))]
+        exit_bar = int(rng.integers(lo, hi + 1))
+        asset = world.names.index(issuer)
+        # Change an in-window held payout and remove the now-untradeable tail in the same world.
+        payout = round(float(prices[exit_bar - 1, asset]) * 0.5, 6)
+        prices[exit_bar:, asset] = np.nan
+        listings[issuer] = replace(live, delisted=exit_bar, terminal=payout)
         other = World(world.days, world.names, prices)
-        other.listings = {**listings, name: replace(listing, listed=listed)}  # type: ignore[attr-defined]
+        other.listings = listings  # type: ignore[attr-defined]
         other.market = world.market  # type: ignore[attr-defined]
         return other
 

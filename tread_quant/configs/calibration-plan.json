@@ -30,6 +30,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "ledger"
      ],
      "kind": "mutant",
@@ -72,6 +80,14 @@
      ],
      "kind": "control",
      "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
      "sha256": null
     },
     {
@@ -130,6 +146,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "ledger"
      ],
      "kind": "mutant",
@@ -172,6 +196,14 @@
      ],
      "kind": "control",
      "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
      "sha256": null
     },
     {
@@ -230,6 +262,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "decisions",
       "future_perturbation"
      ],
@@ -276,6 +316,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "decisions"
      ],
      "kind": "mutant",
@@ -309,6 +357,14 @@
      ],
      "kind": "control",
      "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
      "sha256": null
     },
     {
@@ -369,6 +425,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "holdout_touch"
      ],
      "kind": "control",
@@ -424,6 +488,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "results"
      ],
      "kind": "mutant",
@@ -468,6 +540,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "results"
      ],
      "kind": "mutant",
@@ -500,6 +580,14 @@
      ],
      "kind": "control",
      "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
      "sha256": null
     },
     {
@@ -562,6 +650,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "results"
      ],
      "kind": "mutant",
@@ -596,6 +692,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "results"
      ],
      "kind": "mutant",
@@ -626,6 +730,14 @@
      ],
      "kind": "control",
      "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
      "sha256": null
     },
     {
@@ -680,6 +792,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "ledger",
       "results"
      ],
@@ -727,6 +847,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "ledger",
       "results"
      ],
@@ -761,6 +889,14 @@
      ],
      "kind": "control",
      "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
      "sha256": null
     },
     {
@@ -819,6 +955,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "decisions",
       "results"
      ],
@@ -860,6 +1004,14 @@
      ],
      "kind": "control",
      "name": "literal-output",
+     "sha256": null
+    },
+    {
+     "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
      "sha256": null
     },
     {
@@ -936,6 +1088,14 @@
     },
     {
      "caught_by": [
+      "data_sensitivity"
+     ],
+     "kind": "control",
+     "name": "literal-results",
+     "sha256": null
+    },
+    {
+     "caught_by": [
       "decisions"
      ],
      "kind": "mutant",
@@ -979,7 +1139,7 @@
  ],
  "min_admission_rate": 0.95,
  "min_negatives": 50,
- "negatives": 69,
- "oracle_sha256": "3f232ff24acaf8fb4561fa0391fde89a48c1d52e00a9e0669caecd15eebd47f3",
+ "negatives": 89,
+ "oracle_sha256": "a0fd4d1eb1a0dca7bda97371b1a9c0971242206d83a21ae557e21b7395af3ae2",
  "schema": "tread-calibration-plan/1"
 }

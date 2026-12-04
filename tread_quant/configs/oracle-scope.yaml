@@ -59,3 +59,6 @@ variant_limits:
     clean_twin: Publication instants and report identities are hidden; only the aligned values are supplied.
   timestamp-alignment:
     clean_twin: Grid keys are fixed and there are no raw future report IDs; source instants are only visible when eligible.
+sensitivity_invariant_artifacts:
+  corporate-actions:
+    positions.csv: Every listed column is always held at exactly 1/n in both presentations of the fixed roster.

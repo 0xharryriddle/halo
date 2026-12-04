@@ -17,11 +17,12 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from tread_quant.controls import CONTROLS, LITERAL_OUTPUT
+from tread_quant.controls import CONTROLS, LITERAL_CONTROLS
 from tread_quant.families import FAMILIES
 from tread_quant.families.base import Family
 from tread_quant.generate import load_final_split
 from tread_quant.items import DEV, FINAL, FRESH, Item
+from tread_quant.oracle_provenance import oracle_digest
 from tread_quant.oracles import NOT_APPLICABLE, PASS
 from tread_quant.store import allowed, build_item, world_seed
 
@@ -34,35 +35,10 @@ CALIBRATION_SALT = "oracle-calibration"
 # Oracle Calibration Gate floors (tread/docs/10-evaluation.md, Oracle Calibration Gate).
 MIN_NEGATIVES = 50
 MIN_ADMISSION_RATE = 0.95
-ORACLE_SOURCES = (
-    "accounting.py",
-    "contract.py",
-    "controls.py",
-    "items.py",
-    "oracles.py",
-    "runner.py",
-    "sandbox.py",
-    "selfcheck.py",
-    "families",
-)
 
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
-
-
-def oracle_digest() -> str:
-    """One digest over the grader, admission, controls and family sources the plan was frozen against."""
-    root = Path(__file__).parent
-    paths = sorted(
-        path
-        for name in ORACLE_SOURCES
-        for path in ((root / name).rglob("*.py") if (root / name).is_dir() else [root / name])
-    )
-    digest = hashlib.sha256()
-    for path in paths:
-        digest.update(path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
-    return digest.hexdigest()
 
 
 def _probe_split(name: str) -> str:
@@ -93,7 +69,7 @@ def _required_probes(family: Family, item: Item) -> list[str]:
             probes.append("holdout_touch")
     if item.cuts:
         probes.append("future_perturbation")
-    if type(family).sensitivity_world is not Family.sensitivity_world:
+    if family.supports_sensitivity():
         probes.append("data_sensitivity")
     return sorted(probes)
 
@@ -110,8 +86,11 @@ def _cases(name: str, family: Family, variant: str) -> dict[str, Any]:
         for s in CONTROLS.get(name, ())
         if variant in s.variants
     ]
-    # The literal-output control is rendered from each item's own truth, so only its name and probe are fixed.
-    negatives.append({"kind": "control", "name": LITERAL_OUTPUT, "caught_by": ["data_sensitivity"], "sha256": None})
+    # Literal controls are rendered from each item's truth, so only their names and probe are fixed.
+    negatives.extend(
+        {"kind": "control", "name": name, "caught_by": ["data_sensitivity"], "sha256": None}
+        for name in LITERAL_CONTROLS
+    )
     return {
         "family": name,
         "variant": variant,
@@ -177,11 +156,13 @@ def check(plan: dict[str, Any], records: list[dict[str, Any]]) -> dict[str, Any]
         key = (record["family"], record["variant"])
         counts[key] += 1
         problems = _deviations(record, by_case.get(key))
+        if record.get("oracle_sha256") != plan["oracle_sha256"]:
+            problems.append("admission oracle_sha256 does not match the frozen plan")
         admitted[key] += not problems and record["ok"]
         deviations.extend({"item_id": record["item_id"], "problem": p} for p in problems)
     total = sum(counts.values())
     rate = sum(admitted.values()) / total if total else 0.0
-    stale = plan["oracle_sha256"] != oracle_digest()
+    source_digest = oracle_digest()
     missing = sorted(f"{f}/{v}" for f, v in by_case.keys() - counts.keys())
     scored = scored_final_seeds()
     exposed = sorted(
@@ -192,7 +173,7 @@ def check(plan: dict[str, Any], records: list[dict[str, Any]]) -> dict[str, Any]
         reasons.append(
             f"{len(exposed)} records are scored final or fresh worlds, not calibration items: {exposed[:3]}"
         )
-    if stale:
+    if plan["oracle_sha256"] != source_digest:
         reasons.append("the oracle sources changed since the plan was frozen")
     if missing:
         reasons.append(f"no admission record for {', '.join(missing)}")
@@ -207,7 +188,7 @@ def check(plan: dict[str, Any], records: list[dict[str, Any]]) -> dict[str, Any]
         "verdict": "block" if reasons else "pass",
         "reasons": reasons,
         "plan_sha256": _sha256(json.dumps(plan, sort_keys=True)),
-        "oracle_sha256": oracle_digest(),
+        "oracle_sha256": source_digest,
         "records": total,
         "admitted": sum(admitted.values()),
         "admission_rate": rate,

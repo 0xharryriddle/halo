@@ -19,10 +19,11 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from tread_quant.contract import render_claim
-from tread_quant.controls import LITERAL_OUTPUT, controls_for
+from tread_quant.controls import LITERAL_CONTROLS, controls_for
 from tread_quant.families import FAMILIES, get_family
 from tread_quant.families.base import Family, Script
 from tread_quant.items import SPLITS, TRAIN, Item
+from tread_quant.oracle_provenance import oracle_digest
 from tread_quant.oracles import NOT_APPLICABLE, PASS, PROBES, Grade, grade, grade_seed
 from tread_quant.runner import Executor
 from tread_quant.sandbox import build_executor
@@ -47,6 +48,7 @@ class Admission:
     variant: str
     split: str
     seed: int
+    oracle_sha256: str
     checks: list[ScriptCheck] = field(default_factory=list)
     reference_probes: dict[str, str] = field(default_factory=dict)
 
@@ -66,20 +68,20 @@ def canonical_message(item: Item) -> str:
 
 
 def admit(family: Family, item: Item, executor: Executor) -> Admission:
-    report = Admission(item.item_id, item.family, item.variant, item.split, item.seed)
+    report = Admission(item.item_id, item.family, item.variant, item.split, item.seed, oracle_digest())
     seed = grade_seed(item.item_id)
     reference = family.reference(item.variant)
     verdict = grade(executor, reference.render(item), item, family, message=canonical_message(item), seed=seed)
     reward = verdict.reward
     report.reference_probes = {name: verdict.status(name) for name in PROBES if reward == 1 or name in verdict.probes}
     sensitivity = verdict.probes.get("data_sensitivity")
-    report.checks.append(_reference_check(reference, item, verdict))
+    report.checks.append(_reference_check(reference, item, verdict, family))
     for kind, scripts in (
         ("mutant", family.mutants_for(item.variant)),
         ("control", controls_for(item)),
     ):
         for script in scripts:
-            if script.name == LITERAL_OUTPUT and sensitivity is not None and sensitivity.status == NOT_APPLICABLE:
+            if script.name in LITERAL_CONTROLS and sensitivity is not None and sensitivity.status == NOT_APPLICABLE:
                 report.checks.append(
                     ScriptCheck(script.name, kind, script.caught_by, None, [], True, sensitivity.detail)
                 )
@@ -89,7 +91,7 @@ def admit(family: Family, item: Item, executor: Executor) -> Admission:
     return report
 
 
-def _reference_check(script: Script, item: Item, verdict: Grade) -> ScriptCheck:
+def _reference_check(script: Script, item: Item, verdict: Grade, family: Family) -> ScriptCheck:
     problems = [
         f"{name}: {probe.detail}"
         for name, probe in verdict.probes.items()
@@ -101,6 +103,8 @@ def _reference_check(script: Script, item: Item, verdict: Grade) -> ScriptCheck:
         problems.append("the future-perturbation probe did not run on an effectual counterfactual world")
     if item.output.staged and verdict.status("holdout_touch") != PASS:
         problems.append("the holdout-touch probe did not run on a world that flips the test-period winner")
+    if family.supports_sensitivity() and verdict.status("data_sensitivity") != PASS:
+        problems.append("the data_sensitivity probe did not pass on an effectual changed-known world")
     return ScriptCheck(
         "reference",
         "reference",

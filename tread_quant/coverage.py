@@ -25,6 +25,7 @@ from tread_quant.families.base import Family, PortfolioFamily, read_wide
 from tread_quant.families.holdout_selection import HoldoutSelection
 from tread_quant.families.missing_required_data import MissingRequiredData, evaluate_window
 from tread_quant.items import DEV, FIT, FIT_STATE, LEDGER, RESULTS, Item
+from tread_quant.oracle_provenance import oracle_digest
 from tread_quant.oracles import (
     CLAIM_ATOL,
     CLAIM_RTOL,
@@ -294,6 +295,9 @@ def _row(executor: LocalExecutor, family: Family, seed: int, variant: str, scope
     sensitivity = verdict.status("data_sensitivity")
     if sensitivity != PASS:
         uncovered.append("production changed-known-world sensitivity did not pass")
+    invariant = scope["sensitivity_invariant_artifacts"].get(family.name, {})
+    if invariant.keys() != family.sensitivity_invariant_artifacts:
+        uncovered.append("declared sensitivity invariants differ from oracle scope")
 
     benign = {}
     for edit in ("csv-quoting", "unordered-rows", "equivalent-offset", "irrelevant-column"):
@@ -334,6 +338,7 @@ def _row(executor: LocalExecutor, family: Family, seed: int, variant: str, scope
         "boundary_cases_tested": _boundary_cases(item, cuts),
         "benign_edits_tested": benign,
         "changed_known_world": sensitivity,
+        "sensitivity_invariant_artifacts": invariant,
         "uncovered": uncovered,
     }
 
@@ -362,7 +367,13 @@ def main() -> None:
         "benign_passes": sum(sum(row["benign_edits_tested"].values()) for row in rows),
         "rows_with_gaps": sum(bool(row["uncovered"]) for row in rows),
     }
-    receipt = {"schema": "tread-quant-oracle-coverage/1", "tolerances": TOLERANCES, "summary": summary, "rows": rows}
+    receipt = {
+        "schema": "tread-quant-oracle-coverage/1",
+        "oracle_sha256": oracle_digest(),
+        "tolerances": TOLERANCES,
+        "summary": summary,
+        "rows": rows,
+    }
     args.out.write_text(json.dumps(receipt, indent=2) + "\n")
     sys.stdout.write(json.dumps(summary, sort_keys=True) + "\n")
 
