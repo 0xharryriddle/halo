@@ -173,7 +173,7 @@ def _modal_arm(source: Path, model: str, seeds: list[int], manifest_digest: str,
     expected_pin = declared_model_revision(model)
     if (
         not isinstance(pin, str)
-        or not re.fullmatch(r"[0-9a-f]{40}|(?:tree|lineage)-sha256:[0-9a-f]{64}", pin)
+        or not re.fullmatch(r"[0-9a-f]{40}|tree-sha256:[0-9a-f]{64}", pin)
         or (expected_pin is not None and pin != expected_pin)
     ):
         raise ValueError(f"{source}: missing or inconsistent checkpoint pin")

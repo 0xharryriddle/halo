@@ -214,12 +214,6 @@ def _checkpoint_pin(model: str, revision: str | None) -> str:
         raise ValueError(f"{model}: the staged snapshot does not resolve to its declared checkpoint pin")
     if resolved is not None:
         return resolved
-    # A verified BF16 conversion carries a manifest of its output hashes. An export's base revision is not one.
-    if (lineage := root / "lineage.json").is_file():
-        data = lineage.read_bytes()
-        record = json.loads(data)
-        if record.get("schema") == "tread-gpt-oss-bf16-lineage/1" and record.get("output_files"):
-            return "lineage-sha256:" + hashlib.sha256(data).hexdigest()
     if not (root / "config.json").is_file():
         raise ValueError(f"{root}: stage the same standalone checkpoint on both Modal mounts")
     digest = hashlib.sha256()

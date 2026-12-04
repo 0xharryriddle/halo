@@ -147,6 +147,19 @@ def test_modal_launch_metadata_does_not_make_halo_output_nonempty(tmp_path, monk
         _validate_output_dir(str(output))
 
 
+def test_modal_converted_checkpoint_pin_changes_when_weights_change_under_the_same_lineage(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    weights = tmp_path / "model.safetensors"
+    weights.write_bytes(b"first")
+    hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (weights, config)}
+    lineage = {"schema": "tread-gpt-oss-bf16-lineage/1", "output_files": hashes}
+    (tmp_path / "lineage.json").write_text(json.dumps(lineage))
+    original = modal_app._checkpoint_pin(str(tmp_path), None)
+    weights.write_bytes(b"other")
+    assert modal_app._checkpoint_pin(str(tmp_path), None) != original
+
+
 def test_modal_eval_separates_engine_and_evaluator():
     options = {
         "gpu": "B200",
