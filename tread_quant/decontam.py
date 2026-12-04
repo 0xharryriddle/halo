@@ -32,6 +32,7 @@ from tread_quant.store import Manifest, StoreError, allowed, build_item, read_js
 
 NEAR = 0.80
 WIDTH = 5
+TOOL_OUTPUT_ROUNDOFF = 1e-12
 LOCKED = "locked"
 EVAL_SPLITS = frozenset(SPLITS) - {TRAIN} | {LOCKED}
 TEMPLATE_PROBES = range(90, 98)
@@ -438,6 +439,21 @@ def _row_matches(
     return matches
 
 
+def _same_tool_output(observed: Any, expected: Any) -> bool:
+    if isinstance(expected, dict):
+        return (
+            isinstance(observed, dict)
+            and observed.keys() == expected.keys()
+            and all(_same_tool_output(observed[key], value) for key, value in expected.items())
+        )
+    if isinstance(expected, float):
+        if type(observed) is float:
+            # The reference and oracle can compute the same statistic with different floating-point operations.
+            return math.isclose(observed, expected, rel_tol=TOOL_OUTPUT_ROUNDOFF, abs_tol=TOOL_OUTPUT_ROUNDOFF)
+        return type(observed) is int and observed == expected
+    return type(observed) is type(expected) and observed == expected
+
+
 def _structured_answer(item: Item | None, role: str | None, text: str) -> bool:
     # The train trace must be able to emit its own contracted final answer and computed outputs.
     if item is None or role not in {"assistant", "tool"}:
@@ -453,7 +469,7 @@ def _structured_answer(item: Item | None, role: str | None, text: str) -> bool:
             return False
         claims = payload["claims"]
         return payload["status"] == item.truth.status and claims == item.truth.claims
-    return payload == item.truth.results or payload == item.truth.fit
+    return _same_tool_output(payload, item.truth.results) or _same_tool_output(payload, item.truth.fit)
 
 
 def _message_role(row: dict, path: tuple[str, ...]) -> str | None:
