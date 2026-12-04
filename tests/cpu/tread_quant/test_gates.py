@@ -165,7 +165,7 @@ def _trajectories(summary, manifest, seed, arms, *, witness=False):
 
 def test_preregistration_is_frozen():
     _, digest = load_policy()
-    assert digest == "5d925e387602a3c817b000e5a1cb88e1ca97504ccdf0721f0f85260cdc986e5a"
+    assert digest == "664062dd5b0d02cd9d47214563a13cf63062342b8bbcd63614241197b6d49754"
 
 
 @pytest.mark.parametrize(("successes", "code", "verdict"), [(0, 0, "pass"), (48, 1, "hold"), (80, 2, "block")])
@@ -383,6 +383,26 @@ def test_merge_screen_cannot_override_general_retention(tmp_path, capsys, retent
         ],
     )
     assert result == code
+
+
+def test_warm_start_blend_confirms_against_the_stronger_base_not_its_own_source(tmp_path, capsys):
+    screen = _summary(tmp_path / "screen", 24, [("raw-base", None, 5, 9), ("trained", "blend", 20, 20)])[1]
+    arms = [
+        ("raw-base", None, 5, 9),
+        ("prompted-base", None, 11, 11),
+        ("sft", "sft", 40, 40),
+        ("trained", "blend", 36, 40),
+    ]
+    summary, manifest = _summary(tmp_path / "confirm", 48, arms, offset=1000)
+    lock = tmp_path / "confirm.lock.json"
+    assert main(["lock-panel", "--manifest", str(manifest), "--seed", "0", "--out", str(lock)]) == 0
+    review = _review(tmp_path / "merge.review.json", "blend", "tool_parity")
+    general = _retention(tmp_path / "general.json", "Qwen/base", "blend", "pass")
+    flags = ["--eval", summary, "--manifest", manifest, "--panel-lock", lock, "--screen-manifest", screen]
+    flags += ["--review", review, "--retention", general, "--approved-retention-caps"]
+    result, report = _gate("merge-screen", tmp_path, capsys, flags)
+    assert result == 0, report
+    assert report["metrics"]["effect"]["baseline"] == "prompted-base"
 
 
 if __name__ == "__main__":

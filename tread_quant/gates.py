@@ -319,7 +319,9 @@ def _merge_screen(panel: Panel, decision: Decision, policy: dict, args: argparse
         verify_disjoint(args.screen_manifest, panel.manifest)
         decision.pin(args.screen_manifest)
         screen_digest = file_sha256(args.screen_manifest)
-        if panel.contrast(TRAINED, SFT)["diff"] <= 0:
+        # A warm-start blend's SFT arm is its own unblended source, which a retention repair trades score against;
+        # only a reinforcement blend (with --promotion) must still beat the frozen SFT anchor.
+        if args.promotion is not None and panel.contrast(TRAINED, SFT)["diff"] <= 0:
             decision.note("block", "post-merge confirmation did not beat the unblended SFT anchor")
     _confirm_lock(decision, panel, args.panel_lock, pairs)
     strongest = max((RAW, PROMPTED), key=panel.rate)

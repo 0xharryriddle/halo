@@ -83,6 +83,7 @@ isr_geo_band_max: 1.05
 isr_veto_min: 1.0e-4
 isr_opsm_delta: 0.05
 skip_update_masked_frac: 0.4
+truncation_alarm_rate: 0.2
 early_stop_on_skipped_updates: true
 num_generations: 8
 scale_rewards: batch

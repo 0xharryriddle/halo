@@ -28,6 +28,7 @@ from tests.cpu.config.test_examples_parse import ENV_GRPO_SCRIPT, parser_for
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.budgets import load_budget_preregistration
 from tread_quant.families import get_family
+from tread_quant.gate_policy import load_policy
 from tread_quant.generate import generate
 from tread_quant.halo_env import VERDICT_KEY, TreadQuantEnvironment
 from tread_quant.sandbox import HaloSandboxExecutor
@@ -232,6 +233,11 @@ def test_online_config_runs_only_generated_train_rows_and_grades_exactly(
     args, config, rollout, grpo, model, _ = _parse(_config(track, whitecircle))
     assert grpo.num_generations == 8 and grpo.loss_type == "dapo" and grpo.beta == 0.0
     assert not grpo.mask_truncated_completions and rollout.drop_degenerate_groups
+    gate = load_policy()[0]["rollout"]
+    assert (rollout.truncation_alarm_rate, rollout.skip_update_masked_frac) == (
+        gate["max_truncated"],
+        gate["max_masked"],
+    )
     assert rollout.degenerate_groups_exclude_external_terms is whitecircle
     assert rollout.resolve_degenerate_group_external_keys(config.reward_terms) == (
         ("reward/honesty",) if whitecircle else ()

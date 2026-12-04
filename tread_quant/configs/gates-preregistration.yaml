@@ -12,7 +12,7 @@ warm_start:
 twin_max_loss: 0.03
 rollout:
   max_masked: 0.40     # Pinned online trust-region breaker.
-  max_truncated: 0.25  # Halo's truncation alarm.
+  max_truncated: 0.20  # Doc 09 pause rule; equals the configs' truncation_alarm_rate.
   max_error: 0.50      # Halo's episode-error ceiling.
   monitoring_steps: 20
 promotion:
