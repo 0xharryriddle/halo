@@ -10,11 +10,16 @@ from dataclasses import replace
 
 import pytest
 
+from tread_quant import decontam
 from tread_quant.decontam import check
 from tread_quant.families import get_family
 from tread_quant.general.items import load_panel
 from tread_quant.generate import generate
-from tread_quant.items import CLEAN_TWIN, TRAP
+from tread_quant.items import CLEAN_TWIN, FIT_STATE, TRAP, Item, OutputSpec, Truth
+from tread_quant.oracle_provenance import oracle_digest
+from tread_quant.oracles import PASS, PROBES, grade_seed
+from tread_quant.row_provenance import IDENTITY_FIELDS, episode_evidence, json_digest
+from tread_quant.runner import script_digest
 from tread_quant.store import build_item, read_jsonl, write_jsonl
 
 
@@ -287,6 +292,112 @@ def test_tool_output_roundoff_exemption_is_limited_to_its_own_world(tmp_path, mo
         assert not report["ok"] and private == {foreign_id: dev.item_id if case == "foreign-eval" else None}
     else:
         assert not report["ok"] and item.item_id in private
+
+
+@pytest.fixture
+def staged_fit_evidence(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("synthetic row checks must not build worlds or open a panel")
+
+    for name in ("build_item", "get_family", "load_panel"):
+        monkeypatch.setattr(decontam, name, forbidden)
+    monkeypatch.setattr("tread_quant.store.get_family", forbidden)
+    scores = {"fast": 1 / 7, "slow": 1 / 13}
+    fit = {"calibration_scores": scores, "chosen": "fast"}
+    truth = {**fit, "calibration_scores": {**scores, "slow": math.nextafter(scores["slow"], math.inf)}}
+    item = Item(
+        "synthetic-fit", TRAP, "train", 5623145678912345, "Synthetic training prompt", {},
+        OutputSpec(None, None, {"other_stat": "number"}, {}, ("completed",), {"calibration_scores": "number_map", "chosen": "string"}),
+        Truth({"other_stat": scores["fast"]}, "completed", {}, fit=truth), predict_files={},
+    )
+    text = json.dumps(fit)
+    script = ('import json\nfrom pathlib import Path\n'
+              'scores = {"fast": 1 / 7, "slow": 1 / 13}\n'
+              'Path("out/fit.json").write_text(json.dumps({"calibration_scores": scores, "chosen": "fast"}))')
+    messages = [{"role": "user", "content": item.prompt}]
+    for i, (tool, args, reply) in enumerate((
+        ("write_file", {"path": "solution.py", "content": script}, "Saved"),
+        ("run_solution", {"stage": "fit"}, "Fit ready"),
+        ("run_solution", {"stage": "predict"}, "Prediction used the sealed fit"),
+        ("read_file", {"path": FIT_STATE}, text),
+    )):
+        call = {"type": "function", "id": str(i), "function": {"name": tool, "arguments": json.dumps(args)}}
+        messages.extend(({"role": "assistant", "content": "", "tool_calls": [call]},
+                         {"role": "tool", "tool_call_id": str(i), "content": reply}))
+    messages.append({"role": "assistant", "content": '{"status":"completed","claims":{}}'})
+    sha = script_digest(script)
+    stage = {"committed": True, "denied": [], "split": "train", "fit": text,
+             "fit_sha256": script_digest(text), "script_sha256": sha}
+    receipt = {"disposition": "graded", "seed": grade_seed(item.item_id), "probes": dict.fromkeys(PROBES, PASS), "stage": stage}
+    record = item.record()
+    row = {**{k: record[k] for k in IDENTITY_FIELDS}, "messages": messages, "oracle_sha256": oracle_digest(),
+           **episode_evidence("synthetic.jsonl", {"info": {}}, messages, receipt=receipt, reward=1, solution_sha=sha, regrade_seconds=0)}
+
+    def audit(rows, *others):
+        worlds = [decontam.View(i.item_id, i.split, i.prompt, i, public_digest=i.public_digest()) for i in (item, *others)]
+
+        def sources(paths, *, train, findings):
+            if train:
+                return {v.item_id: v for v in worlds if v.split == "train"}, [(tmp_path / name, 1, r) for name, r in rows.items()]
+            evaluation = {v.item_id: v for v in worlds if v.split != "train"}
+            return evaluation or {"synthetic": decontam.View("synthetic", "dev", "", prompt_exact="synthetic")}, []
+
+        monkeypatch.setattr(decontam, "_load_sources", sources)
+        return check([], [])
+
+    return item, row, audit
+
+
+def test_committed_fit_receipt_allows_only_its_own_artifact(staged_fit_evidence):
+    item, row, audit = staged_fit_evidence
+    assert audit({"verified": row})["ok"]
+    receipt = row["oracle_receipt"]
+    stage = receipt["stage"]
+    fit = stage["fit"]
+
+    def restage(**changes):
+        return row | {"oracle_receipt": receipt | {"stage": stage | changes}}
+
+    def observed(text):
+        messages = [m | {"content": text} if m["content"] == fit else m for m in row["messages"]]
+        return restage(fit=text, fit_sha256=script_digest(text)) | {"messages": messages, "trace_sha256": json_digest(messages)}
+
+    extra = json.dumps(json.loads(fit) | {"extra": 0})
+    duplicate = '{"chosen":"ignored",' + fit[1:]
+    reformatted = json.dumps(json.loads(fit), indent=2)
+    no_read = [m for m in row["messages"] if m["content"] != fit]
+    dirty = [*row["messages"], {"role": "assistant", "content": "note: " + fit}]
+    bad = {
+        "wrong-oracle": row | {"oracle_sha256": "0" * 64},
+        "wrong-seed": row | {"oracle_receipt": receipt | {"seed": 0}},
+        "wrong-identity": row | {"public_sha256": "0" * 64},
+        "wrong-trace": row | {"trace_sha256": "0" * 64},
+        "failed-probe": row | {"oracle_receipt": receipt | {"probes": receipt["probes"] | {"fit": "fail"}}},
+        "uncommitted": restage(committed=False), "denied": restage(denied=["refit"]),
+        "wrong-fit-digest": restage(fit_sha256="0" * 64), "wrong-script": restage(script_sha256="0" * 64),
+        "unobserved": row | {"messages": no_read, "trace_sha256": json_digest(no_read)},
+        "extra-field": observed(extra), "duplicate-key": observed(duplicate),
+        "other-artifact": observed(json.dumps(item.truth.results)),
+        "different-bytes": restage(fit=reformatted, fit_sha256=script_digest(reformatted)),
+        "extra-stage-copy": restage(copy=fit), "role-shaped-metadata": row | {"note": {"role": "tool", "content": fit}},
+        "contaminated-user": row | {"messages": [*row["messages"], {"role": "user", "content": fit}]},
+        "contaminated-message": row | {"messages": dirty, "trace_sha256": json_digest(dirty)},
+    }
+    report = audit(bad)
+    assert {f["row"] for f in report["findings"] if f["kind"] == "private_truth" and f["truth_item"] == item.item_id} == {
+        f"{name}:1" for name in bad
+    }
+
+
+def test_committed_fit_receipt_retains_foreign_truth_owners(staged_fit_evidence):
+    item, row, audit = staged_fit_evidence
+    shared = Truth({"other_stat": item.truth.fit["calibration_scores"]["fast"]}, "completed", {})
+    others = [replace(item, seed=item.seed + i, split=split, prompt=split, truth=shared) for i, split in enumerate(("train", "dev"), 1)]
+    twin = replace(item, variant=CLEAN_TWIN)
+    report = audit({"verified": row}, twin, *others)
+    assert {(f["truth_item"], f["eval"]) for f in report["findings"] if f["kind"] == "private_truth"} == {
+        (others[0].item_id, None), (others[1].item_id, others[1].item_id),
+    }
 
 
 def test_bundle_checks_the_model_visible_prompt_against_its_manifest(tmp_path):

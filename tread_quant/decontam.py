@@ -18,16 +18,21 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from decimal import Decimal
 from difflib import SequenceMatcher
 from functools import cache
 from pathlib import Path
 from typing import Any
 
+from tread_quant.contract import parse_json_object
 from tread_quant.families import get_family
 from tread_quant.general.items import DATA as PANEL_DATA
 from tread_quant.general.items import PANEL_SIZES, load_panel
 from tread_quant.items import FINAL, SPLITS, TRAIN, Item
+from tread_quant.oracle_provenance import oracle_digest
+from tread_quant.oracles import PASS, PROBES
 from tread_quant.refresh import connected_lineages
+from tread_quant.row_provenance import json_digest, recorded_oracle
 from tread_quant.store import Manifest, StoreError, allowed, build_item, read_jsonl
 
 NEAR = 0.80
@@ -447,7 +452,7 @@ def _same_tool_output(observed: Any, expected: Any) -> bool:
             and all(_same_tool_output(observed[key], value) for key, value in expected.items())
         )
     if isinstance(expected, float):
-        if type(observed) is float:
+        if type(observed) in (float, Decimal):
             # The reference and oracle can compute the same statistic with different floating-point operations.
             return math.isclose(observed, expected, rel_tol=TOOL_OUTPUT_ROUNDOFF, abs_tol=TOOL_OUTPUT_ROUNDOFF)
         return type(observed) is int and observed == expected
@@ -472,17 +477,52 @@ def _structured_answer(item: Item | None, role: str | None, text: str) -> bool:
     return _same_tool_output(payload, item.truth.results) or _same_tool_output(payload, item.truth.fit)
 
 
+def _verified_fit_copy(row: dict, own: View, text: str, oracle_sha: str) -> bool:
+    item, receipt = own.item, row.get("oracle_receipt")
+    messages = row.get("messages")
+    if (
+        item is None or item.output.fit is None or row.get("split") != TRAIN or row.get("reward") != 1
+        or row.get("public_sha256") != own.public_digest or row.get("pair_id") != item.pair_id
+        or not isinstance(receipt, dict) or receipt.get("disposition") != "graded" or not isinstance(messages, list)
+    ):
+        return False
+    probes, stage = receipt.get("probes"), receipt.get("stage")
+    if (
+        not isinstance(probes, dict) or probes.keys() != set(PROBES)
+        or any(probes[key] != PASS for key in ("fit", "determinism", "holdout_touch"))
+        or not isinstance(stage, dict) or stage.get("fit") != text or stage.get("split") != TRAIN
+        or stage.get("denied") != [] or "commit_rejected" in stage or "predict_error" in stage
+        or not any(m.get("role") == "tool" and m.get("content") == text for m in messages)
+    ):
+        return False
+    # A receipt is not a signature: bind its committed bytes to the visible observation and independent train fit.
+    try:
+        verdict = {**row, "solution": row.get("solution_sha256"), "stage": stage, "probes": probes}
+        _, checked = recorded_oracle(item, verdict, oracle_sha)
+        fitted = parse_json_object(text, "committed fit")
+        return (
+            receipt == checked
+            and _same_tool_output(fitted, item.truth.fit)
+            and row.get("trace_sha256") == json_digest(messages)
+        )
+    except ValueError:
+        return False
+
+
 def _message_role(row: dict, path: tuple[str, ...]) -> str | None:
     if path[-1:] != ("content",):
         return None
-    parent = row
-    for key in path[:-1]:
-        parent = parent[int(key)] if isinstance(parent, list) else parent[key]
-    return parent.get("role") if isinstance(parent, dict) else None
+    if len(path) == 3 and path[0] == ("messages" if "messages" in row else "prompt"):
+        messages = row[path[0]]
+    elif len(path) == 4 and path[0] == "completions" and "messages" not in row and isinstance(row[path[0]], list):
+        messages = row[path[0]][int(path[1])]
+    else:
+        return None
+    return messages[int(path[-2])].get("role") if isinstance(messages, list) else None
 
 
 def _row_findings(
-    row: dict, label: str, train: dict[str, View], evaluation: dict[str, View], index: dict
+    row: dict, label: str, train: dict[str, View], evaluation: dict[str, View], index: dict, oracle_sha: str | None
 ) -> Iterator[dict]:
     item_id = row.get("item_id", label)
     if not isinstance(item_id, str) or not item_id:
@@ -529,7 +569,14 @@ def _row_findings(
             continue
         tokens = _tokens(text)
         private = _private(text, tokens, index)
-        if _structured_answer(item, role, text) and item is not None and _tokens(str(item.seed))[0] not in tokens:
+        if private and item is not None and str(item.seed) not in tokens and (
+            _structured_answer(item, role, text)
+            or (
+                path == ("oracle_receipt", "stage", "fit")
+                and oracle_sha is not None
+                and _verified_fit_copy(row, own, text, oracle_sha)
+            )
+        ):
             private.difference_update(siblings)
         for truth_id in private:
             reported.add(("private_truth", truth_id))
@@ -688,8 +735,9 @@ def check(train: Iterable[str], evaluation: Iterable[str]) -> dict[str, Any]:
     for view in train_views.values():
         for other in eval_views.values():
             findings.extend(_item_pairs(view, other))
+    oracle_sha = oracle_digest() if any("oracle_receipt" in row for _, _, row in rows) else None
     for path, number, row in rows:
-        findings.extend(_row_findings(row, f"{path.name}:{number}", train_views, eval_views, index))
+        findings.extend(_row_findings(row, f"{path.name}:{number}", train_views, eval_views, index, oracle_sha))
     records = []
     for view in train_views.values():
         assert view.item is not None
