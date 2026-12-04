@@ -17,6 +17,7 @@ from pathlib import Path
 import yaml
 
 from scripts.tread.eval_matrix import (
+    BASE_REVISIONS,
     FAMILIES,
     ROOT,
     SEEDS,
@@ -26,16 +27,35 @@ from scripts.tread.eval_matrix import (
     build_eval_run,
     build_train_command,
     build_vllm_command,
+    option,
     require_commit,
     require_run_name,
     wait_for_server,
 )
+from tread_quant.gate_policy import file_sha256, write_receipt
 
 GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
 KINDS = ("eval", *TRAIN_SCRIPTS)
 CACHE = "/hf-cache"
 OUTPUTS = "/outputs"
+ARM_SCHEMA = "tread-modal-eval-arm/1"
+
+
+def declared_model_revision(model: str) -> str | None:
+    """Read a pinned Hub ID or a revision encoded by an absolute staged path, without opening that path."""
+    path = Path(model)
+    if not path.is_absolute():
+        if model not in BASE_REVISIONS:
+            raise ValueError("use a pinned Hub base or an absolute path to the staged checkpoint")
+        return BASE_REVISIONS[model]
+    if ".." in path.parts:
+        raise ValueError("name the staged checkpoint without '..' components")
+    parts = path.parts
+    for i in range(2, len(parts)):
+        if parts[i - 2].startswith("models--") and parts[i - 1] == "snapshots":
+            return require_commit(parts[i])
+    return None
 
 
 def build_spec(
@@ -95,6 +115,7 @@ def build_spec(
         return job
     if not model or family not in FAMILIES or not dataset or not manifest:
         raise ValueError("eval needs --model, --family, --dataset and --manifest")
+    declared_model_revision(model)
     if split not in ("dev", "final") or max_workers < 1:
         raise ValueError("eval needs split dev/final and a positive max-workers")
     if not sandbox_secret or not vllm_secret or len(set(job["secret_names"])) != len(job["secret_names"]):
@@ -115,6 +136,7 @@ def build_spec(
         manifest=manifest,
         prompt=prompt,
         split=split,
+        seeds=list(SEEDS),
         max_workers=max_workers,
         keep_reasoning=keep_reasoning,
     )
@@ -162,38 +184,100 @@ def _prepare_remote_output(job: dict, snapshot: str) -> Path:
     return output
 
 
+def eval_launch_binding(job: dict) -> dict:
+    """Read checkpoint identity from the launched vLLM command, never from its request alias."""
+    model, family, argv = job["model"], job["family"], job["server_argv"]
+    if job["kind"] != "eval" or job["split"] not in ("dev", "final") or not isinstance(model, str) or not model.strip():
+        raise ValueError("expected a Modal evaluation launch naming a checkpoint and split")
+    declared_model_revision(model)
+    if not isinstance(job["gpu"], str):
+        raise ValueError("missing Modal GPU topology")
+    tp = int(job["gpu"].partition(":")[2] or 1)
+    if argv != build_vllm_command(model, family, port=8000, host="0.0.0.0", tp=tp):
+        raise ValueError("Modal server command differs from the declared checkpoint or serving recipe")
+    return {
+        "model": argv[2],
+        "model_revision": option(argv, "--revision", None),
+        "served_model": option(argv, "--served-model-name"),
+        "family": family,
+        "split": job["split"],
+        "seeds": job["seeds"],
+    }
+
+
+def _checkpoint_pin(model: str, revision: str | None) -> str:
+    if revision is not None:
+        return revision
+    root = Path(model).resolve(strict=True)
+    resolved = declared_model_revision(str(root))
+    if (declared := declared_model_revision(model)) is not None and resolved != declared:
+        raise ValueError(f"{model}: the staged snapshot does not resolve to its declared checkpoint pin")
+    if resolved is not None:
+        return resolved
+    if not (root / "config.json").is_file():
+        raise ValueError(f"{root}: stage the same standalone checkpoint on both Modal mounts")
+    digest = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest.update(os.fsencode(path.relative_to(root)) + b"\0" + bytes.fromhex(file_sha256(path)))
+    return "tree-sha256:" + digest.hexdigest()
+
+
 def _run_eval(job: dict, endpoint: str, output: Path) -> None:
-    cfg = output / "eval-contract.yaml"
-    cfg.write_text(yaml.safe_dump(build_eval_contract(job["family"])), encoding="utf-8")
-    prompt = Path(job["prompt"]) if job["prompt"] else None
-    digest = hashlib.sha256(prompt.read_bytes()).hexdigest() if prompt else None
-    (output / "arm.json").write_text(
-        json.dumps({"name": output.name, "model": job["model"], "prompt_sha256": digest, "seeds": SEEDS}, indent=2)
-        + "\n",
-        encoding="utf-8",
-    )
-    for seed in SEEDS:
-        run = build_eval_run(
-            dataset=Path(job["dataset"]),
-            manifest=Path(job["manifest"]),
-            output=output,
-            split=job["split"],
-            seed=seed,
-            base_url=endpoint + "/v1",
-            contract=cfg,
-            family=job["family"],
-            sandbox="modal",
-            max_workers=job["max_workers"],
-            prompt=prompt,
-            prompt_sha256=digest,
-            keep_reasoning=job["keep_reasoning"],
-        )
-        subprocess.run(run["argv"], env={**os.environ, **run["env"]}, check=True)
+    binding = eval_launch_binding(job)
+    receipt = {
+        "schema": ARM_SCHEMA,
+        **binding,
+        "checkpoint_pin": _checkpoint_pin(job["model"], binding["model_revision"]),
+        "launch_sha256": file_sha256(output / "launch.json"),
+        "trajectories": {},
+    }
+    # Volume inputs may be replaced between seeds. All evaluator subprocesses read this job's private copies.
+    with tempfile.TemporaryDirectory(prefix="tread-eval-") as staging:
+        stage = Path(staging)
+        manifest = stage / "manifest.jsonl"
+        shutil.copyfile(job["manifest"], manifest)
+        receipt.update(manifest=str(manifest), manifest_sha256=file_sha256(manifest))
+        rows = Path(job["dataset"])
+        dataset = stage / ("dataset" + "".join(rows.suffixes))
+        if rows.is_dir():
+            shutil.copytree(rows, dataset)
+        else:
+            shutil.copyfile(rows, dataset)
+        cfg = stage / "eval-contract.yaml"
+        cfg.write_text(yaml.safe_dump(build_eval_contract(job["family"])), encoding="utf-8")
+        shutil.copyfile(cfg, output / cfg.name)
+        prompt = None
+        if job["prompt"] is not None:
+            prompt = stage / "methodology.txt"
+            shutil.copyfile(job["prompt"], prompt)
+        receipt["prompt_sha256"] = file_sha256(prompt) if prompt else None
+        for seed in job["seeds"]:
+            run = build_eval_run(
+                dataset=dataset,
+                manifest=manifest,
+                output=output,
+                split=job["split"],
+                seed=seed,
+                base_url=endpoint + "/v1",
+                contract=cfg,
+                family=job["family"],
+                sandbox="modal",
+                max_workers=job["max_workers"],
+                prompt=prompt,
+                prompt_sha256=receipt["prompt_sha256"],
+                keep_reasoning=job["keep_reasoning"],
+            )
+            subprocess.run(run["argv"], env={**os.environ, **run["env"]}, check=True)
+            receipt["trajectories"][str(seed)] = file_sha256(Path(run["trajectory"]))
+    write_receipt(output / "arm.json", receipt)
 
 
 def run_modal(job: dict, *, cache_volume: str, output_volume: str, root: Path) -> None:
     import modal  # noqa: PLC0415 — optional local launcher dependency
 
+    is_eval = job["kind"] == "eval"
+    if is_eval:
+        eval_launch_binding(job)
     with tempfile.TemporaryDirectory(prefix="tread-modal-") as stage:
         snapshot = stage_checkout(root, Path(stage), commit=job["commit"], dirty=job["dirty"])
         app = modal.App(f"tread-{job['kind']}")
@@ -207,7 +291,6 @@ def run_modal(job: dict, *, cache_volume: str, output_volume: str, root: Path) -
             .env(job["env"])
             .add_local_dir(stage, remote_path=job["cwd"], copy=True)
         )
-        is_eval = job["kind"] == "eval"
         secrets = [modal.Secret.from_name(name) for name in job["secret_names"]]
         if is_eval:
             required = {
@@ -280,7 +363,7 @@ def main() -> None:
     parser.add_argument("--timeout", type=int, default=14400, help="Modal function timeout (seconds)")
     parser.add_argument("--startup-timeout", type=int, default=900, help="Maximum seconds to wait for vLLM")
     parser.add_argument("--config", help="Training config in the checkout or on the outputs volume")
-    parser.add_argument("--model", help="Eval Hub ID or checkpoint in /outputs")
+    parser.add_argument("--model", help="Pinned track Hub ID or an absolute staged checkpoint path for eval")
     parser.add_argument("--family", choices=FAMILIES, help="Eval model family; picks the serving recipe")
     parser.add_argument("--dataset", help="Eval rows on the outputs volume or in the checkout")
     parser.add_argument("--manifest", help="Trusted item manifest on the outputs volume or in the checkout")

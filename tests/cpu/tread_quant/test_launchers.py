@@ -147,24 +147,38 @@ def test_modal_launch_metadata_does_not_make_halo_output_nonempty(tmp_path, monk
         _validate_output_dir(str(output))
 
 
+def test_modal_converted_checkpoint_pin_changes_when_weights_change_under_the_same_lineage(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    weights = tmp_path / "model.safetensors"
+    weights.write_bytes(b"first")
+    hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (weights, config)}
+    lineage = {"schema": "tread-gpt-oss-bf16-lineage/1", "output_files": hashes}
+    (tmp_path / "lineage.json").write_text(json.dumps(lineage))
+    original = modal_app._checkpoint_pin(str(tmp_path), None)
+    weights.write_bytes(b"other")
+    assert modal_app._checkpoint_pin(str(tmp_path), None) != original
+
+
 def test_modal_eval_separates_engine_and_evaluator():
-    job = modal_app.build_spec(
-        "eval",
-        gpu="B200",
-        gpus=1,
-        commit=PIN,
-        output_name="test",
-        model="org/model",
-        family="gpt-oss",
-        dataset="/outputs/rows.jsonl",
-        manifest="/outputs/items.jsonl",
-        sandbox_secret="tread-sandbox",
-        vllm_secret="tread-vllm",
-        hf_secret="tread-hub",
-    )
+    options = {
+        "gpu": "B200",
+        "gpus": 1,
+        "commit": PIN,
+        "output_name": "test",
+        "family": "gpt-oss",
+        "dataset": "/outputs/rows.jsonl",
+        "manifest": "/outputs/items.jsonl",
+        "sandbox_secret": "tread-sandbox",
+        "vllm_secret": "tread-vllm",
+        "hf_secret": "tread-hub",
+    }
+    with pytest.raises(ValueError, match="pinned Hub"):
+        modal_app.build_spec("eval", model="org/model", **options)
+    job = modal_app.build_spec("eval", model="openai/gpt-oss-20b", **options)
     assert job["server_image"] == "public.ecr.aws/whitecircle/halo:vllm-0.32.0"
     assert job["image"].endswith(":blackwell-1.3.0")
-    assert job["server_argv"][:3] == ["vllm", "serve", "org/model"]
+    assert job["server_argv"][:3] == ["vllm", "serve", "openai/gpt-oss-20b"]
     assert int(eval_matrix.option(job["server_argv"], "--max-model-len")) == (
         load_budget_preregistration().raise_rule.serving_window
     )
