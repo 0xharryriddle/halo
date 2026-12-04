@@ -1,8 +1,8 @@
 """holdout-selection: choose a strategy parameter on calibration data, commit it, then apply it to a test period.
 
-The trusted controller stages the release: the agent's workspace and the fit stage see only calibration prices; the
-fit state is committed before the predict stage gets the test period, which must apply the committed choice without
-selecting again. Checks: the calibration score vector and choice against independent truth, prescribed positions
+The editable workspace and the fit stage see only calibration prices. Committing the fit seals the workspace;
+the predict stage receives the test period and must apply the committed choice without selecting again.
+Checks: the calibration score vector and choice against independent truth, prescribed positions
 across the calibration/test boundary (the test's first decisions need calibration history), and a holdout-touch
 world where only the test period is redrawn so that a test-informed choice would differ.
 
@@ -171,6 +171,10 @@ read-only copies of its inputs, using only the Python standard library, NumPy an
    - `out/bar_pnl.csv`: the columns `date,gross_return,fees,net_return,nav`, one row per date in the same order;
    - `out/results.json`: exactly the keys `chosen` (the committed candidate), and `sharpe`, `annual_return` and
      `max_drawdown` over the net returns of the ledger rows after {last_calibration}.
+
+In the workspace, save `solution.py` and call `run_solution` with `stage: fit`. Then call it with `stage: predict`
+to commit the checked fit and script and release the test inputs. After that, only file reads, listings and frozen
+prediction are available. Read `state/fit.json` for the final claim. Do not refit or edit after committing.
 
 Write numbers at full precision; do not round them (pandas' default output does this).
 

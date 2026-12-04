@@ -137,16 +137,27 @@ class ModalSandbox(SandboxExecutor):
         self._lock = threading.Lock()
         self._sandbox: Any = None
         self._closed_sessions: list[ClosedSession] = []
+        self._private_sessions: set[PrivateModalSession] = set()
         self.session_uids = SessionUids(SESSION_UIDS)
         live_executors.add(self)
 
     def open_session(self) -> "ModalSession":
         return ModalSession(self, uid=self.session_uids.take())
 
+    def open_private_session(self) -> "PrivateModalSession":
+        """A dedicated sandbox, including its temporary filesystem, terminated on session close."""
+        with self._lock:
+            session = PrivateModalSession(self, self.session_uids.take())
+            self._private_sessions.add(session)
+            return session
+
     def close(self) -> None:
         """Terminate the sandbox. Idempotent; never raises."""
         with self._lock:
             sandbox, self._sandbox = self._sandbox, None
+            private, self._private_sessions = self._private_sessions, set()
+        for session in private:
+            session.close()
         if sandbox is not None:
             self._terminate(sandbox)
         live_executors.discard(self)
@@ -222,23 +233,21 @@ class ModalSandbox(SandboxExecutor):
     def _current_sandbox(self) -> Any:
         with self._lock:
             if self._sandbox is None:
-                try:
-                    self._sandbox = self.modal.Sandbox.create(
-                        app=self.app,
-                        image=self.image,
-                        cpu=self.cpu,
-                        memory=self.memory_mb,
-                        timeout=self.sandbox_timeout,
-                        idle_timeout=IDLE_TIMEOUT_SECONDS,
-                        block_network=True,
-                        workdir=WORKSPACE,
-                    )
-                except Exception as exc:
-                    raise SandboxInfraError(f"modal sandbox provisioning failed: {type(exc).__name__}: {exc}") from exc
+                self._sandbox = self._create_sandbox()
                 for session in self._closed_sessions:
                     self.session_uids.give_back(session.uid)
                 self._closed_sessions.clear()
             return self._sandbox
+
+    def _create_sandbox(self):
+        try:
+            return self.modal.Sandbox.create(
+                app=self.app, image=self.image, cpu=self.cpu, memory=self.memory_mb,
+                timeout=self.sandbox_timeout, idle_timeout=IDLE_TIMEOUT_SECONDS,
+                block_network=True, workdir=WORKSPACE,
+            )
+        except Exception as exc:
+            raise SandboxInfraError(f"modal sandbox provisioning failed: {type(exc).__name__}: {exc}") from exc
 
     def _drop(self, sandbox: Any) -> None:
         with self._lock:
@@ -271,3 +280,37 @@ class ModalSession(RunnerSession):
             return
         self._closed = True
         self.executor.remove_later(ClosedSession(self.workdir, self.uid))
+
+
+class PrivateModalSession(RunnerSession):
+    """The runner protocol in a sandbox no other session uses, even after this one ends."""
+
+    def __init__(self, executor: ModalSandbox, uid: int):
+        super().__init__(f"{WORKSPACE}/{uuid.uuid4().hex}", uid=uid, limits=executor.limits, interpreter="python3")
+        self.executor = executor
+        self.sandbox = None
+        self.closed = False
+        self._lock = threading.Lock()
+
+    def exchange(self, request: Request, *, deadline: float) -> Reply:
+        with self._lock, self.executor.run_slots:
+            if self.closed:
+                raise SandboxInfraError("private sandbox session is closed")
+            if self.sandbox is None:
+                self.sandbox = self.executor._create_sandbox()
+            try:
+                process = self.executor._spawn_runner(self.sandbox, deadline)
+            except Exception as exc:
+                raise SandboxInfraError(f"private sandbox refused an exec: {exc}") from exc
+            return self.executor._exchange(self.sandbox, process, request, deadline)
+
+    def close(self) -> None:
+        with self._lock:
+            if self.closed:
+                return
+            self.closed = True
+            if self.sandbox is not None:
+                self.executor._terminate(self.sandbox)
+            self.executor.session_uids.give_back(self.uid)
+            with self.executor._lock:
+                self.executor._private_sessions.discard(self)

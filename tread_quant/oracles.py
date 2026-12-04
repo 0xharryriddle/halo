@@ -28,6 +28,8 @@ import math
 from bisect import bisect_right
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field
+from io import StringIO
+from itertools import zip_longest
 from typing import Any
 
 import numpy as np
@@ -146,16 +148,19 @@ def grade(
     message: str | None = None,
     seed: int,
     timeout: float = DEFAULT_TIMEOUT,
+    committed_fit: str | None = None,
 ) -> Grade:
     """Settle ``script`` (and the final ``message``, when there is one) on ``item``. ``family`` supplies the
-    counterfactual worlds and the independent rescore (:class:`~tread_quant.families.base.Family`)."""
+    counterfactual worlds. A staged episode supplies its sealed fit bytes; the independent fit repeat must match."""
+    if committed_fit is not None and not item.output.staged:
+        raise ValueError("only a staged item accepts committed fit state")
     result = Grade(item_id=item.item_id, script_sha256=script_digest(script))
     refused = check_script(script)
     if refused:
         result.probes["contract"] = Probe(FAIL, refused)
         return result
     try:
-        _grade(executor, script, item, family, message, seed, timeout, result)
+        _grade(executor, script, item, family, message, seed, timeout, result, committed_fit)
     except _InfraFault as exc:
         result.infra_error = str(exc)
     return result
@@ -177,21 +182,28 @@ def _run(
     return run
 
 
-def _grade(executor, script, item, family, message, seed, timeout, result: Grade) -> None:
+def check_fit(item: Item, text: str | None) -> Probe:
+    """Compare the typed fit artifact against independent calibration truth; malformed artifacts raise ContractError."""
+    kinds = item.output.fit or {}
+    fitted = parse_fields(parse_json_object(text, "out/fit.json"), kinds, "out/fit.json")
+    return _compare_fields(fitted, item.truth.fit or {}, kinds, "out/fit.json")
+
+
+def _grade(executor, script, item, family, message, seed, timeout, result: Grade, committed_fit: str | None) -> None:
     spec = item.output
-    fit_text: str | None = None
+    fit_text = committed_fit
     if spec.staged:
-        fit_run = _run(executor, result, script, item.files, ("fit",), (FIT,), timeout)
-        if not fit_run.ok:
-            result.probes["contract"] = Probe(FAIL, "the fit stage did not finish: " + fit_run.failure())
-            return
-        fit_text = fit_run.outputs.get(FIT)
+        if fit_text is None:
+            fit_run = _run(executor, result, script, item.files, ("fit",), (FIT,), timeout)
+            if not fit_run.ok:
+                result.probes["contract"] = Probe(FAIL, "the fit stage did not finish: " + fit_run.failure())
+                return
+            fit_text = fit_run.outputs.get(FIT)
         try:
-            fitted = parse_fields(parse_json_object(fit_text, "out/fit.json"), spec.fit or {}, "out/fit.json")
+            result.probes["fit"] = check_fit(item, fit_text)
         except ContractError as exc:
             result.probes["contract"] = Probe(FAIL, str(exc))
             return
-        result.probes["fit"] = _compare_fields(fitted, item.truth.fit or {}, spec.fit or {}, "out/fit.json")
 
     base_files = _stage_files(item, item.predict_files if spec.staged else item.files, fit_text)
     argv = ("predict",) if spec.staged else ()
@@ -236,6 +248,8 @@ def _grade(executor, script, item, family, message, seed, timeout, result: Grade
             result.probes["holdout_touch"] = Probe(INCONCLUSIVE, "not checkable: the script is not deterministic")
         else:
             result.probes["holdout_touch"] = _holdout(executor, result, script, item, family, fit_text, seed, timeout)
+    if committed_fit is not None and result.status("holdout_touch") == NOT_APPLICABLE:
+        result.probes["holdout_touch"] = Probe(INCONCLUSIVE, "no effectual holdout intervention on the sealed fit")
     if result.probes["determinism"].status != PASS:
         result.probes["data_sensitivity"] = Probe(INCONCLUSIVE, "not checkable: the script is not deterministic")
     else:
@@ -475,6 +489,18 @@ def _same(a: RunResult, b: RunResult, spec) -> Probe:
     return Probe(PASS)
 
 
+def _input_change(original: Mapping[str, str], changed: Mapping[str, str]) -> dict[str, Any]:
+    path = next(k for k in sorted(original.keys() | changed.keys()) if original.get(k) != changed.get(k))
+    lines = zip_longest(StringIO(original.get(path, "")), StringIO(changed.get(path, "")))
+    number, before, after = next(((n, a, b) for n, (a, b) in enumerate(lines, 1) if a != b), (1, None, None))
+    return {
+        "file": path,
+        "line": number,
+        "original": None if before is None else before.rstrip("\r\n")[:256],
+        "perturbed": None if after is None else after.rstrip("\r\n")[:256],
+    }
+
+
 def _future(
     executor,
     result: Grade,
@@ -495,7 +521,8 @@ def _future(
         files = family.perturb(item, cut, rng)
         if files is None:
             continue
-        if family.known_view(item, files, cut) != family.known_view(item, canonical, cut):
+        known = family.known_view(item, canonical, cut)
+        if family.known_view(item, files, cut) != known:
             raise _InfraFault(f"{item.family}: the redraw at {cut} changed what is known at that close")
         if files == canonical:
             continue  # an ineffectual draw tests nothing
@@ -512,6 +539,12 @@ def _future(
         valid += 1
         witness = _first_change(base, other, item, positions_spec, ledger_spec, cut)
         if witness is not None:
+            witness.update(
+                canonical_files_sha256={p: script_digest(text) for p, text in canonical.items()},
+                perturbed_files_sha256={p: script_digest(text) for p, text in files.items()},
+                known_prefix_sha256=script_digest(known),
+                input_change=_input_change(canonical, files),
+            )
             detail = (
                 f"with everything after {cut} redrawn, the {witness['table']} row {witness['key']} "
                 f"({witness['column']}) changed from {witness['original']:.10g} to {witness['perturbed']:.10g}"

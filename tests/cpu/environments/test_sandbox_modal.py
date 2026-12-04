@@ -230,6 +230,25 @@ def test_run_maps_stdout_stdin_and_exit(executor):
     assert (res.returncode, res.stderr, res.error) == (3, "boom\n", None) and not res.ok
 
 
+def test_private_run_protects_inputs_and_reclaims_its_sandbox(modal, executor):
+    with executor.open_private_session() as session:
+        result = session.run(
+            "from pathlib import Path\n"
+            "for path in (Path('input'), Path('main.py')):\n"
+            "    try: path.write_text('changed')\n"
+            "    except PermissionError: pass\n"
+            "    else: raise AssertionError(path)\n"
+            "Path('out/result').write_text(Path('input').read_text())",
+            files={"input": "original"}, writable_dir="out",
+        )
+        assert result.ok and session.read_file("out/result") == "original"
+    assert modal.sandboxes[0].terminated
+    outstanding = executor.open_private_session()
+    assert outstanding.read_file("out/result") is None
+    executor.close()
+    assert modal.sandboxes[1].terminated
+
+
 def test_program_timeout_is_its_own_verdict(executor):
     start = time.monotonic()
     res = executor.run("import time\ntime.sleep(30)", timeout=0.5)
