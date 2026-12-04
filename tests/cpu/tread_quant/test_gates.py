@@ -1,8 +1,10 @@
 import json
+from datetime import UTC, datetime
 from fractions import Fraction
 
 import pytest
 
+from tread_quant import gates
 from tread_quant.gate_panels import pair_summary
 from tread_quant.gate_policy import file_sha256, load_policy
 from tread_quant.gates import main
@@ -347,6 +349,42 @@ def test_promotion_needs_independent_confirmation_and_no_new_witness(tmp_path, c
     assert rc == code
     if witness:
         assert report["metrics"]["new_verified_witnesses"] == [[0, "0-trap", "future_perturbation"]]
+
+
+@pytest.mark.parametrize("prior_model,prior_sft,expected", [("r1", "sft", 0), ("other", "sft", 2), ("r1", "other", 2)])
+def test_round_two_compares_to_its_promoted_predecessor(tmp_path, capsys, monkeypatch, prior_model, prior_sft, expected):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 7, 18, tzinfo=UTC)
+
+    monkeypatch.setattr(gates, "datetime", Clock)
+    arms = [("raw-base", None, 4, 4), ("sft", "sft", 6, 6), ("round-one", "r1", 9, 9), ("trained", "r2", 12, 12)]
+    explore, manifest = _summary(tmp_path / "explore", 24, arms)
+    confirm, cm = _summary(tmp_path / "confirm", 24, arms, seed=19, offset=100)
+    hits = {arm: {"trap": n, "clean_twin": n} for arm, _, n, _ in arms}
+    _trajectories(explore, manifest, 0, hits)
+    _trajectories(confirm, cm, 19, hits)
+    anchor = _json(tmp_path / "anchor", {"schema": "tread-gate-decision/1", "gate": "warm-start", "track": TRACK,
+                                         "verdict": "pass", "metrics": {"candidate": "sft"}})
+    predecessor = _json(tmp_path / "r1", {
+        "schema": "tread-gate-decision/1", "gate": "promotion", "track": TRACK, "verdict": "pass",
+        "created_utc": "2026-12-07T12:00:00Z", "preregistration_sha256": load_policy()[1],
+        "metrics": {"round": 1, "candidate": prior_model, "frozen_sft": prior_sft},
+        "evidence": {str(anchor.resolve()): file_sha256(anchor)},
+    })
+    lock = _json(tmp_path / "lock", {"schema": "tread-dev-panel-lock/1", "seeds": [19], "manifest_sha256": file_sha256(cm)})
+    flags = ["--round", "2", "--round-one-promotion", predecessor, "--eval", explore, "--manifest", manifest,
+             "--anchor", anchor, "--confirmation", confirm, "--confirmation-manifest", cm, "--confirmation-lock", lock,
+             "--retention", _retention(tmp_path / "base-ret", "Qwen/base", "r2"), "--approved-retention-caps",
+             "--retention-sft", _retention(tmp_path / "sft-ret", "sft", "r2"),
+             "--review", _review(tmp_path / "review", "r2", "oracle_invariants")]
+    rc, report = _gate("promotion", tmp_path, capsys, flags)
+    assert rc == expected
+    if expected == 0:
+        assert report["metrics"]["versus_round_one"]["diff"] == 0.125
+    else:
+        assert any("round" in reason["reason"] for reason in report["reasons"] if reason["verdict"] == "block")
 
 
 @pytest.mark.parametrize(("retention_verdict", "code"), [("pass", 0), ("incomplete", 1), ("block", 2)])

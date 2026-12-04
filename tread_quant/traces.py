@@ -34,6 +34,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import torch
@@ -61,12 +62,22 @@ from tread_quant.budgets import BUDGET_PREREGISTRATION, TRACK_FAMILIES, EpisodeB
 from tread_quant.families import get_family
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, tool_schemas
 from tread_quant.items import TRAIN
+from tread_quant.oracle_provenance import oracle_digest
 from tread_quant.oracles import grade, grade_seed
 from tread_quant.refresh import (
     REFRESH_PREREGISTRATION,
     apply_refresh_gate,
     build_lineages,
     load_refresh_preregistration,
+)
+from tread_quant.row_provenance import (
+    IDENTITY_FIELDS,
+    attribution,
+    episode_evidence,
+    episode_producer,
+    json_digest,
+    producer_rights,
+    replay_arguments,
 )
 from tread_quant.runner import SCRIPT_NAME, script_digest
 from tread_quant.sandbox import build_executor
@@ -187,6 +198,20 @@ def written_solution(messages: list[dict[str, Any]]) -> str | None:
     return content if isinstance(content, str) else None
 
 
+def submitted_solution(messages: list[dict], verdict: dict) -> str | None:
+    """Recover exactly the bytes graded, even when a shell or Python tool authored the final program."""
+    expected = verdict.get("solution")
+    if expected == "missing":
+        return None
+    written = written_solution(messages)
+    if written is not None and script_digest(written) == expected:
+        return written
+    captured = verdict.get("script")
+    if isinstance(captured, str) and script_digest(captured) == expected:
+        return captured
+    raise ValueError("trajectory has no digest-matched copy of the submitted program")
+
+
 def final_message(messages: list[dict[str, Any]]) -> str | None:
     last = messages[-1] if messages else None
     if last is None or last.get("role") != "assistant" or last.get("tool_calls"):
@@ -199,12 +224,17 @@ def _episode_item_id(record: dict[str, Any]) -> str | None:
     return item_id if isinstance(item_id, str) else None
 
 
+def supervised_messages(messages: list[dict], *, drop_reasoning: bool = False) -> list[dict]:
+    return training_messages([_clean_message(message) for message in messages], drop_reasoning=drop_reasoning)
+
+
 def _build(
     episodes: Iterable[tuple[str, dict[str, Any], dict[str, Any]]],
     manifest: Manifest,
     *,
     per_item: int,
     grader_backend: str,
+    rights: dict,
     allow_unconfined_grader: bool = False,
     grader_timeout: float = 60.0,
     source: str | None = None,
@@ -217,6 +247,7 @@ def _build(
     if not grader.confined and not allow_unconfined_grader:
         raise ValueError(f"grader backend {grader_backend!r} is unconfined; pass allow_unconfined_grader to use it")
     tools = json.dumps(tool_schemas())
+    oracle_sha = oracle_digest()
     drops: Counter[str] = Counter()
     budget_drops: dict[str, int] = dict.fromkeys(BUDGET_DROP_REASONS, 0)
     kept_per_item: dict[str, set[str]] = defaultdict(set)
@@ -255,15 +286,31 @@ def _build(
         if len(users) != 1 or not isinstance(users[0], str) or users[0].strip() != item.prompt.strip():
             drops["trajectory does not carry its manifest prompt"] += 1
             continue
+        producer = episode_producer(meta, record)
+        if not producer:
+            drops["episode has no single recorded producer"] += 1
+            continue
+        if source is not None and source != producer:
+            raise ValueError(f"{path}: --source does not match recorded producer {producer!r}")
         solution = written_solution(messages)
-        if solution is None or script_digest(solution) != verdict.get("solution"):
+        digest = script_digest(solution) if solution is not None else None
+        if solution is None or digest != verdict.get("solution"):
             drops["graded solution is not the last write_file of solution.py"] += 1
             continue
-        digest = script_digest(solution)
+        stage = verdict.get("stage")
+        try:
+            options = replay_arguments(item, stage, digest)
+        except ValueError as exc:
+            drops[str(exc)] += 1
+            continue
+        if options is None or verdict.get("oracle_sha256", oracle_sha) != oracle_sha:
+            drops["stage rejected or stale oracle digest"] += 1
+            continue
         if digest in kept_per_item[item_id] or len(kept_per_item[item_id]) >= per_item:
             drops["duplicate solution or per-item cap reached"] += 1
             continue
         message = final_message(messages)
+        started = perf_counter()
         regrade = grade(
             grader,
             solution,
@@ -272,38 +319,39 @@ def _build(
             message=message,
             seed=grade_seed(item.item_id),
             timeout=grader_timeout,
+            **options,
         )
+        regrade_seconds = perf_counter() - started
         if regrade.infra_error is not None:
             drops["regrade hit a grader infrastructure failure"] += 1
             continue
         if regrade.reward != 1:
             drops[f"regrade failed: {','.join(regrade.failed()) or 'inconclusive'}"] += 1
             continue
-        clean = [_clean_message(message) for message in messages]
+        probes = {name: probe.status for name, probe in regrade.probes.items()}
+        if "probes" in verdict and verdict["probes"] != probes:
+            drops["recorded probes differ from regrade"] += 1
+            continue
         try:
-            canonical = training_messages(
-                clean, drop_reasoning=renderer is not None and renderer.chat_template is None
-            )
+            canonical = supervised_messages(messages, drop_reasoning=renderer is not None and renderer.chat_template is None)
         except ValueError:
             drops["tool arguments or analysis annotations cannot be rendered"] += 1
             continue
         row = {
             "messages": canonical,
             "tools": tools,
-            "item_id": item_id,
-            "family": item.family,
-            "variant": item.variant,
-            "source": source or str(meta.get("source") or meta.get("model") or meta.get("served_model") or "unknown"),
-            "solution_sha256": digest,
-            "trace_sha256": hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).hexdigest(),
-            "lineage": {
-                "file": Path(path).name,
-                "index": record.get("index"),
-                "sample": record.get("sample_index"),
-            },
+            **{key: manifest.record(item_id)[key] for key in IDENTITY_FIELDS},
+            "source": producer,
+            "producer": producer,
+            "oracle_sha256": oracle_sha,
+            **episode_evidence(
+                path, record, canonical,
+                receipt={"disposition": "graded", "seed": grade_seed(item_id), "probes": probes, "stage": stage},
+                reward=regrade.reward, solution_sha=digest, regrade_seconds=regrade_seconds,
+            ),
         }
-        if "attribution" in record:
-            row["attribution"] = record["attribution"]
+        if origin := attribution(record, producer, rights):
+            row["attribution"] = origin
         if renderer is not None:
             try:
                 checked = render_check(
@@ -352,6 +400,7 @@ def build(
     allow_unconfined_grader: bool = False,
     grader_timeout: float = 60.0,
     source: str | None = None,
+    rights: Path | None = None,
     renderer: TraceRenderer | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Regrade train trajectories; with a renderer, require every row to pass the track's mask and prefix checks."""
@@ -363,6 +412,7 @@ def build(
         allow_unconfined_grader=allow_unconfined_grader,
         grader_timeout=grader_timeout,
         source=source,
+        rights=producer_rights(rights),
         renderer=renderer,
     )
 
@@ -400,6 +450,7 @@ def _refresh(args: argparse.Namespace, renderer: TraceRenderer) -> tuple[list[di
         grader_backend=args.grader,
         renderer=renderer,
         budget=budget,
+        rights=producer_rights(args.rights),
     )
     if over_cap:
         refused = sum(over_cap.values())
@@ -728,6 +779,20 @@ def bundle(
                 for reason in violations:
                     budget_drops[reason] += 1
                 continue
+            provenance = {
+                key: value for key, value in row.items()
+                if key not in {"messages", "tools", "item_id", "source", "attribution", "replay_mode"}
+            }
+            if row.get("replay_mode"):
+                provenance.update(
+                    producer=(row["attribution"].get("generated_by") or row["source"]),
+                    oracle_receipt={"disposition": "not_applicable"}, oracle_sha256=None, reward=None,
+                )
+            if "trace_sha256" in row:
+                if row["trace_sha256"] != json_digest(row["messages"]):
+                    raise ValueError(f"{path}: row {key} has a mismatched trace_sha256")
+                provenance["source_trace_sha256"] = row["trace_sha256"]
+            provenance["trace_sha256"] = json_digest(messages)
             saved = {
                 "messages": json.dumps(messages),
                 "tools": tools if isinstance(tools, str) or tools is None else json.dumps(tools),
@@ -735,8 +800,9 @@ def bundle(
                 "source": row.get("source"),
                 "attribution": json.dumps(row["attribution"], sort_keys=True) if "attribution" in row else None,
                 "replay_mode": row.get("replay_mode"),
+                "provenance": json.dumps(provenance, sort_keys=True),
             }
-            ids, labels = renderer.render(saved)
+            ids, labels = renderer.render({"messages": saved["messages"], "tools": saved["tools"]})
             trained = int((labels != -100).sum().item())
             if len(ids) > MAX_SFT_TOKENS or not trained:
                 raise ValueError(
@@ -808,6 +874,7 @@ def main(argv: list[str] | None = None) -> int:
         b.add_argument("--out", required=True, help="Output SFT row JSONL")
         b.add_argument("--report", required=True, help="Output JSON with accepted counts and drop reasons")
         b.add_argument("--per-item", type=int, default=2, help="Maximum distinct passing solutions per item")
+        b.add_argument("--rights", type=Path, help="Reviewed license, revision and evidence by recorded producer")
         b.add_argument("--grader", default="bwrap", help="Confined oracle replay backend (default: bwrap)")
         if command == "build":
             b.add_argument("--allow-unconfined-grader", action="store_true", help="Allow trusted local fixtures only")
@@ -838,6 +905,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in ("build", "refresh"):
         try:
             sources = {Path(path).resolve(strict=True) for path in (*args.trajectories, *args.manifest)}
+            if args.rights:
+                sources.add(args.rights.resolve(strict=True))
             output, report_path = (Path(path).resolve() for path in (args.out, args.report))
             if args.command == "refresh":
                 sources.update((REFRESH_PREREGISTRATION.resolve(), BUDGET_PREREGISTRATION.resolve()))
@@ -856,6 +925,7 @@ def main(argv: list[str] | None = None) -> int:
                 rows, report = build(
                     args.trajectories,
                     args.manifest,
+                    rights=args.rights,
                     per_item=args.per_item,
                     grader_backend=args.grader,
                     allow_unconfined_grader=args.allow_unconfined_grader,

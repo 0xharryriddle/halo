@@ -403,6 +403,39 @@ class _RecordingActor:
         return _episode()
 
 
+async def test_capture_distinguishes_initial_updated_and_cross_sync_policy():
+    actor = _RecordingActor()
+    manager = _manager_over_fake_actors(actor)
+    manager._capture_run = "run-A"
+    manager.rollout_config = dataclasses.replace(manager.rollout_config, model_name="sft")
+    producers = []
+
+    async def record(result, producer):
+        producers.append(producer)
+
+    actor.record_rollout = SimpleNamespace(remote=record)
+    manager.begin_engine_pause()
+    manager.end_engine_pause(1.0)
+    await manager.collect_rollouts(["first"])
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+
+    async def wait_across_push(**kwargs):
+        started.set()
+        await proceed.wait()
+        return RolloutResult(prompt=kwargs["prompt"], trajectory=Trajectory(done=True))
+
+    actor.run_episode = SimpleNamespace(remote=lambda **kw: asyncio.create_task(wait_across_push(**kw)))
+    task = asyncio.create_task(manager.collect_rollouts(["crossing"]))
+    await started.wait()
+    manager.begin_engine_pause()
+    manager.end_engine_pause(1.0)
+    proceed.set()
+    await task
+    await manager.collect_rollouts(["updated"])
+    assert producers == ["sft", None, "run-A#sync-1"]
+
+
 async def test_collect_rollouts_bounds_in_flight_episodes_by_max_concurrent():
     actor = _RecordingActor()
     manager = _manager_over_fake_actors(actor, num_workers=3, max_concurrent_rollouts=3)
