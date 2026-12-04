@@ -4,16 +4,22 @@ import hashlib
 from pathlib import Path
 
 ORACLE_SOURCES = (
+    "../halo/environments/sandbox/modal_sandbox.py",
+    "../halo/environments/sandbox/program_runner.py",
+    "../halo/environments/sandbox/runner_messages.py",
+    "../halo/environments/sandbox/runner_session.py",
     "accounting.py",
     "contract.py",
     "controls.py",
     "families",
+    "halo_env.py",
     "items.py",
     "oracle_provenance.py",
     "oracles.py",
     "runner.py",
     "sandbox.py",
     "selfcheck.py",
+    "stages.py",
 )
 
 

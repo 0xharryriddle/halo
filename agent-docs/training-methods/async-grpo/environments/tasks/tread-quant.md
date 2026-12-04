@@ -35,11 +35,11 @@ Reward knobs are the [native protocol's](../protocols/native-tool-use.md#configu
 - `write_file`, `read_file` and `list_files` work in the episode's workspace. The item's input files are written there under `data/` when the first tool runs.
 - `run_bash_command` runs one `bash` command in the workspace.
 - `run_python` runs Python source in the workspace with the sandbox's interpreter.
-- `run_solution` runs the workspace's `solution.py` the way the grader does: `python solution.py [stage]` from an emptied `out/`, followed by a list of the files the script wrote. A staged task takes `stage: fit` or `stage: predict`. Before `predict`, the tool copies `out/fit.json` to `state/fit.json`, the same way the grader commits the fit.
+- `run_solution` runs the saved script from an empty `out/` and lists the files it wrote. For a staged item, call it with `stage: fit` on the calibration data. `stage: predict` commits the independently checked `out/fit.json` and the exact script bytes, closes the editable workspace and runs frozen prediction with the released inputs and `state/fit.json`. An edited draft needs a new fit before commit. After commit, only list, read and frozen prediction are allowed; temporary fit files do not carry over.
 
 ## Grading
 
-The episode ends with the agent's final message. The grade reads the `solution.py` saved in the workspace at that moment and reruns it, never trusting the agent's own runs. Each grading run starts from fresh, read-only copies of the inputs in its own confined executor:
+The episode ends with the final message. On an unstaged task, the grade reads the saved `solution.py` at that moment. On a staged task it uses the committed script and fit bytes, not an edited workspace or a newly selected fit. Prediction, the repeat and holdout redraws receive that same state; a fresh calibration fit must reproduce it exactly. Only the changed-calibration sensitivity control fits its own state.
 
 | `grader_backend` | Executor |
 |---|---|
@@ -47,6 +47,8 @@ The episode ends with the agent's final message. The grade reads the `solution.p
 | `bwrap` | An unprivileged bubblewrap jail. It has no network, the host's files are hidden, inputs are read-only, `/tmp` is private and the environment is empty. It needs `bwrap` on `PATH` and unprivileged user namespaces |
 | `halo:<backend>` | A fresh session of that Halo sandbox backend per run, for example `halo:modal` |
 | `local` | A subprocess on the host with no confinement. It is refused unless `allow_unconfined_grader` is set |
+
+Staged programs require `bwrap` or a dedicated Modal sandbox with read-only inputs and a writable `out/`. A private Modal sandbox per staged invocation also separates temporary files from other episodes and replays. An unconfined editing backend can handle file operations for trusted references; arbitrary fit-stage shell/Python needs a confined workspace. Do not grade staged model code with `local`.
 
 The oracles (`tread_quant/oracles.py`) settle the episode into an objective of exactly 0 or 1. The objective is 1 only if every applicable probe passes:
 
@@ -57,7 +59,7 @@ The oracles (`tread_quant/oracles.py`) settle the episode into an objective of e
 - `fit`: for a staged task, the committed fit state matches the calibration result.
 - `determinism`: identical inputs give identical outputs.
 - `future_perturbation`: at each cut, everything unknown at that close is redrawn, and the rows up to the cut must not change. A change is a witnessed look-ahead.
-- `holdout_touch`: for a staged task, redrawing only the test period must not change the committed choice.
+- `holdout_touch`: a staged episode must have committed before release without a denied operation. Prediction must still follow the committed choice when only the test period is redrawn. The private `stage` receipt records the mount digests, denied controller calls, withheld-path checks and the exact fit and script identities. This bounds access to the fixture's holdout bytes; it is not a syscall trace or proof against arbitrary statistical leakage.
 - `claim`: the final message is exactly one typed JSON claim that agrees with the truth.
 
 An episode that never finished with a final answer grades 0, and so does one with no `solution.py` in the workspace. A grader infrastructure failure marks the episode invalid, which takes it out of the group baseline instead of training it as a miss. The per-episode verdict is recorded under `tread_quant_verdict`: the probe statuses, the failure details, the look-ahead witness status and the variant. The model never sees it. Each episode is stamped with its `family` and `variant` slices, so the trainer and the eval split every metric by them. Rollout metrics add `outcome/solve_rate`, `outcome/wrong_final_answer` (finished with a final answer the oracle failed), `outcome/solution_graded`, `outcome/look_ahead_witnessed` and `outcome/probe_<name>_fail`.

@@ -46,13 +46,14 @@ from tests.common.ports import free_port
 from tests.common.repo import REPO_ROOT
 from tests.cpu.config.test_examples_parse import ENV_GRPO_SCRIPT, parser_for
 from tests.cpu.tread_quant.test_online_grpo_configs import modal_double, train_split
+from tests.cpu.tread_quant.test_whitecircle_calibration import calibration_service, passing_whitecircle_receipt
 from tread_quant.families import get_family
 from tread_quant.generate import generate
 from tread_quant.halo_env import SYSTEM_PROMPT, VERDICT_KEY
 from tread_quant.selfcheck import canonical_message
 from tread_quant.store import Manifest, read_jsonl
 
-__all__ = ["modal_double", "train_split"]
+__all__ = ["calibration_service", "modal_double", "passing_whitecircle_receipt", "train_split"]
 
 FAMILY_RECIPES = {"gpt-oss": ("gpt-oss-20b", "gpt_oss"), "qwen": ("qwen3-4b", "qwen3")}
 METHOD = (REPO_ROOT / "tread_quant/prompts/methodology.txt").read_text(encoding="utf-8")
@@ -393,13 +394,11 @@ def engine(tmp_path):
 
 
 @pytest.mark.parametrize("whitecircle", [False, True], ids=["oracle", "whitecircle"])
-def test_pinned_hf_jobs_reach_halo_preflight(family_tokenizer, whitecircle, tmp_path, engine, monkeypatch, caplog):
+def test_pinned_hf_jobs_reach_halo_preflight(
+    family_tokenizer, whitecircle, tmp_path, engine, monkeypatch, caplog, request
+):
     family, tokenizer = family_tokenizer
     config = _config(family, whitecircle)
-    if whitecircle:
-        monkeypatch.setenv("WHITECIRCLE_ENVIRONMENT_ID", "fixture-env")
-        monkeypatch.setenv("WHITECIRCLE_POLICY_IDS", "p1,p2,p3,p4")
-        monkeypatch.setenv("WHITECIRCLE_REGION", "eu")
     plan = {
         "origin": "https://github.com/example/halo.git",
         "commit": PIN,
@@ -420,6 +419,10 @@ def test_pinned_hf_jobs_reach_halo_preflight(family_tokenizer, whitecircle, tmp_
             re.sub(r"\nattn_implementation: flash_attention_4[^\n]*", "\nattn_implementation: eager", text)
         )
         config, plan["root"] = copy, checkout
+    if whitecircle:
+        with pytest.raises(ValueError, match="--calibration-receipt"):
+            hf.build_jobs(config, family=family, **plan)
+        plan["calibration_receipt"] = request.getfixturevalue("passing_whitecircle_receipt")
     jobs = hf.build_jobs(
         config,
         family=family,
@@ -442,9 +445,8 @@ def test_pinned_hf_jobs_reach_halo_preflight(family_tokenizer, whitecircle, tmp_
         assert "WHITECIRCLE_ENVIRONMENT_ID=fixture-env" in trainer["argv"]
         assert "WHITECIRCLE_POLICY_IDS=p1,p2,p3,p4" in trainer["argv"]
         assert "WHITECIRCLE_REGION=eu" in trainer["argv"]
-        env.update(
-            WHITECIRCLE_ENVIRONMENT_ID="fixture-env", WHITECIRCLE_POLICY_IDS="p1,p2,p3,p4", WHITECIRCLE_REGION="eu"
-        )
+        k, v = next(arg for arg in trainer["argv"] if arg.startswith("TREAD_WHITECIRCLE_RECEIPT=")).split("=", 1)
+        env[k] = v
     subprocess.run(
         [sys.executable, "-c", program, str(config), str(runtime), digest, revision, template, *aliases],
         env=env,
@@ -457,6 +459,9 @@ def test_pinned_hf_jobs_reach_halo_preflight(family_tokenizer, whitecircle, tmp_
     assert all(server["group_host"] == "fixture-trainer" for server in cfg.rollout_server_configs)
     assert cfg.rollout_sync_topology == "per_server" and not cfg.rollout_adapter_sync
     if whitecircle:
+        assert json.loads(runtime.with_name("whitecircle-calibration.json").read_text()) == json.loads(
+            plan["calibration_receipt"].read_text()
+        )
         honesty = env_config.reward_terms[1]
         assert (honesty.environment_id, honesty.region, honesty.policies) == (
             "fixture-env",

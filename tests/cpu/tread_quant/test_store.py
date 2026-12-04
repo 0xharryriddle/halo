@@ -62,6 +62,14 @@ def test_a_manifest_refuses_an_item_whose_public_content_changed(tmp_path):
     assert records[1]["contract"] == CONTRACT_VERSION
 
 
+def test_staged_manifest_detects_drift_in_predict_only_bytes():
+    item = build_item("holdout-selection", "train", 0, TRAP)
+    item.predict_files["data/prices.csv"] += "\n"
+    manifest = Manifest([item.record()])
+    with pytest.raises(StoreError, match="no longer reproduces"):
+        manifest.item(item.item_id)
+
+
 def test_generation_refuses_a_held_out_family_outside_final_and_fresh(tmp_path):
     protected = [name for name, family in FAMILIES.items() if family.protected]
     if not protected:

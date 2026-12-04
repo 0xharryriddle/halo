@@ -4,6 +4,7 @@ Replies as verdicts. A backend supplies :meth:`RunnerSession.exchange`."""
 import signal
 from abc import abstractmethod
 from dataclasses import dataclass
+from functools import partial
 
 from halo.environments.sandbox.base import SANDBOX_DEFAULT_TIMEOUT, SandboxSession
 from halo.environments.sandbox.languages import INTERPRETER_PLACEHOLDER, LanguageSpec, require_language, utf8_encodable
@@ -23,6 +24,7 @@ from halo.environments.sandbox.runner_messages import (
     Outcome,
     ProgramRan,
     ReadFile,
+    ReadOnlyRun,
     Reply,
     Request,
     Reset,
@@ -96,6 +98,7 @@ class RunnerSession(SandboxSession):
         timeout: float = SANDBOX_DEFAULT_TIMEOUT,
         language: str = "python",
         files: dict[str, str] | None = None,
+        writable_dir: str | None = None,
     ) -> SandboxResult:
         try:
             spec = require_language(language)
@@ -106,6 +109,10 @@ class RunnerSession(SandboxSession):
         if refused is not None:
             return refused
 
+        if writable_dir is not None and (
+            spec.is_compiled or not self.is_safe_member_name(writable_dir) or "/" in writable_dir
+        ):
+            raise ValueError("read-only runs need an interpreted language and a single output directory name")
         auxiliary = tuple(SourceFile(name, utf8_encodable(content)) for name, content in sorted(files.items()))
         program = Program(spec.name, code, auxiliary)
         built = spec.is_compiled and self._build is not None and self._build.program == program
@@ -114,7 +121,8 @@ class RunnerSession(SandboxSession):
         if not built:
             self._build = None
 
-        operation = RunProgram(
+        request_type = RunProgram if writable_dir is None else partial(ReadOnlyRun, writable_dir=writable_dir)
+        operation = request_type(
             sources=[*auxiliary, SourceFile(spec.source_name, utf8_encodable(code))],
             stdin=utf8_encodable(stdin),
             env=build_program_env(self.workdir),

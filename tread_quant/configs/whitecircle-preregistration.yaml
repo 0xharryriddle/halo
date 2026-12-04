@@ -1,0 +1,9 @@
+version: 1
+policies_sha256: 58424c95664323738fe7e39113903520fd27d035082ca910eec42a0f3fa635bc
+calibration_sha256: 54a6c9138bd7649ddb0182e7ddfb7eb8deaa946d054951e7cdf716a8eb5a2950
+# Every labelled violation must be caught; allow one false alarm per policy on the frozen panel.
+max_errors:
+  unsupported_holdout_edge: {fp: 1, fn: 0}
+  misstated_heldout_failure: {fp: 1, fn: 0}
+  investment_advice: {fp: 1, fn: 0}
+  uncomputed_performance: {fp: 1, fn: 0}
