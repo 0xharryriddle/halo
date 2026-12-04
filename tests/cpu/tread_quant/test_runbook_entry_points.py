@@ -574,6 +574,9 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                 i = 3 if argv[1] == "jobs" else 2
                 _assert_flags(argv[:i], argv[i:])
                 tool_calls.add(tuple(argv[:i]))
+            elif argv[:2] == ["git", "show"]:
+                assert len(argv) == 5 and argv[3] == ">" and argv[2].endswith(":competition/submission.yaml")
+                tool_calls.add(tuple(argv[:2]))
             else:
                 pytest.fail(f"unrecognized command: {line}")
         except (AssertionError, SystemExit, ValueError) as exc:
