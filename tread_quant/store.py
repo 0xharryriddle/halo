@@ -18,8 +18,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from tread_quant.families import get_family
-from tread_quant.items import CONTRACT_VERSION, DEV, FINAL, FRESH, SPLITS, TRAIN, Item
+from tread_quant.families import FAMILIES, get_family
+from tread_quant.items import CONTRACT_VERSION, DEV, FINAL, FRESH, SPLITS, TRAIN, Item, _digest_id
 
 SEED_BYTES = 7  # 56-bit world seeds: far from any collision at the item counts used, and exact in JSON readers
 
@@ -47,6 +47,25 @@ def build_item(family_name: str, split: str, index: int, variant: str, salt: str
 
 class StoreError(ValueError):
     pass
+
+
+def require_split_identity(record: dict[str, Any], split: str) -> dict[str, Any]:
+    """Check the manifest's split, world coordinates and both derived IDs without building the world."""
+    if not isinstance(record, dict) or record.get("split") != split:
+        raise StoreError(f"expected a {split} manifest record")
+    family, variant, seed = record.get("family"), record.get("variant"), record.get("seed")
+    if (
+        not isinstance(family, str)
+        or family not in FAMILIES
+        or variant not in FAMILIES[family].variants
+        or type(seed) is not int
+        or seed < 0
+    ):
+        raise StoreError(f"invalid family, variant or seed for {split} manifest record {record.get('item_id')!r}")
+    item_id = _digest_id("tq", family, split, seed, variant)
+    if record.get("item_id") != item_id or record.get("pair_id") != _digest_id("tqp", family, split, seed):
+        raise StoreError(f"item or pair ID disagrees with {split} manifest identity for {record.get('item_id')!r}")
+    return record
 
 
 class Manifest:
@@ -159,6 +178,7 @@ __all__ = [
     "allowed",
     "build_item",
     "read_jsonl",
+    "require_split_identity",
     "world_seed",
     "write_jsonl",
 ]

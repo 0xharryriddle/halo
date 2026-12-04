@@ -32,6 +32,7 @@ EVAL_SCRIPT = "scripts/environments/inference/eval_env.py"
 EXTRA_BODY_VARIABLE = "HALO_EVAL_EXTRA_BODY"
 SEEDS = (0, 1, 2)
 FAMILIES = ("gpt-oss", "qwen")
+MATRIX_SPLITS = ("dev", "final")
 VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0"
 BASE_REVISIONS = {
     "openai/gpt-oss-20b": "6cee5e81ee83917806bbde320786a8fb61efebee",
@@ -233,9 +234,10 @@ def build_eval_run(
     interpreter: str = "python",
     keep_reasoning: bool = False,
 ) -> dict:
-    if split not in ("dev", "final") or max_workers < 1 or sandbox not in ("bubblewrap", "modal"):
-        raise ValueError("use split dev/final, positive worker count and a confined bubblewrap or modal sandbox")
-    trajectory = output / f"seed-{seed}.jsonl"
+    if split not in ("dev", "final", "fresh") or max_workers < 1 or sandbox not in ("bubblewrap", "modal"):
+        raise ValueError("use split dev/final/fresh, positive worker count and a confined bubblewrap or modal sandbox")
+    prefix = "fresh-" if split == "fresh" else ""
+    trajectory = output / f"{prefix}seed-{seed}.jsonl"
     kwargs = eval_env_kwargs(family, manifest, sandbox)
     argv = [interpreter]
     if prompt is not None:
@@ -311,6 +313,8 @@ def build_matrix(
     hf_home: Path | None = None,
     vllm_bin: str = "vllm",
 ) -> dict:
+    if split not in MATRIX_SPLITS:
+        raise ValueError("matrix split must be dev or final")
     root = root.resolve()
     output = output.resolve()
     cache = hf_home.resolve() if hf_home else output / "hf"
@@ -566,7 +570,8 @@ def validate_matrix(plan: dict, root: Path) -> None:
     """Refuse drift in the executable plan, including eval flags that could override the shared contract."""
     expected_arms = ("raw-base", "prompted-base", "trained")
     if (
-        tuple(arm["name"] for arm in plan["arms"]) != expected_arms
+        plan["split"] not in MATRIX_SPLITS
+        or tuple(arm["name"] for arm in plan["arms"]) != expected_arms
         or tuple(server["name"] for server in plan["servers"]) != expected_arms
         or plan["seeds"] != list(SEEDS)
         or plan["contract"] != build_eval_contract(plan["family"])
@@ -701,9 +706,7 @@ def main() -> None:
         "--allow-prompt-override", action="store_true", help="Allow and record a non-frozen methodology prompt"
     )
     parser.add_argument("--output", required=True, type=Path, help="New directory outside the checkout")
-    parser.add_argument(
-        "--split", choices=("dev", "final"), required=True, help="Split matching the rows and manifest"
-    )
+    parser.add_argument("--split", choices=MATRIX_SPLITS, required=True, help="Split matching the rows and manifest")
     parser.add_argument("--port", type=int, default=8000, help="Loopback port reused across arms")
     parser.add_argument("--tp", type=int, default=1, help="Tensor parallel size for each server")
     parser.add_argument("--max-workers", type=int, default=4, help="Maximum concurrent eval episodes")

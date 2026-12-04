@@ -1,6 +1,6 @@
 # Tread-Quant training runbook
 
-**Runtime is paused.** The owner has authorized static review only. The commands below describe future runs; none establishes a result or authorizes execution. Once runtime work is approved, use Qwen (`ft-hf`) first at each stage. GPT-OSS (`ft-gpt-oss`, the hero) must qualify on its own; do not hold Qwen for a hero-only failure or reuse either track's evidence for the other. A shared oracle or confinement failure blocks both. Brev is paused.
+**Live training and evaluation are paused.** Local CPU fixture checks do not qualify the pinned images or authorize a model run. The commands below describe future runs. Once authorized, use Qwen (`ft-hf`) first at each stage. GPT-OSS (`ft-gpt-oss`, the hero) must qualify on its own; do not hold Qwen for a hero-only failure or reuse either track's evidence for the other. A shared oracle or confinement failure blocks both. Brev is paused.
 
 Run approved commands from the checkout root in the pinned Halo image with the root on `PYTHONPATH`. Put outputs under `$HALO_SCRATCH` on a verified large volume. Check disk, RAM, GPU/NVLink health and confinement before reserving hardware. GPU layouts below are proposed, not measured capacity. Each billed job needs an approved account, quota, hard cap and protected final/rehearsal reserve. Use existing private CLI sessions and scoped secrets from the owner's out-of-tree source; never copy keys into the checkout, image, artifacts or logs. A login, credit grant or local commit does not authorize spend, a push or publication.
 
@@ -10,10 +10,10 @@ Use `OSS_REV=6cee5e81ee83917806bbde320786a8fb61efebee` (`openai/gpt-oss-20b`) an
 
 ## 0. Oracle calibration receipt
 
-`work` at `c48a7fab` and `ft-hf` at `f00152b9` are implementation starting refs, **not verified revisions**. An older calibration receipt does not cover the current grader. After the owner authorizes CPU verification:
+The [calibration plan](configs/calibration-plan.json) was frozen in `794c20ee` and shared on `ft-hf` through `3774e1c0`. These are plan references, **not verified track revisions**. For each track's separately authorized verification:
 
-1. Before running admission or inspecting any outcome, regenerate the tracked [calibration plan](configs/calibration-plan.json) with `python -m tread_quant.calibration plan --out tread_quant/configs/calibration-plan.json`. Freeze it in one commit. Merge that commit into both track branches with identical plan bytes and their own manifests. Do not regenerate the plan separately on each branch.
-2. Check out each resulting full SHA cleanly in the pinned image. Create a separate `$HALO_SCRATCH/calibration` output directory for each checkout. Run the calibration below against its committed plan. The `final` **label** on the protected-family command only makes those families available: `--salt oracle-calibration` selects separate, unscored worlds. Never substitute scored final indices without that salt or use `fresh` for calibration.
+1. Check out the approved full track SHA cleanly. Verify the committed plan is byte-identical to the freeze (`git diff --quiet 794c20ee HEAD -- tread_quant/configs/calibration-plan.json`) and that the grader matches its oracle digest. Stop on drift; do not regenerate the plan.
+2. In the pinned image, create a separate `$HALO_SCRATCH/calibration` output directory for each checkout. Run the calibration below against its committed plan. The `final` **label** on the protected-family command only makes those families available: `--salt oracle-calibration` selects separate, unscored worlds. Never substitute scored final indices without that salt or use `fresh` for calibration.
 3. Retain each checkout SHA, plan and oracle digests, admission logs, coverage and receipt. A `block` stops work; preserve the failure and let the owner review the fix, rather than revising the plan to match observed results. Regenerate stale **train/dev** staged manifests under the new contract. Complete the approved exact-SHA CPU tests, confinement/format checks and both baseline fixture paths from clean checkouts. T13 oracle review and T76 owner sign-off name the resulting verified SHAs and track scopes. A static check, calendar deadline or prepared command does not pass the Implementation Complete Gate.
 
 No GPU, teacher calls or training data collection before the applicable gates and owner approvals. The first approved live serve still has to establish confinement, [serving parity](#train-only-headroom-pilot) and matched dev headroom before fitting.
@@ -383,7 +383,7 @@ python -m scripts.tread.weight_space_merge select --run "$BLENDS/run.json" --scr
 
 Generate final once into an empty `$FINAL_DATA` using the [locked composition](configs/final-split.yaml). Retain `final.summary.json` and `final.admission.jsonl` with the attempts, drops and both variants. A missed target at the cap stops generation; never shift the start or raise the cap. After freeze, the auditor chooses a new private `$FRESH_SALT`; the separate empty `$FRESH_DATA` rehearsal admits one pair per family. Never publish the salt. Run the overlap check for each selected training corpus with its actual `$RESEARCH_ROWS`, `$TRACK_REPLAY_JSONL` and `EXTRA_TRAIN_ROWS` (a Bash array of every additional train manifest and offline/refresh row file used). Stop on overlap; a pre-fit check could not cover these sealed bundles.
 
-The fresh commands below generate, admit and check overlap; they do not score a model. The [one-model scorer](../scripts/tread/score_model.py) checks for `final` in the manifest, and the [matrix](../scripts/tread/eval_matrix.py) accepts only `dev` or `final`. Do not relabel a fresh bundle or report an admission as a fresh score. Fresh scoring needs a separately verified, permitted route.
+The fresh generation, admission and overlap checks below do not score a model. Only the [one-model scorer](../scripts/tread/score_model.py) takes `--split fresh`; the matrix and preregistered primary analysis do not. Keep the auditor's bundle separate. Never rename final data or report an admission receipt as a fresh score.
 
 ```bash
 python -m tread_quant.generate --split final --plan tread_quant/configs/final-split.yaml --out "$FINAL_DATA" --admit --jobs 8 --backend bwrap
@@ -420,6 +420,12 @@ bash scripts/tread/score_model.sh --track ft-gpt-oss --model "$OSS_BASE" --eval-
 bash scripts/tread/score_model.sh --track ft-gpt-oss --model "$OSS_SELECTED_EXPORT" --eval-data "$FINAL_DATA" --seed "$SEED" --out "$HALO_SCRATCH/oss-tuned-$SEED" --offline --engine docker
 bash scripts/tread/score_model.sh --track ft-hf --model "$QWEN_BASE" --eval-data "$FINAL_DATA" --seed "$SEED" --out "$HALO_SCRATCH/qwen-base-$SEED" --offline --engine docker
 bash scripts/tread/score_model.sh --track ft-hf --model "$QWEN_SELECTED_EXPORT" --eval-data "$FINAL_DATA" --seed "$SEED" --out "$HALO_SCRATCH/qwen-tuned-$SEED" --offline --engine docker
+```
+
+**Auditor-fresh score, after freeze and separate authorization.** Use only the auditor-supplied `fresh.jsonl` and `fresh.manifest.jsonl`. Set `$SCORED_MODEL` to the local frozen checkpoint for `$TRACK` and `$FRESH_OUT` to a new private directory for that checkpoint and seed. The command writes a separate one-line score, `fresh-seed-N.score.json`, `fresh-seed-N.summary.json`, `fresh-seed-N.jsonl` and an `eval-plan.json` receipt labelled `fresh`. Report these separately from the final headline; never use them for development or checkpoint selection.
+
+```bash
+bash scripts/tread/score_model.sh --track "$TRACK" --model "$SCORED_MODEL" --split fresh --eval-data "$FRESH_DATA/fresh.jsonl" --seed "$SEED" --out "$FRESH_OUT" --offline --engine docker
 ```
 
 **Clean-checkout retrain rehearsal — disconnected, one frozen training stage at a time.** Stage and verify the original input hashes, exact trainer image and GPU topology first. `$RETRAIN_SOURCE` is the actual SFT YAML, `refresh-config` output, offline GRPO YAML, or the original Modal training `launch.json`. `$RECIPE_SHA256` is the hash of the input **YAML** frozen at fit time, not the hash of `launch.json`. Restore the original paths (including `/outputs` mounts), and set `HF_HUB_CACHE` to the staged Hub cache. The YAML-only path uses the runbook's single trainer GPU. For a local offline-GRPO fit that used the stock recipe plus a CLI base override, append `--warm-start "$SFT_EXPORT"` to both commands, using the exact export the fit consumed. For a later offline round use its actual starting export. A generated refresh YAML already names its warm start. `tread_export.json` verifies the track and upstream revision; it is **not** a training recipe or a hash of the exported weights.
