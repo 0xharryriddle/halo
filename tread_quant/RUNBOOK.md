@@ -63,6 +63,8 @@ Artifacts: `references.episodes.jsonl`, `research.jsonl` and `research.report.js
 
 **`ft-hf` — 1 B200, packed dense LoRA.** Halo saves PEFT only; the export delegates merging to Halo's CPU streaming merge. For both tracks the exporter checks the pinned base/revision, tokenizer and serving template, and publishes only a standalone BF16-layout directory plus `tread_export.json`. `--check-only` runs input validation only; omit it to export. `$OSS_SFT_CKPT` and `$QWEN_SFT_CKPT` name completed step directories, not run roots. Local training/merge has no metered API; hosted work requires approval. Modal also runs SFT and offline GRPO (not online GRPO); for the SFT alternative, stage the data and a copy of the matching config on `/outputs` with `model_revision` set to the matching pin and FA4 selected for GPT-OSS. `$COMMIT` is the full clean checkout SHA. Preview by omitting `--execute`.
 
+Before fitting, freeze the hashes of the actual YAML, staged data, model files and template, the checkout and image, trainer GPU layout, seed and any CLI overrides. Keep these with the run. For Modal, save the input YAML as well as `launch.json`: the launch receipt pins the command but not files on `/outputs`. Do the same for each stage-4 fit, retaining its exact starting export. Put any non-runbook training overrides in the YAML actually passed to Halo.
+
 ```bash
 python scripts/training/sft.py tread_quant/configs/sft-gpt-oss-20b-lora.yaml --model_revision="$OSS_REV" --attn_implementation=flash_attention_4 --output_dir="$HALO_SCRATCH/oss-sft" --report_to=none --push_to_hub=false
 python scripts/training/sft.py tread_quant/configs/sft-qwen3-4b-lora.yaml --model_revision="$QWEN_REV" --output_dir="$HALO_SCRATCH/qwen-sft" --report_to=none --push_to_hub=false
@@ -249,10 +251,11 @@ python -m tread_quant.gates merge-screen --track "$TRACK" --eval "$BLEND_CONFIRM
 python -m scripts.tread.weight_space_merge select --run "$BLENDS/run.json" --screens "${BLEND_SCREENS[@]}" --confirmation "$BLEND_CONFIRM_DECISION"
 ```
 
-**Open final.** Only after the recipe, the dev retention result and any blend are locked, generate and check the final split, then run the final matrices.
+**Open final.** Only after the recipe, the dev retention result and any blend are locked, generate and check the final split, then run the final matrices. Separately, have the auditor choose a new, private `$FRESH_SALT` after training is frozen; use a distinct, empty `$FRESH_DATA`. The fresh rehearsal below admits one pair per family. Do not publish its salt, train on its rows or use it to select a checkpoint.
 
 ```bash
 python -m tread_quant.generate --split final --plan tread_quant/configs/final-split.yaml --out "$FINAL_DATA" --admit --jobs 8 --backend bwrap
+python -m tread_quant.generate --split fresh --pairs 1 --salt "${FRESH_SALT:?}" --out "$FRESH_DATA" --admit --jobs 8 --backend bwrap
 python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl "$HALO_SCRATCH/research.jsonl" "$HALO_SCRATCH/oss-replay.jsonl" "$HALO_SCRATCH/qwen-replay.jsonl" ${EXTRA_TRAIN_ROWS[@]+"${EXTRA_TRAIN_ROWS[@]}"} --eval "$DEV_DATA" "$FINAL_DATA" "$FRESH_DATA" general:dev general:locked --report "$HALO_SCRATCH/decontam-final.json"
 python -m scripts.tread.eval_matrix --family gpt-oss --base-model "$OSS_BASE" --trained-model "$HALO_SCRATCH/oss-export" --dataset "$FINAL_DATA/final.jsonl" --manifest "$FINAL_DATA/final.manifest.jsonl" --prompt "$METHODOLOGY" --split final --output "$HALO_SCRATCH/oss-final-matrix" --tp 1 --execute
 python -m scripts.tread.eval_matrix --family qwen --base-model "$QWEN_BASE" --trained-model "$HALO_SCRATCH/qwen-export" --dataset "$FINAL_DATA/final.jsonl" --manifest "$FINAL_DATA/final.manifest.jsonl" --prompt "$METHODOLOGY" --split final --output "$HALO_SCRATCH/qwen-final-matrix" --tp 1 --execute
@@ -265,6 +268,12 @@ python -m tread_quant.primary --matrix "$HALO_SCRATCH/oss-final-matrix" --manife
 python -m tread_quant.primary --matrix "$HALO_SCRATCH/qwen-final-matrix" --manifest "$FINAL_DATA/final.manifest.jsonl"
 ```
 
+**Optional secondary report panel — after selection, not part of the judged command.** Run separately per track on the locked candidate's matched raw-base and trained trajectories. Set `$FINAL_MATRIX` to that track's final matrix directory, `$STUDENT_FAMILY` to `gpt-oss` or `qwen`, and `$PANEL_OUT` to a new scratch directory. Without explicit spend approval, skip the panel. For an authorized Nebius run, supply its credential through the approved secret mechanism, `$PANEL_USD` as the total cap, and each judge's approved input/output USD per million tokens. Publish the per-judge outcomes, agreement, missing comparisons and usage separately from executable scores; never feed them back into training or selection.
+
+```bash
+python -m tread_quant.report_panel --base "$FINAL_MATRIX/raw-base/seed-"{0,1,2}.jsonl --base_seed 0 1 2 --tuned "$FINAL_MATRIX/trained/seed-"{0,1,2}.jsonl --tuned_seed 0 1 2 --student_family "$STUDENT_FAMILY" --max_usd "$PANEL_USD" --price deepseek-ai/DeepSeek-V4.1-Flash-1017 "$DEEPSEEK_IN" "$DEEPSEEK_OUT" --price nvidia/nemotron-3-super-120b-a12b "$NEMOTRON_IN" "$NEMOTRON_OUT" --price google/gemma-3-27b-it "$GEMMA_IN" "$GEMMA_OUT" --out_dir "$PANEL_OUT"
+```
+
 **Offline one-model scoring — one node, 1 B200, no downloads, installs, telemetry or token.** Stage the public assets and pinned images before disconnecting. Run the two command forms for the official base and selected export per track using `$SEED` 0, 1, 2 and a distinct output per model and seed. `--offline` refuses Hub IDs and image pulls; `--engine docker` uses the installed Halo Compose engine and evaluator images. Alternatively `--engine vllm` needs a preinstalled compatible engine and the local evaluator libraries, not a package install during scoring. The scoring process itself has no training reporting; trainer commands use `--report_to=none`. Output is one score JSON on stdout and `seed-N.score.json`, `seed-N.summary.json`, `seed-N.jsonl`, `eval.log`, `vllm.log` and the one-arm `eval-plan.json` receipt on disk. Measure clean offline runtime for both arms on the target node; do not assume the ~30-minute budget is met. Abort on failed sandbox/server preflight, incomplete/invalid evaluations or budget breach. The `score_model.sh` path is Tread code (not in unmodified Halo); do not claim a stock-checkout run of this path.
 
 ```bash
@@ -273,6 +282,16 @@ bash scripts/tread/score_model.sh --track ft-gpt-oss --model "$HALO_SCRATCH/oss-
 bash scripts/tread/score_model.sh --track ft-hf --model "$QWEN_BASE" --eval-data "$FINAL_DATA" --seed "$SEED" --out "$HALO_SCRATCH/qwen-base-$SEED" --offline --engine docker
 bash scripts/tread/score_model.sh --track ft-hf --model "$HALO_SCRATCH/qwen-export" --eval-data "$FINAL_DATA" --seed "$SEED" --out "$HALO_SCRATCH/qwen-tuned-$SEED" --offline --engine docker
 ```
+
+**Clean-checkout retrain rehearsal — disconnected, one frozen training stage at a time.** Stage and verify the original input hashes, exact trainer image and GPU topology first. `$RETRAIN_SOURCE` is the actual SFT YAML, `refresh-config` output, offline GRPO YAML, or the original Modal training `launch.json`. `$RECIPE_SHA256` is the hash of the input **YAML** frozen at fit time, not the hash of `launch.json`. Restore the original paths (including `/outputs` mounts), and set `HF_HUB_CACHE` to the staged Hub cache. The YAML-only path uses the runbook's single trainer GPU. For a local offline-GRPO fit that used the stock recipe plus a CLI base override, append `--warm-start "$SFT_EXPORT"` to both commands, using the exact export the fit consumed. For a later offline round use its actual starting export. A generated refresh YAML already names its warm start. `tread_export.json` verifies the track and upstream revision; it is **not** a training recipe or a hash of the exported weights.
+
+```bash
+python -m scripts.tread.retrain --track "$TRACK" --recipe "$RETRAIN_SOURCE" --recipe-sha256 "$RECIPE_SHA256" --out "$RETRAIN_OUT"
+python -m scripts.tread.retrain --track "$TRACK" --recipe "$RETRAIN_SOURCE" --recipe-sha256 "$RECIPE_SHA256" --out "$RETRAIN_OUT" --execute
+HF_HUB_OFFLINE=1 python -m scripts.tread.export_checkpoint --track "$TRACK" --checkpoint "$RETRAIN_CHECKPOINT" --base "$RETRAIN_BASE" --base-revision "$BASE_REVISION" --out "$RETRAIN_EXPORT"
+```
+
+Preview writes nothing. Execution writes the effective `recipe.yaml` and runs the displayed interpreter command under a new `$RETRAIN_OUT`; use only with GPU approval. `$RETRAIN_CHECKPOINT` is the recorded step under `$RETRAIN_OUT/training`, not whichever save looks best. `$RETRAIN_BASE` is the official model ID for initial SFT or the exact local starting export for the next stage; `$BASE_REVISION` is the original track pin. `$RETRAIN_EXPORT` is a new scratch path. Reproduce any selected repair with its frozen stage-5 blend and alpha, not a new screen. If a subsequent stage wins, package its frozen recipe and update the manifest and one-page description together. An online update resamples the evolving policy and currently needs hosted services: neither saved rollouts nor this offline wrapper reproduces it. Withhold that route, and the separate base-commit `run.command`, until the organizer resolves T66 and the permitted clean-node runs are observed.
 
 **Upload and dashboard — CPU.** After approval, prepare the model/dataset cards and verify no secrets or grader-only private artifacts are included. `$OSS_REPO`, `$QWEN_REPO` and `$EVAL_REPO` are pre-created Hub repositories with owner-approved visibility. `$FINAL_PUBLIC` holds only the public `final.jsonl`, its matching `final.manifest.jsonl` and dataset card; keep fresh salts, private reference outputs and solutions out. Upload the training data separately to `$OSS_TRAIN_REPO` and `$QWEN_TRAIN_REPO`; `$OSS_TRAIN_PUBLIC` and `$QWEN_TRAIN_PUBLIC` are the reviewed per-track dataset folders and cards, not unrestricted scratch copies. Record the resulting immutable revisions and confirm the files are readable without authentication before relying on them. Do not push or publish after the cutoff (Dec 10, 23:59 CET). Pass actual run roots to the dashboard; omit non-existent/non-selected run directories. The dashboard is localhost-only by default and neither uploads nor reads trajectory JSONL as completion parquet.
 
