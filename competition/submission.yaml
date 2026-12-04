@@ -54,7 +54,7 @@ base_commit: "3a2f14edf675a35eb8330a781918df6909521524"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
+  command: ""       # T66: unmodified base_commit lacks the Tread scorer; no approved alternative command/ref yet.
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
@@ -104,12 +104,12 @@ optimization:
 finetune:
   checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
+  recipe: "tread_quant/configs/sft-gpt-oss-20b-lora.yaml"  # Prepared warm start; update with the selected fit before release.
+  command: 'python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/sft-gpt-oss-20b-lora.yaml --out "${HALO_SCRATCH:?}/oss-retrain" --execute'
   dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
+  dataset_code: "tread_quant/traces.py"  # Builds and bundles the supervised training corpus.
   generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_command: 'bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker'
   eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup

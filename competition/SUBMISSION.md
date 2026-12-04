@@ -15,20 +15,25 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+Tread-Quant trains on research-code trajectories checked against a local executable grader. `tread_quant/generate.py` builds the research tasks; `tread_quant/traces.py` filters the trajectories and bundles the supervised corpus with replay data.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+No training result or selected checkpoint is recorded.
 
 ## How to reproduce
 
+The manifest's training command is prepared for the supervised warm start, not a claim that it won. Stage its frozen corpus and pinned base in the Halo training image. `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
+
 ```bash
-# the one command from run.command in submission.yaml
+python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/sft-gpt-oss-20b-lora.yaml --out "${HALO_SCRATCH:?}/oss-retrain" --execute
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+On the submitted checkout, set `MODEL` to the staged official base or selected standalone model, `FINAL_DATA` to the frozen final bundle, `SEED` to the sampling seed and `SCORE_OUT` to a new scratch directory. Stage the engine and evaluator images before disconnecting.
+
+```bash
+bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
+```
 
 ## What it builds on
 
@@ -36,7 +41,7 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+`run.command` is withheld: the unmodified base commit has neither this scoring script nor the Tread environment. Scoring both models from submitted code does not establish that the same command runs on both code refs. No organizer-approved alternative or clean-node rehearsal is recorded.
 
 ## Acknowledgment
 
