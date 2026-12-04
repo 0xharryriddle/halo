@@ -15,7 +15,7 @@ from tread_quant.runner import LocalExecutor
 
 pytestmark = pytest.mark.cpu
 
-REFERENCE = '''import csv
+REFERENCE = """import csv
 import json
 from pathlib import Path
 
@@ -34,7 +34,7 @@ with open("data/returns.csv") as source, open("out/positions.csv", "w") as posit
         if nav <= 0:
             break
 Path("out/results.json").write_text(json.dumps({"terminal_nav": nav}))
-'''
+"""
 
 
 class Insolvency(Family):
@@ -59,7 +59,9 @@ class Insolvency(Family):
                 "grids through that close, and report terminal_nav with status insolvent."
             ),
             files=files,
-            output=OutputSpec(GridSpec("date", dates[:2], ("A",)), ledger_spec(dates[:2]), kinds, kinds, ("insolvent",)),
+            output=OutputSpec(
+                GridSpec("date", dates[:2], ("A",)), ledger_spec(dates[:2]), kinds, kinds, ("insolvent",)
+            ),
             truth=Truth(
                 metrics,
                 "insolvent",
@@ -100,9 +102,7 @@ def test_graded_ledger_ends_at_insolvency(seed):
 
 
 def test_unknown_held_return_after_insolvency_is_never_accrued():
-    book = ledger(
-        np.array([[1.0], [1.0], [1.0]]), np.array([[np.nan], [-1.0], [np.nan]]), stop_at_insolvency=True
-    )
+    book = ledger(np.array([[1.0], [1.0], [1.0]]), np.array([[np.nan], [-1.0], [np.nan]]), stop_at_insolvency=True)
     np.testing.assert_array_equal(book, [[0.0, 0.0, 0.0, 1.0], [-1.0, 0.0, -1.0, 0.0]])
 
 

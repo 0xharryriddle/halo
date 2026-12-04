@@ -14,13 +14,13 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import numpy as np
 
 # A plain decimal or scientific number. ``float()`` alone would also take "nan", "inf" and "1_000".
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
-_INTEGER = re.compile(r"[+-]?[0-9]+")
 _FENCED = re.compile(r"```(?:json)?[ \t]*\n(.*)\n[ \t]*```", re.DOTALL)
 
 LEDGER_COLUMNS = ("gross_return", "fees", "net_return", "nav")
@@ -91,9 +91,15 @@ def parse_grid(text: str | None, spec: GridSpec, name: str) -> np.ndarray:
             raise ContractError(f"{name}: row {i + 1} is keyed {row[0]!r}, expected {key!r} (same order as the data)")
         for j, cell in enumerate(row[1:]):
             where = f"{name} row {key} column {spec.columns[j]}"
-            if spec.integer and not _INTEGER.fullmatch(cell):
-                raise ContractError(f"{where}: {cell!r} is not an integer")
-            values[i, j] = parse_number(cell, where)
+            number = parse_number(cell, where)
+            if spec.integer:
+                try:
+                    value = Decimal(cell)
+                except InvalidOperation:
+                    raise ContractError(f"{where}: {cell!r} is not an integer") from None
+                if value != value.to_integral_value():
+                    raise ContractError(f"{where}: {cell!r} is not an integer")
+            values[i, j] = number
     return values
 
 
@@ -114,24 +120,34 @@ def parse_json_object(text: str | None, name: str) -> dict[str, Any]:
     if text is None:
         raise ContractError(f"{name} was not written")
     try:
-        value = json.loads(text, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_constant)
+        value = json.loads(
+            text, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_constant, parse_float=Decimal
+        )
     except json.JSONDecodeError as exc:
         raise ContractError(f"{name} is not valid JSON: {exc.msg} at position {exc.pos}") from None
+    except ContractError:
+        raise
+    except (ValueError, InvalidOperation, RecursionError) as exc:
+        raise ContractError(f"{name} is not valid JSON: {exc}") from None
     if not isinstance(value, dict):
         raise ContractError(f"{name} must hold one JSON object")
     return value
 
 
 def check_value(value: Any, kind: str, where: str) -> Any:
-    """``value`` if it has ``kind``; numbers come back as float."""
+    """Validate the declared kind; return integer counts as int and other numbers as float."""
     if value is None and kind in (NULLABLE_INTEGER, NULLABLE_NUMBER):
         return None
     if kind in (INTEGER, NULLABLE_INTEGER):
-        if type(value) is not int:
-            raise ContractError(f"{where} must be a JSON integer, got {value!r}")
-        return value
+        if type(value) is int:
+            return value
+        if isinstance(value, (float, Decimal)) and math.isfinite(value):
+            exact = Decimal(value)
+            if exact == exact.to_integral_value():
+                return int(exact)
+        raise ContractError(f"{where} must be a JSON integer, got {value!r}")
     if kind in (NUMBER, NULLABLE_NUMBER):
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
             try:
                 value = float(value)
             except OverflowError:

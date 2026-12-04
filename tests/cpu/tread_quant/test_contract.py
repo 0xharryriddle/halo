@@ -8,6 +8,7 @@ import pytest
 from tread_quant.contract import (
     CANNOT_COMPUTE,
     COMPLETED,
+    INTEGER,
     NULLABLE_NUMBER,
     NUMBER,
     NUMBER_MAP,
@@ -48,6 +49,18 @@ def test_an_exact_grid_parses_to_its_values():
 def test_a_grid_that_breaks_the_contract_is_refused_not_repaired(text, reason):
     with pytest.raises(ContractError, match=reason):
         parse_grid(text, SPEC, "g")
+
+
+def test_integer_contract_does_not_round_fractional_digits_out_of_existence():
+    spec = GridSpec("observation", ("a",), ("fold",), integer=True)
+    with pytest.raises(ContractError, match="is not an integer"):
+        parse_grid("observation,fold\na,2.000000000000000000001\n", spec, "folds")
+    with pytest.raises(ContractError, match="must be a JSON integer"):
+        parse_claim(
+            '{"status":"completed","claims":{"n":2.000000000000000000001}}',
+            statuses=(COMPLETED,),
+            kinds={"n": INTEGER},
+        )
 
 
 def test_results_take_exactly_the_published_keys_and_kinds():

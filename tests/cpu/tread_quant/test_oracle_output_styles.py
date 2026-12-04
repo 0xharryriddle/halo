@@ -17,6 +17,7 @@ from tread_quant.oracles import (
     RESULT_ATOL,
     RESULT_RTOL,
     WEIGHT_ATOL,
+    ZERO_WEIGHT_ATOL,
     grade,
 )
 from tread_quant.runner import LocalExecutor
@@ -29,20 +30,23 @@ import io
 
 for path in Path("out").glob("*.csv"):
     rows = list(csv.reader(io.StringIO(path.read_text())))
-    if path.name != "folds.csv":
-        for row in rows[1:]:
-            row[1:] = [format(float(cell), ".17e") for cell in row[1:]]
+    for row in rows[1:]:
+        row[1:] = [format(float(cell), ".17e") for cell in row[1:]]
     rendered = io.StringIO()
     csv.writer(rendered, quoting=csv.QUOTE_ALL, lineterminator="\\n").writerows(rows)
     path.write_text(rendered.getvalue().removesuffix("\\n"))
 for path in Path("out").glob("*.json"):
-    path.write_text(json.dumps(json.loads(path.read_text()), sort_keys=True, indent=2, allow_nan=False) + "\\n")
+    obj = json.loads(path.read_text())
+    if Path("out/folds.csv").is_file():
+        obj = {key: float(value) for key, value in obj.items()}
+    path.write_text(json.dumps(obj, sort_keys=True, indent=2, allow_nan=False) + "\\n")
 """
 
 
 def test_freeze_serializer_only_tolerances():
     assert (WEIGHT_ATOL, LEDGER_ATOL, NAV_RTOL, RESULT_ATOL, RESULT_RTOL) == (1e-8,) * 5
     assert (CLAIM_ATOL, CLAIM_RTOL, PREFIX_ATOL, REPEAT_ATOL) == (1e-8, 1e-8, 1e-10, 1e-12)
+    assert ZERO_WEIGHT_ATOL == 1e-12
 
 
 @pytest.mark.parametrize("name", sorted(FAMILIES))
@@ -57,7 +61,11 @@ def test_published_artifacts_pass_two_serializers_and_reject_error(name, seed, v
     executor = LocalExecutor()
     canonical = grade(executor, script, item, family, message=message, seed=seed)
     assert canonical.reward == 1, canonical.to_json()
-    second_message = "```json\n" + json.dumps(json.loads(message), sort_keys=True, indent=2) + "\n```"
+    body = json.loads(message)
+    for key, kind in item.output.claims.items():
+        if kind == INTEGER:
+            body["claims"][key] = float(body["claims"][key])
+    second_message = "```json\n" + json.dumps(body, sort_keys=True, indent=2) + "\n```"
     alternate = script + ALTERNATE_SERIALIZATION
     accepted = grade(executor, alternate, item, family, message=second_message, seed=seed)
     assert accepted.reward == 1, accepted.to_json()

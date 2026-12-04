@@ -36,6 +36,7 @@ from tread_quant.oracles import (
     RESULT_ATOL,
     RESULT_RTOL,
     WEIGHT_ATOL,
+    ZERO_WEIGHT_ATOL,
     grade,
 )
 from tread_quant.runner import LocalExecutor
@@ -54,6 +55,7 @@ EVENT_KEYS = {
 }
 TOLERANCES = {
     "weight_atol": WEIGHT_ATOL,
+    "zero_weight_atol": ZERO_WEIGHT_ATOL,
     "ledger_flow_atol": LEDGER_ATOL,
     "nav_rtol": NAV_RTOL,
     "result_atol": RESULT_ATOL,

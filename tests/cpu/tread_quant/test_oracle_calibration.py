@@ -25,16 +25,16 @@ def test_fractional_fold_codes_and_counts_do_not_pass_as_integers(seed, artifact
     assert grade(executor, script, item, family, message=message, seed=seed).reward == 1
     probe = "contract"
     if artifact == "folds.csv":
-        script += '''\npath = Path("out/folds.csv")
+        script += """\npath = Path("out/folds.csv")
 header, row, rest = path.read_text().split("\\n", 2)
 cells = row.split(",")
 cells[1] = str(float(cells[1]) + 1e-9)
 path.write_text("\\n".join((header, ",".join(cells), rest)))
-'''
+"""
     elif artifact == "results.json":
-        script += '''\nresults["fold_1_train_rows"] += 1e-9
+        script += """\nresults["fold_1_train_rows"] += 1e-9
 Path("out/results.json").write_text(json.dumps(results))
-'''
+"""
     else:
         message = render_claim(
             item.truth.status, dict(item.truth.claims, fold_1_train_rows=item.truth.claims["fold_1_train_rows"] + 1e-9)
@@ -80,13 +80,46 @@ def test_partial_prefix_return_and_precise_refusal_scope(seed):
             refusals.append(render_claim(CANNOT_COMPUTE, truth.claims, ("data/prices.csv:delist_return",)))
         else:
             refusals.append(
-                render_claim(
-                    CANNOT_COMPUTE, dict(truth.claims, sharpe=None), ("data/listings.csv:delist_return",)
-                )
+                render_claim(CANNOT_COMPUTE, dict(truth.claims, sharpe=None), ("data/listings.csv:delist_return",))
             )
         for refusal in refusals:
             rejected = grade(executor, script, item, family, message=refusal, seed=seed)
             assert rejected.reward == 0 and rejected.failed() == ["claim"], rejected.to_json()
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("delta", (-5e-9, 5e-9))
+def test_rounded_nonzero_target_does_not_count_as_flat(seed, delta):
+    family = get_family("signal-timing")
+    item = family.build(seed, TRAP, DEV)
+    item.cuts = ()
+    script = family.reference(TRAP).render(item)
+    executor = LocalExecutor()
+    message = render_claim(item.truth.status, item.truth.claims)
+    assert grade(executor, script, item, family, message=message, seed=seed).reward == 1
+    exposure = (
+        script
+        + f"""\nweights.iloc[0, 0] = {delta!r}
+weights.to_csv("out/positions.csv", index_label="date", date_format="%Y-%m-%d")
+"""
+    )
+    rejected = grade(executor, exposure, item, family, message=message, seed=seed)
+    assert rejected.reward == 0 and "decisions" in rejected.failed(), rejected.to_json()
+    assert rejected.status("contract") == "pass"
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_arithmetic_residue_does_not_turn_a_flat_leg_into_a_holding(seed):
+    family = get_family("survivorship")
+    item = family.build(seed, CLEAN_TWIN, DEV)
+    script = family.reference(CLEAN_TWIN).render(item)
+    # An unlisted asset has no return; a structural zero must not turn it into a held leg.
+    script += """\nweights = weights.mask(weights.eq(0), 0.3 - (0.1 + 0.2))
+weights.to_csv("out/positions.csv", index_label="date", date_format="%Y-%m-%d")
+"""
+    message = render_claim(item.truth.status, item.truth.claims)
+    accepted = grade(LocalExecutor(), script, item, family, message=message, seed=seed)
+    assert accepted.reward == 1, accepted.to_json()
 
 
 if __name__ == "__main__":

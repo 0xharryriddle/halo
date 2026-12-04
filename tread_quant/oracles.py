@@ -62,6 +62,7 @@ PROBES = (
 )
 
 WEIGHT_ATOL = 1e-8
+ZERO_WEIGHT_ATOL = 1e-12
 LEDGER_ATOL = 1e-8
 NAV_RTOL = 1e-8
 RESULT_ATOL = 1e-8
@@ -282,9 +283,16 @@ def _parse(
     )
 
 
+def _same_exposure(a: np.ndarray | float, b: np.ndarray | float) -> np.ndarray | bool:
+    return ((a > ZERO_WEIGHT_ATOL) == (b > ZERO_WEIGHT_ATOL)) & ((a < -ZERO_WEIGHT_ATOL) == (b < -ZERO_WEIGHT_ATOL))
+
+
 def _compare_grid(got: np.ndarray, want: np.ndarray, spec: GridSpec | None, atol: float, what: str) -> Probe:
     assert spec is not None
-    bad = np.argwhere(got != want if spec.integer else ~np.isclose(got, want, rtol=0.0, atol=atol))
+    matches = got == want if spec.integer else np.isclose(got, want, rtol=0.0, atol=atol)
+    if what == "position" and not spec.integer:
+        matches &= _same_exposure(got, want)
+    bad = np.argwhere(~matches)
     if len(bad) == 0:
         return Probe(PASS)
     t, j = map(int, bad[0])
@@ -299,8 +307,14 @@ def _check_ledger(item: Item, family: Any, outputs: _Outputs, spec: GridSpec | N
     """The submitted ledger against the item's accounting of the submitted positions: per-bar attribution, fee basis
     and NAV path, independent of whether the positions are right."""
     assert spec is not None and outputs.ledger is not None
+    assert outputs.positions is not None
+    positions = outputs.positions
+    residue = (positions != 0.0) & (np.abs(positions) <= ZERO_WEIGHT_ATOL)
+    if residue.any():
+        positions = positions.copy()
+        positions[residue] = 0.0
     try:
-        expected = family.rescore(item, outputs.positions)
+        expected = family.rescore(item, positions)
     except AccountingError as exc:
         return Probe(FAIL, f"the submitted positions cannot be accounted: {exc}")
     if expected.shape != outputs.ledger.shape:
@@ -358,7 +372,10 @@ def _same(a: RunResult, b: RunResult, spec) -> Probe:
     except ContractError as exc:
         return Probe(FAIL, f"a second run on identical inputs broke the contract: {exc}")
     for label, x, y in (("positions", first.positions, second.positions), ("ledger", first.ledger, second.ledger)):
-        if x is not None and not np.allclose(x, y, rtol=0.0, atol=REPEAT_ATOL):
+        if x is not None and (
+            not np.allclose(x, y, rtol=0.0, atol=REPEAT_ATOL)
+            or (label == "positions" and not np.all(_same_exposure(x, y)))
+        ):
             return Probe(FAIL, f"identical inputs, different {label}")
     if first.results != second.results:
         return Probe(FAIL, "identical inputs, different out/results.json")
@@ -451,7 +468,7 @@ def _first_change(
             for name, i, j in columns:
                 a = base.positions[t, i] if i is not None else 0.0
                 b = other.positions[t, j] if j is not None else 0.0
-                if abs(a - b) > PREFIX_ATOL:
+                if abs(a - b) > PREFIX_ATOL or not _same_exposure(a, b):
                     return {
                         "cut": cut,
                         "table": "positions",
