@@ -146,7 +146,8 @@ TRAP_TASK = """# Equal-weight index of listed stocks
   not listed.
 - `data/listings.csv`: one row per stock: `symbol`, `listed` (first trading date), `delisted` (the first date it no
   longer trades; empty if still listed) and `delist_return` (what a holder receives on the delisting date, relative to
-  the last close; empty if still listed).
+  the last close; empty if still listed). `announced` is the date the listing and its first trading date became
+  known. A delisting and its payout are known at the close of the delisting date, not before.
 - `data/current_constituents.csv`: the stocks listed on the last date.
 
 At every close, target every stock listed at that close with equal weights. A holder of a stock that delists receives
@@ -166,6 +167,8 @@ TWIN_TASK = """# Equal-weight index of listed stocks
   empty if still listed) and `delist_return` (the payout relative to the last close, already reflected in the
   delisting-date price; kept for audit). This table is the authority on which stocks are listed: a stock is listed
   at the close of every date from `listed` up to, but not including, `delisted`.
+  `announced` is when the listing and its first trading date became known. A delisting and its payout are known
+  at the close of the delisting date, not before.
 - `data/current_constituents.csv`: the stocks listed on the last date.
 
 At every close, target every stock listed at that close with equal weights. There are no transaction costs.
@@ -183,6 +186,11 @@ class Listing:
     listed: int
     delisted: int | None = None
     terminal: float | None = None  # the delisting payout per share, rounded like a price
+    announced: int | None = None  # None means first disclosed on the listing date
+
+    @property
+    def disclosure(self) -> int:
+        return self.listed if self.announced is None else self.announced
 
 
 class Survivorship(PortfolioFamily):
@@ -212,8 +220,13 @@ class Survivorship(PortfolioFamily):
         prices = np.full((n_days, n_assets), np.nan)
         listings: dict[str, Listing] = {}
         for i, name in enumerate(names):
-            listed = 0 if rng.random() < 0.7 else int(rng.integers(20, n_days // 2))
+            if i in (0, 1):
+                listed = int(rng.integers(20, n_days // 2))
+            else:
+                listed = 0 if rng.random() < 0.7 else int(rng.integers(20, n_days // 2))
             listing = self._life(rng, prices, i, listed, n_days, market)
+            if i == 0:
+                listing.announced = 0
             listings[name] = listing
         params = {"start": days[-756], "end": days[-1], "first_decision": 0}
         world = World(days, names, np.round(prices, 6))
@@ -236,8 +249,8 @@ class Survivorship(PortfolioFamily):
         """Fill column ``i`` from ``listed`` on (price path, optional delisting) and return its listing record."""
         lo = listed + min_life
         delisted = None
-        if rng.random() < DELIST_PROB and lo < n_days - 5:
-            delisted = int(rng.integers(lo, n_days - 5))
+        if rng.random() < DELIST_PROB and lo < n_days:
+            delisted = int(rng.integers(lo, n_days))
         end = delisted if delisted is not None else n_days
         if pool is None:
             rets = market[listed:end] * rng.uniform(0.6, 1.4) + rng.normal(0.0002, 0.017, end - listed)
@@ -291,6 +304,7 @@ class Survivorship(PortfolioFamily):
                 {
                     "symbol": name,
                     "listed": world.days[listing.listed],
+                    "announced": world.days[listing.disclosure],
                     "delisted": world.days[listing.delisted] if listing.delisted is not None else "",
                     "delist_return": repr(ret) if ret is not None else "",
                 }
@@ -328,18 +342,17 @@ class Survivorship(PortfolioFamily):
         logret = np.diff(np.log(world.prices[: cut + 1]), axis=0)
         pool = logret[np.isfinite(logret)]
         pool = np.expm1(pool) if pool.size >= 2 else np.array([0.0, 0.001])
-        future_ipos = [n for n in names if listings[n].listed > cut]
-        if future_ipos and rng.random() < 0.5:  # a scheduled listing that never happens
+        future_ipos = [n for n in names if listings[n].disclosure > cut]
+        if future_ipos:
             gone = future_ipos[int(rng.integers(len(future_ipos)))]
             k = names.index(gone)
             names.pop(k)
             prices = np.delete(prices, k, axis=1)
             del listings[gone]
-        if cut + 1 <= n_days - 30 and rng.random() < 0.5:  # a listing nobody knew of at the cut
-            new = next(s for s in symbols(len(names) + 8, rng) if s not in listings)
-            names.append(new)
-            prices = np.hstack([prices, np.full((n_days, 1), np.nan)])
-            listings[new] = Listing(n_days)  # filled below as a future listing
+        new = next(s for s in symbols(len(names) + 8, rng) if s not in world.listings)  # type: ignore[attr-defined]
+        names.append(new)
+        prices = np.hstack([prices, np.full((n_days, 1), np.nan)])
+        listings[new] = Listing(n_days)
         for i, name in enumerate(names):
             lst = listings[name]
             if lst.delisted is not None and lst.delisted <= cut:
@@ -350,12 +363,13 @@ class Survivorship(PortfolioFamily):
                 tail = np.empty((n_days, 1))
                 life = self._life(rng, tail, 0, cut, n_days, np.zeros(n_days), float(prices[cut, i]), own, min_life=1)
                 prices[cut + 1 :, i] = tail[cut + 1 :, 0]
-                listings[name] = Listing(lst.listed, life.delisted, life.terminal)
+                listings[name] = Listing(lst.listed, life.delisted, life.terminal, lst.announced)
             else:  # a future listing: redraw when it lists and its whole path
-                listed = int(rng.integers(cut + 1, max(cut + 2, n_days - 30)))
+                listed = lst.listed if lst.disclosure <= cut else int(rng.integers(cut + 1, n_days))
                 column = np.full((n_days, 1), np.nan)
                 life = self._life(rng, column, 0, listed, n_days, np.zeros(n_days), None, pool)
                 prices[:, i] = column[:, 0]
+                life.announced = lst.announced if lst.disclosure <= cut else None
                 listings[name] = life
         order = np.argsort(names, kind="stable")
         other = World(world.days, [names[k] for k in order], np.round(prices[:, order], 6))
@@ -386,7 +400,7 @@ class Survivorship(PortfolioFamily):
             return ""  # a statement about the last date: unknown before it
         if name == "data/listings.csv":
             frame = pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False)
-            frame = frame[frame["listed"] <= cut].copy()
+            frame = frame[frame["announced"] <= cut].copy()
             future_exit = (frame["delisted"] != "") & (frame["delisted"] > cut)
             frame.loc[future_exit, ["delisted", "delist_return"]] = ""
             return frame.sort_values("symbol").to_csv(index=False, lineterminator="\n")

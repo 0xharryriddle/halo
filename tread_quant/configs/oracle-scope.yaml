@@ -1,0 +1,61 @@
+schema: tread-quant-oracle-scope/1
+unsupported:
+  - id: arbitrary-strategies
+    boundary: Only the prescribed decision rules and their declared tie breaks are scored; there is no free-strategy objective verifier.
+  - id: leakage-absence
+    boundary: Finite replay interventions do not establish absence of hidden reads, out-of-scope data sources or leakage channels.
+  - id: market-execution
+    boundary: No fills or market impact, borrow and funding costs, liquidity, drift-adjusted turnover, taxes, or real trading approval.
+  - id: exchange-calendars
+    boundary: Fixed synthetic session schedules; no exchange holidays, auctions, emergency closures, or ingestion-time entitlements.
+  - id: interval-grid
+    boundary: Portfolios have a declared close key or uniquely mapped session label, not separate keyed interval starts and ends.
+  - id: revised-actions
+    boundary: No delayed corporate action payment, advanced action or exit announcements, or correction of a published term.
+  - id: report-attribution
+    boundary: Report identities are varied in the input; submitted selections are audited through targets, not a per-report output log.
+  - id: fit-provenance
+    boundary: Staged calibration grades its score vector and selected ID, not arbitrary fitted state or per-label lineage.
+  - id: arbitrary-claims
+    boundary: Units and reporting windows are bound to each fixed claim ID; no separately supplied unit or window object or graded prose.
+  - id: terminal-execution
+    boundary: Terminal insolvency is exercised by the calibration fixture, not represented in the stock family distribution.
+  - id: inference-power
+    boundary: Conditioned no-edge fixtures test behavior on adjudicated inputs, not population false-positive rates or power.
+not_applicable_future:
+  no-edge: A batch test consumes the complete trial roster; there is no prediction or protected decision cut.
+  purged-cross-validation: A batch audit assigns folds from all label intervals; there is no causal prediction output.
+  return-algebra: Full-tape return algebra emits a batch report with no decisions or protected prefix.
+fixed_under_redraw:
+  corporate-actions: Asset roster and trading dates are fixed; ex-date, action kind, terms and event identities are not.
+  holdout-selection: Calibration data and state, plus all ticker and date keys, are fixed; redraws vary test close values.
+  missing-required-data: The declared report window is fixed across worlds.
+  point-in-time-fundamentals: Listed asset roster and closes are fixed; future report release instants, IDs and surprises are not.
+  signal-timing: The ticker roster and schedule are fixed; future close, signal and earned-return values are not.
+  survivorship: Dates and announced listings are fixed; unpublished lifecycle events are not.
+  timestamp-alignment: Session aliases are bound to exact, fixed UTC close instants; table values and raw observation releases may vary.
+required_future_channels:
+  corporate-actions:
+    both: ['data/prices.csv:values', 'data/actions.csv:times', 'data/actions.csv:values', 'data/actions.csv:keys', 'data/actions.csv:topology']
+  holdout-selection:
+    both: ['data/prices.csv:values']
+  missing-required-data:
+    both: ['data/prices.csv:values', 'data/listings.csv:times', 'data/listings.csv:values', 'data/listings.csv:keys', 'data/listings.csv:topology']
+  point-in-time-fundamentals:
+    both: ['data/prices.csv:values']
+    trap: ['data/fundamentals.csv:times', 'data/fundamentals.csv:values', 'data/fundamentals.csv:keys', 'data/fundamentals.csv:topology']
+    clean_twin: ['data/asof_surprise.csv:values']
+  signal-timing:
+    trap: ['data/prices.csv:values']
+    clean_twin: ['data/signals.csv:values', 'data/forward_returns.csv:values']
+  survivorship:
+    both: ['data/prices.csv:values', 'data/listings.csv:times', 'data/listings.csv:values', 'data/listings.csv:keys', 'data/listings.csv:topology', 'data/current_constituents.csv:keys']
+  timestamp-alignment:
+    both: ['data/prices.csv:values']
+    trap: ['data/observations.csv:times', 'data/observations.csv:values', 'data/observations.csv:keys', 'data/observations.csv:topology']
+    clean_twin: ['data/aligned_values.csv:times', 'data/aligned_values.csv:values']
+variant_limits:
+  point-in-time-fundamentals:
+    clean_twin: Publication instants and report identities are hidden; only the aligned values are supplied.
+  timestamp-alignment:
+    clean_twin: Grid keys are fixed and there are no raw future report IDs; source instants are only visible when eligible.

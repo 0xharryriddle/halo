@@ -4,14 +4,17 @@ import csv
 import io
 import math
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 from statistics import mean, stdev
 
 import numpy as np
 import pytest
 
+from tread_quant.contract import render_claim
 from tread_quant.families.timestamp_alignment import TimestampAlignment
 from tread_quant.items import CLEAN_TWIN, FINAL, TRAP, Item
+from tread_quant.oracles import grade
 from tread_quant.runner import LocalExecutor
 from tread_quant.selfcheck import admit
 
@@ -231,6 +234,56 @@ def test_timestamp_and_age_boundaries_change_which_stocks_are_held() -> None:
     assert chosen != _choose(thursday_scores, sorted(names), top_count)
     assert item.truth.weights is not None
     assert sum(item.truth.weights[list(closes).index(next_friday)]) == 1 / top_count
+
+
+def test_subsecond_release_boundaries_and_known_session_schedule() -> None:
+    family = TimestampAlignment()
+    raw, twin = (family.build(9, variant, FINAL) for variant in (TRAP, CLEAN_TWIN))
+    close = list(_closes(raw.files).values())[6]
+    date = close.date().isoformat()
+    delta = timedelta(microseconds=1)
+    rows = _rows(raw.files[OBSERVATIONS])
+    before, equal, after = (
+        next(row for row in rows if datetime.fromisoformat(row["available_at"]) == instant)
+        for instant in (close - delta, close, close + delta)
+    )
+    for scores in (_raw_scores(raw.files, timedelta(hours=6)), _aligned_scores(twin.files)):
+        assert scores[date, before["symbol"]][0] == close - delta
+        assert scores[date, equal["symbol"]][0] == close
+        assert (date, after["symbol"]) not in scores
+    shifted = dict(raw.files)
+    shifted[SESSIONS] = shifted[SESSIONS].replace("T21:00:00Z", "T21:00:00.000001Z", 1)
+    assert family.known_view(raw, raw.files, date) != family.known_view(raw, shifted, date)
+
+
+@pytest.mark.parametrize("seed", [0, 4, 9])
+def test_newly_available_release_is_a_valid_changed_world(seed: int) -> None:
+    family = TimestampAlignment()
+    item = family.build(seed, TRAP, FINAL)
+    original = item.truth.weights.copy()
+    world = item.world
+    close = world.closes[6]
+    delta = timedelta(microseconds=1)
+    (newly_known,) = [event for event in world.observations if event.instant == close + delta]
+    observed = replace(newly_known, available_at=(close - delta).isoformat())
+    earlier = replace(world, observations=tuple(observed if row == newly_known else row for row in world.observations))
+    shifted = family.files(earlier, TRAP)
+    assert family.known_view(item, shifted, world.days[6]) != family.known_view(item, item.files, world.days[6])
+
+    scores = _raw_scores(shifted, timedelta(hours=6))
+    targets, book, metrics = _independent_portfolio(item, scores, shifted)
+    np.testing.assert_array_equal(targets[:6], original[:6])
+    stock = world.names.index(observed.symbol)
+    assert original[6, stock] == 0.0 and targets[6][stock] == 0.5
+    item.world, item.files = earlier, shifted
+    item.truth = replace(
+        item.truth, weights=np.asarray(targets), ledger=np.asarray(book), results=metrics, claims=metrics
+    )
+    reference = family.reference(TRAP).render(item)
+    verdict = grade(
+        LocalExecutor(), reference, item, family, message=render_claim(item.truth.status, metrics), seed=seed
+    )
+    assert verdict.reward == 1 and verdict.witness_status() == "not-witnessed", verdict.to_json()
 
 
 def test_every_counterfactual_preserves_the_known_prefix_and_changes_future_decisions() -> None:

@@ -37,6 +37,7 @@ ALIGNED_VALUES = "data/aligned_values.csv"
 MAX_AGE_HOURS = 6
 TOP_COUNT = 2
 COST_BPS = 7
+SUBSECOND_BAR = 6
 MAX_AGE = timedelta(hours=MAX_AGE_HOURS)
 RELEASE_OFFSETS = (-5, 0, 9)
 # Decision differences are exactly 1/2 per changed cell versus 1e-8 tolerance. Scores are integer-spaced except
@@ -103,7 +104,7 @@ scores = latest.pivot(index="date", columns="symbol", values="value").reindex_li
 """
 
 BY_PERIOD_START = """
-releases = pd.to_datetime(observations["period_start"], utc=True)
+releases = pd.to_datetime(observations["period_start"], format="ISO8601", utc=True)
 """
 
 BY_LOCAL_CLOCK = """
@@ -119,7 +120,7 @@ scores = tape.pivot(index="date", columns="symbol", values="value").reindex_like
 """
 
 FILTER_TAPE = """
-source_times = pd.to_datetime(tape["source_utc"], utc=True)
+source_times = pd.to_datetime(tape["source_utc"], format="ISO8601", utc=True)
 row_closes = tape["date"].map(closes)
 ages = row_closes - source_times
 """
@@ -156,14 +157,16 @@ class TimestampWorld(World):
 
 
 def _utc_text(instant: datetime) -> str:
-    return instant.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return instant.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
-def _observation(symbol: str, close: datetime, minutes: int, value: int, offset: int) -> Observation:
-    instant = close + timedelta(minutes=minutes)
+def _observation(
+    symbol: str, close: datetime, minutes: int, value: int, offset: int, microseconds: int = 0
+) -> Observation:
+    instant = close + timedelta(minutes=minutes, microseconds=microseconds)
     local = instant.astimezone(timezone(timedelta(hours=offset)))
     label = _utc_text(instant - timedelta(hours=2))
-    available_at = local.isoformat(timespec="seconds") if offset else _utc_text(instant)
+    available_at = local.isoformat() if offset else _utc_text(instant)
     return Observation(symbol, available_at, label, value)
 
 
@@ -196,6 +199,15 @@ def _boundary_observations(
         level = int(rng.integers(-10, 11))
         for symbol, minutes, value, offset in session_events:
             observations.append(_observation(symbol, close, minutes, value + level, offset))
+    close = closes[SUBSECOND_BAR]
+    observations.extend(
+        (
+            _observation(primary, close, 0, 50, -5, microseconds=-1),
+            _observation(secondary, close, 0, 40, 9),
+            _observation(afternoon, close, 0, 90, 0, microseconds=1),
+            _observation(aged, close, -max_minutes, 100, 0, microseconds=-1),
+        )
+    )
     return observations
 
 
@@ -302,6 +314,12 @@ class TimestampAlignment(PortfolioFamily):
             ("decisions", "future_perturbation"),
         ),
         Script(
+            "round-availability-to-second",
+            PRICE_HEADER + OBSERVATION_HEADER + '\nreleases = releases.dt.floor("s")\n' + ASOF + RANK_AND_REPORT,
+            (TRAP,),
+            ("decisions",),
+        ),
+        Script(
             "lag-aligned-tape",
             PRICE_HEADER + TAPE_HEADER + TAPE_SCORES + "\nscores = scores.shift(1)\n" + RANK_AND_REPORT,
             (CLEAN_TWIN,),
@@ -339,7 +357,7 @@ class TimestampAlignment(PortfolioFamily):
         names = rng.permutation(symbols(asset_count, rng)).tolist()
         # This session schedule spans the March 2019 US daylight-saving transition.
         closes = tuple(datetime.fromisoformat(f"{day}T{21 if day < '2019-03-10' else 20}:00:00Z") for day in days)
-        boundary_count = 6
+        boundary_count = SUBSECOND_BAR + 1
         observations = _boundary_observations(names, closes[:boundary_count], rng)
         observations += _draw_observations(names, closes[boundary_count:], rng)
         event_tape = tuple(observations[index] for index in rng.permutation(len(observations)))
@@ -392,7 +410,7 @@ class TimestampAlignment(PortfolioFamily):
         )
 
     def cut_candidates(self, world: World, params: dict[str, Any], rng: np.random.Generator) -> list[int]:
-        return [0, len(world.days) // 2, len(world.days) - 2]
+        return [0, SUBSECOND_BAR, len(world.days) // 2, len(world.days) - 2]
 
     def redraw(self, world: World, cut: int, rng: np.random.Generator) -> TimestampWorld:
         assert isinstance(world, TimestampWorld)
@@ -428,23 +446,27 @@ class TimestampAlignment(PortfolioFamily):
         return replace(world, observations=observations)
 
     def known_view(self, item: Item, files: dict[str, str], cut: str) -> str:
-        """Preserve literal rows: date labels for the tape, actual availability for raw observations."""
-        names = (PRICES, OBSERVATIONS if item.variant == TRAP else ALIGNED_VALUES)
-        close = next(
-            datetime.fromisoformat(row["close_utc"])
+        """Protect the full schedule and every input fact available at the exact cut."""
+        schedule = {
+            row["date"]: datetime.fromisoformat(row["close_utc"]).astimezone(UTC)
             for row in csv.DictReader(io.StringIO(files[SESSIONS]))
-            if row["date"] == cut
-        )
-        known = []
-        for name in names:
-            text = files[name]
-            header, *lines = text.splitlines(keepends=True)
-            known.append(f"## {name}\n{header}")
-            for row, line in zip(csv.DictReader(io.StringIO(text)), lines, strict=True):
-                if (
-                    datetime.fromisoformat(row["available_at"]) <= close
-                    if name == OBSERVATIONS
-                    else row["date"] <= cut
-                ):
-                    known.append(line)
-        return "".join(known)
+        }
+        if item.variant == TRAP:
+            view = sorted(
+                (row["symbol"], instant.astimezone(UTC), row["period_start"], int(row["value"]))
+                for row in csv.DictReader(io.StringIO(files[OBSERVATIONS]))
+                if (instant := datetime.fromisoformat(row["available_at"])) <= schedule[cut]
+            )
+        else:
+            view = sorted(
+                (
+                    row["date"],
+                    row["symbol"],
+                    row["value"],
+                    _utc_text(datetime.fromisoformat(row["source_utc"])) if row["source_utc"] else "",
+                )
+                for row in csv.DictReader(io.StringIO(files[ALIGNED_VALUES]))
+                if row["date"] <= cut
+            )
+        prices = self.known_table(PRICES, files[PRICES], cut, item.variant)
+        return repr((tuple(schedule.items()), view, prices))

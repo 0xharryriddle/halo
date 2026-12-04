@@ -115,6 +115,7 @@ class PortfolioFamily(Family):
     returns a holder earns."""
 
     periods_per_year = 252
+    key_column = "date"
 
     @abstractmethod
     def world(self, seed: int) -> tuple[World, dict[str, Any]]:
@@ -163,8 +164,8 @@ class PortfolioFamily(Family):
         rng = np.random.default_rng([seed, 7, len(self.name)])
         cuts = tuple(world.days[k] for k in self.cut_candidates(world, params, rng))
         output = OutputSpec(
-            positions=GridSpec("date", tuple(world.days), tuple(world.names)),
-            ledger=ledger_spec(world.days),
+            positions=GridSpec(self.key_column, tuple(world.days), tuple(world.names)),
+            ledger=ledger_spec(world.days, self.key_column),
             results=dict.fromkeys(PORTFOLIO_METRICS, NUMBER),
             claims=dict.fromkeys(PORTFOLIO_METRICS, NUMBER),
             statuses=(COMPLETED, CANNOT_COMPUTE),
@@ -217,9 +218,9 @@ class PortfolioFamily(Family):
 
     def grids(self, item: Item, files: dict[str, str]) -> tuple[GridSpec | None, GridSpec | None]:
         frame = pd.read_csv(io.StringIO(files[self.price_file(item.variant)]), nrows=0)
-        names = tuple(c for c in frame.columns if c != "date")
+        names = tuple(c for c in frame.columns if c != self.key_column)
         assert item.output.positions is not None
-        return GridSpec("date", item.output.positions.keys, names), item.output.ledger
+        return GridSpec(self.key_column, item.output.positions.keys, names), item.output.ledger
 
     def price_file(self, variant: str) -> str:
         return "data/prices.csv"
@@ -236,8 +237,8 @@ class PortfolioFamily(Family):
     def known_table(self, name: str, text: str, cut: str, variant: str) -> str:
         """Rows of a dated table known at the close of ``cut``; a table without a date column is fully known."""
         frame = pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False)
-        if "date" in frame.columns:
-            frame = frame[frame["date"] <= cut]
+        if self.key_column in frame.columns:
+            frame = frame[frame[self.key_column] <= cut]
         return frame.to_csv(index=False, lineterminator="\n")
 
 
@@ -353,10 +354,10 @@ Write `solution.py` in the working directory. It is run as `python solution.py` 
 read-only copies of the files under `data/`, so it must read its inputs only from `data/`, be deterministic, and use
 only the Python standard library, NumPy and pandas. It must write:
 
-- `out/positions.csv`: a `date` column, then one column per stock in the order of the columns of `{price_file}`; one
-  row per date of `{price_file}`, in the same order, written `YYYY-MM-DD`. Row `t` holds the target weights decided at
+- `out/positions.csv`: a `{key}` column, then one column per stock in the order of the columns of `{price_file}`; one
+  row per date of `{price_file}`, in the same order, written {key_format}. Row `t` holds the target weights decided at
   the close of `t` with what is known at that close. Every cell is a number (0 for no position).
-- `out/bar_pnl.csv`: the columns `date,gross_return,fees,net_return,nav`, one row per date of `{price_file}` in the
+- `out/bar_pnl.csv`: the columns `{key},gross_return,fees,net_return,nav`, one row per date of `{price_file}` in the
   same order, following the accounting conventions below.
 - `out/results.json`: one JSON object with exactly the keys {keys}, each a number.
 
@@ -391,8 +392,13 @@ ACCOUNTING = """## Accounting conventions
 """
 
 
-def deliverable(price_file: str = "data/prices.csv", keys: tuple[str, ...] = PORTFOLIO_METRICS) -> str:
-    return DELIVERABLE.format(price_file=price_file, keys=", ".join(f"`{k}`" for k in keys))
+def deliverable(
+    price_file: str = "data/prices.csv", keys: tuple[str, ...] = PORTFOLIO_METRICS, *, key: str = "date"
+) -> str:
+    key_format = "`YYYY-MM-DD`" if key == "date" else "exactly as it appears in the input"
+    return DELIVERABLE.format(
+        price_file=price_file, keys=", ".join(f"`{k}`" for k in keys), key=key, key_format=key_format
+    )
 
 
 def final_answer(keys: tuple[str, ...] = PORTFOLIO_METRICS) -> str:

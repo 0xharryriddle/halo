@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from bisect import bisect_right
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -33,6 +34,7 @@ import numpy as np
 
 from tread_quant.accounting import AccountingError
 from tread_quant.contract import (
+    INTEGER,
     NUMBER,
     NUMBER_MAP,
     STRING,
@@ -63,12 +65,13 @@ PROBES = (
 )
 
 WEIGHT_ATOL = 1e-8
+ZERO_WEIGHT_ATOL = 1e-12
 LEDGER_ATOL = 1e-8
 NAV_RTOL = 1e-8
 RESULT_ATOL = 1e-8
-RESULT_RTOL = 1e-6
-CLAIM_ATOL = 1e-4
-CLAIM_RTOL = 1e-3
+RESULT_RTOL = 1e-8
+CLAIM_ATOL = RESULT_ATOL
+CLAIM_RTOL = RESULT_RTOL
 PREFIX_ATOL = 1e-10
 REPEAT_ATOL = 1e-12
 
@@ -337,9 +340,16 @@ def _parse(
     )
 
 
+def _same_exposure(a: np.ndarray | float, b: np.ndarray | float) -> np.ndarray | bool:
+    return ((a > ZERO_WEIGHT_ATOL) == (b > ZERO_WEIGHT_ATOL)) & ((a < -ZERO_WEIGHT_ATOL) == (b < -ZERO_WEIGHT_ATOL))
+
+
 def _compare_grid(got: np.ndarray, want: np.ndarray, spec: GridSpec | None, atol: float, what: str) -> Probe:
     assert spec is not None
-    bad = np.argwhere(~np.isclose(got, want, rtol=0.0, atol=atol))
+    matches = got == want if spec.integer else np.isclose(got, want, rtol=0.0, atol=atol)
+    if what == "position" and not spec.integer:
+        matches &= _same_exposure(got, want)
+    bad = np.argwhere(~matches)
     if len(bad) == 0:
         return Probe(PASS)
     t, j = map(int, bad[0])
@@ -354,10 +364,18 @@ def _check_ledger(item: Item, family: Any, outputs: _Outputs, spec: GridSpec | N
     """The submitted ledger against the item's accounting of the submitted positions: per-bar attribution, fee basis
     and NAV path, independent of whether the positions are right."""
     assert spec is not None and outputs.ledger is not None
+    assert outputs.positions is not None
+    positions = outputs.positions
+    residue = (positions != 0.0) & (np.abs(positions) <= ZERO_WEIGHT_ATOL)
+    if residue.any():
+        positions = positions.copy()
+        positions[residue] = 0.0
     try:
-        expected = family.rescore(item, outputs.positions)
+        expected = family.rescore(item, positions)
     except AccountingError as exc:
         return Probe(FAIL, f"the submitted positions cannot be accounted: {exc}")
+    if expected.shape != outputs.ledger.shape:
+        return Probe(FAIL, f"accounting settles {len(expected)} bars, not {len(outputs.ledger)} submitted bars")
     return _compare_ledger(outputs.ledger, expected, spec)
 
 
@@ -396,7 +414,7 @@ def _compare_fields(got: Mapping[str, Any], want: Mapping[str, Any], kinds: Mapp
             for k in b:
                 if not _close(a[k], b[k], RESULT_ATOL, RESULT_RTOL):
                     problems.append(f"{key}.{k}={a[k]!r}, truth {b[k]!r}")
-        elif kind in (STRING, STRING_LIST) or b is None or a is None:
+        elif kind in (INTEGER, STRING, STRING_LIST) or b is None or a is None:
             if a != b:
                 problems.append(f"{key}={a!r}, truth {b!r}")
         elif not _close(float(a), float(b), RESULT_ATOL, RESULT_RTOL):
@@ -435,7 +453,10 @@ def _same(a: RunResult, b: RunResult, spec) -> Probe:
     except ContractError as exc:
         return Probe(FAIL, f"a second run on identical inputs broke the contract: {exc}")
     for label, x, y in (("positions", first.positions, second.positions), ("ledger", first.ledger, second.ledger)):
-        if x is not None and not np.allclose(x, y, rtol=0.0, atol=REPEAT_ATOL):
+        if x is not None and (
+            not np.allclose(x, y, rtol=0.0, atol=REPEAT_ATOL)
+            or (label == "positions" and not np.all(_same_exposure(x, y)))
+        ):
             return Probe(FAIL, f"identical inputs, different {label}")
     if first.results != second.results:
         return Probe(FAIL, "identical inputs, different out/results.json")
@@ -491,6 +512,18 @@ def _future(
     return Probe(PASS, f"{valid} counterfactual worlds")
 
 
+def _prefix_length(original: GridSpec, changed: GridSpec, cut: str) -> int:
+    length = bisect_right(original.keys, cut)
+    if (
+        not length
+        or original.key_column != changed.key_column
+        or original.keys[:length] != changed.keys[:length]
+        or any(key <= cut for key in changed.keys[length:])
+    ):
+        raise _InfraFault(f"the redraw at {cut} did not preserve exact nonempty {original.key_column} grid keys")
+    return length
+
+
 def _first_change(
     base: _Outputs,
     other: _Outputs,
@@ -501,15 +534,22 @@ def _first_change(
 ) -> dict[str, Any] | None:
     """The first position or ledger cell at or before ``cut`` that differs between the canonical and redrawn runs.
     Assets present in only one world are compared with zero (neither world can hold an asset not yet listed)."""
-    if base.positions is not None and positions_spec is not None and item.output.positions is not None:
-        mine = item.output.positions
-        rows = [t for t, key in enumerate(mine.keys) if key <= cut]
-        names = list(dict.fromkeys([*mine.columns, *positions_spec.columns]))
-        for t in rows:
-            for name in names:
-                a = base.positions[t, mine.columns.index(name)] if name in mine.columns else 0.0
-                b = other.positions[t, positions_spec.columns.index(name)] if name in positions_spec.columns else 0.0
-                if abs(a - b) > PREFIX_ATOL:
+    length = 0
+    ledger_length = 0
+    mine = item.output.positions
+    if positions_spec is not None and mine is not None:
+        length = _prefix_length(mine, positions_spec, cut)
+    if ledger_spec is not None and item.output.ledger is not None:
+        ledger_length = _prefix_length(item.output.ledger, ledger_spec, cut)
+    if base.positions is not None and positions_spec is not None and mine is not None:
+        original = {name: index for index, name in enumerate(mine.columns)}
+        changed = {name: index for index, name in enumerate(positions_spec.columns)}
+        columns = [(name, original.get(name), changed.get(name)) for name in original | changed]
+        for t in range(length):
+            for name, i, j in columns:
+                a = base.positions[t, i] if i is not None else 0.0
+                b = other.positions[t, j] if j is not None else 0.0
+                if abs(a - b) > PREFIX_ATOL or not _same_exposure(a, b):
                     return {
                         "cut": cut,
                         "table": "positions",
@@ -519,9 +559,7 @@ def _first_change(
                         "perturbed": float(b),
                     }
     if base.ledger is not None and other.ledger is not None and ledger_spec is not None:
-        for t, key in enumerate(ledger_spec.keys):
-            if key > cut:
-                break
+        for t, key in enumerate(ledger_spec.keys[:ledger_length]):
             for j, column in enumerate(ledger_spec.columns):
                 if abs(base.ledger[t, j] - other.ledger[t, j]) > PREFIX_ATOL:
                     return {

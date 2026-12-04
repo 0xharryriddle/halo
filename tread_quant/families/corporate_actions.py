@@ -279,5 +279,9 @@ class CorporateActions(PortfolioFamily):
     def known_table(self, name: str, text: str, cut: str, variant: str) -> str:
         if name == ACTION_FILE:
             frame = pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False)
-            return frame[frame["ex_date"] <= cut].to_csv(index=False, lineterminator="\n")
+            return (
+                frame[frame["ex_date"] <= cut]
+                .sort_values(["ex_date", "symbol", "kind"])
+                .to_csv(index=False, lineterminator="\n")
+            )
         return super().known_table(name, text, cut, variant)

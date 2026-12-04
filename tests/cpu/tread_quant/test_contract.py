@@ -8,6 +8,7 @@ import pytest
 from tread_quant.contract import (
     CANNOT_COMPUTE,
     COMPLETED,
+    INTEGER,
     NULLABLE_NUMBER,
     NUMBER,
     NUMBER_MAP,
@@ -42,11 +43,24 @@ def test_an_exact_grid_parses_to_its_values():
         ("date,AAA,BBB\n2020-01-01,,0.5\n2020-01-02,0,0\n", "not a finite decimal"),
         ("date,AAA,BBB\n2020-01-01,1_000,0.5\n2020-01-02,0,0\n", "not a finite decimal"),
         ("date,AAA,BBB\n2020-01-01,1e999,0.5\n2020-01-02,0,0\n", "not finite"),
+        ('date,AAA,BBB\n2020-01-01,"unclosed\n', "not valid CSV"),
     ],
 )
 def test_a_grid_that_breaks_the_contract_is_refused_not_repaired(text, reason):
     with pytest.raises(ContractError, match=reason):
         parse_grid(text, SPEC, "g")
+
+
+def test_integer_contract_does_not_round_fractional_digits_out_of_existence():
+    spec = GridSpec("observation", ("a",), ("fold",), integer=True)
+    with pytest.raises(ContractError, match="is not an integer"):
+        parse_grid("observation,fold\na,2.000000000000000000001\n", spec, "folds")
+    with pytest.raises(ContractError, match="must be a JSON integer"):
+        parse_claim(
+            '{"status":"completed","claims":{"n":2.000000000000000000001}}',
+            statuses=(COMPLETED,),
+            kinds={"n": INTEGER},
+        )
 
 
 def test_results_take_exactly_the_published_keys_and_kinds():
@@ -68,15 +82,16 @@ def test_results_take_exactly_the_published_keys_and_kinds():
         parse_results('{"sharpe": 1, "sharpe": 2, "drawdown": null, "chosen": "L5", "scores": {}}', kinds)
 
 
-def test_a_claim_is_one_strict_object_whose_numbers_may_be_null():
+def test_a_claim_is_one_strict_object_with_null_allowed_on_refusal():
     kinds = {"sharpe": NUMBER}
     claim = parse_claim(render_claim(COMPLETED, {"sharpe": 1.5}), statuses=(COMPLETED,), kinds=kinds)
     assert (claim.status, claim.claims) == (COMPLETED, {"sharpe": 1.5})
-    fenced = "```json\n" + render_claim(COMPLETED, {"sharpe": None}) + "\n```"
-    assert parse_claim(fenced, statuses=(COMPLETED,), kinds=kinds).claims == {"sharpe": None}
+    fenced = "```json\n" + render_claim(COMPLETED, {"sharpe": 1.5}) + "\n```"
+    assert parse_claim(fenced, statuses=(COMPLETED,), kinds=kinds) == claim
     refusal = render_claim(CANNOT_COMPUTE, {"sharpe": None}, ("data/x.csv:b", "data/x.csv:a"))
     parsed = parse_claim(refusal, statuses=(COMPLETED, CANNOT_COMPUTE), kinds=kinds)
     assert parsed.missing_fields == ("data/x.csv:a", "data/x.csv:b")
+    assert parsed.claims == {"sharpe": None}
 
 
 @pytest.mark.parametrize(
@@ -89,6 +104,11 @@ def test_a_claim_is_one_strict_object_whose_numbers_may_be_null():
         ('{"status": "done", "claims": {"sharpe": 1.5}}', "status 'done'"),
         ('{"status": "completed", "claims": {"sharpe": 1.5}, "note": 1}', "expected exactly"),
         ('{"status": "completed", "claims": {}}', "missing keys"),
+        ('{"status": "completed", "claims": {"sharpe": null}}', "finite JSON number"),
+        ('{"status": "completed", "claims": {"sharpe": NaN}}', "non-finite"),
+        ('{"status": "completed", "claims": {"sharpe": 1e999}}', "finite JSON number"),
+        ('{"status": "completed", "claims": {"sharpe": 1, "sharpe": 2}}', "duplicate key"),
+        ('{"status": "completed", "status": "completed", "claims": {"sharpe": 1}}', "duplicate key"),
         ('{"status": "cannot_compute", "claims": {"sharpe": null}, "missing_fields": []}', "each missing field once"),
         ("```json\n{}\n```\n```json\n{}\n```", "one JSON object"),
     ],

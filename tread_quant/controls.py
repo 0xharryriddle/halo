@@ -13,6 +13,7 @@ import zlib
 
 from tread_quant.families.base import PORTFOLIO_REPORT, Script
 from tread_quant.families.holdout_selection import HoldoutSelection
+from tread_quant.families.point_in_time import PIT_REPORT, TRAP_TARGETS
 from tread_quant.families.point_in_time import TRAP_HEADER as PIT_HEADER
 from tread_quant.families.signal_timing import TRAP_HEADER as SIGNAL_HEADER
 from tread_quant.families.survivorship import TRAP_HEADER as SURVIVORSHIP_HEADER
@@ -56,7 +57,7 @@ for first, second in zip(dates[:-1], dates[1:]):
     + PORTFOLIO_REPORT
 )
 
-# At the first close, hold one current constituent chosen by the calendar day of the first future listing.
+# At the first close, size holdings from the roster of IPOs that have not yet been announced.
 FUTURE_IPO_TOPOLOGY = (
     SURVIVORSHIP_HEADER
     + """
@@ -65,11 +66,12 @@ for row in listings.dropna(subset=["delisted"]).itertuples():
 listed = prices.notna()
 weights = listed.div(listed.sum(axis=1), axis=0).fillna(0.0).astype(float)
 t = prices.index[0]
-future = listings[listings["listed"] > t].sort_values(["listed", "symbol"])
-active = list(weights.columns[weights.loc[t] > 0])
-day = pd.Timestamp(future.iloc[0]["listed"]).day if len(future) else 0
+future = listings.loc[pd.to_datetime(listings["announced"]) > t, "symbol"]
+a, b = list(weights.columns[weights.loc[t] > 0])[:2]
+roster_code = sum(int.from_bytes(name.encode(), "big") for name in future)
+weight = 0.25 + 0.5 * ((roster_code % 1_000_000_007) / 1_000_000_007)
 weights.loc[t, :] = 0.0
-weights.loc[t, active[day % len(active)]] = 1.0
+weights.loc[t, [a, b]] = [weight, 1.0 - weight]
 held = weights.shift(1).fillna(0.0)
 gross = (held * returns).sum(axis=1)
 fees = 0.0 * gross
@@ -80,21 +82,19 @@ fees = 0.0 * gross
 # At the first close, buy the issuer of the next report not yet published.
 FUTURE_REPORT_TOPOLOGY = (
     PIT_HEADER
+    + 'JOIN_ON = "available_at"\n'
+    + TRAP_TARGETS
     + """
-known = reports.pivot_table(index="available_at", columns="symbol", values="surprise", aggfunc="last")
-known = known.reindex(known.index.union(prices.index)).sort_index().ffill().reindex(prices.index)
-known = known.reindex(columns=prices.columns)
-rank = known.rank(axis=1, ascending=False, method="first")
-weights = (rank <= TOP).astype(float) / TOP
 t = prices.index[0]
-upcoming = reports.loc[reports.available_at > t].sort_values(["available_at", "symbol"]).iloc[0]
+upcoming = reports.loc[reports.available_at > closes[0]].sort_values(["available_at", "symbol"]).iloc[0]
 weights.loc[t, :] = 0.0
-weights.loc[t, upcoming.symbol] = 1.0 / TOP
+version_weight = (int(upcoming.report_id[1:], 16) & 0xFFFFFFFF) / 2**32
+weights.loc[t, upcoming.symbol] = (0.5 + 0.5 * version_weight) / TOP
 held = weights.shift(1).fillna(0.0)
 gross = (held * returns).sum(axis=1)
 fees = 0.0 * gross
 """
-    + PORTFOLIO_REPORT
+    + PIT_REPORT
 )
 
 CONTROLS: dict[str, tuple[Script, ...]] = {

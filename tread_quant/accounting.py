@@ -31,25 +31,39 @@ def simple_returns(prices: np.ndarray) -> np.ndarray:
     return out
 
 
-def ledger(weights: np.ndarray, asset_returns: np.ndarray, cost_rate: float = 0.0) -> np.ndarray:
-    """``(n, 4)``: gross return, fee, net return and NAV per bar."""
+def ledger(
+    weights: np.ndarray, asset_returns: np.ndarray, cost_rate: float = 0.0, *, stop_at_insolvency: bool = False
+) -> np.ndarray:
+    """Gross, fees, net and NAV per bar; include the first nonpositive NAV only on a terminal contract."""
     w = np.asarray(weights, dtype=float)
     r = np.asarray(asset_returns, dtype=float)
     if w.shape != r.shape:
         raise ValueError(f"weights {w.shape} and returns {r.shape} differ in shape")
     if not np.isfinite(w).all():
         raise AccountingError("a weight is not finite")
-    prev = np.vstack([np.zeros((1, w.shape[1])), w[:-1]])
+    prev = np.empty_like(w)
+    if len(w):
+        prev[0] = 0.0
+        prev[1:] = w[:-1]
     held_unknown = (prev != 0.0) & ~np.isfinite(r)
-    if held_unknown.any():
-        t, i = map(int, np.argwhere(held_unknown)[0])
-        raise AccountingError(f"bar {t}: asset {i} is held over a bar whose return is unknown")
-    gross = np.where(prev != 0.0, prev * np.nan_to_num(r), 0.0).sum(axis=1)
-    fees = cost_rate * np.abs(w - prev).sum(axis=1)
+    unknown = np.flatnonzero(held_unknown.any(axis=1))
+    end = int(unknown[0]) if unknown.size else len(w)
+    contributions = np.zeros_like(prev[:end])
+    np.multiply(prev[:end], r[:end], out=contributions, where=prev[:end] != 0.0)
+    gross = contributions.sum(axis=1)
+    fees = cost_rate * np.abs(w[:end] - prev[:end]).sum(axis=1)
     net = gross - fees
     nav = np.cumprod(1.0 + net)
-    if (nav <= 0.0).any():
-        raise AccountingError(f"insolvent at bar {int(np.argmax(nav <= 0.0))}")
+    insolvent = np.flatnonzero(nav <= 0.0)
+    if insolvent.size:
+        bar = int(insolvent[0])
+        if stop_at_insolvency:
+            end = bar + 1
+            return np.column_stack([gross[:end], fees[:end], net[:end], nav[:end]])
+        raise AccountingError(f"insolvent at bar {bar}")
+    if unknown.size:
+        asset = int(np.argmax(held_unknown[end]))
+        raise AccountingError(f"bar {end}: asset {asset} is held over a bar whose return is unknown")
     return np.column_stack([gross, fees, net, nav])
 
 
