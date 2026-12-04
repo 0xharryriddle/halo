@@ -24,15 +24,16 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from tread_quant.contract import parse_json_object
+from tread_quant.contract import parse_json_object, render_claim
 from tread_quant.families import get_family
 from tread_quant.general.items import DATA as PANEL_DATA
 from tread_quant.general.items import PANEL_SIZES, load_panel
-from tread_quant.items import FINAL, SPLITS, TRAIN, Item
+from tread_quant.items import FINAL, FIT_STATE, SPLITS, TRAIN, Item
 from tread_quant.oracle_provenance import oracle_digest
-from tread_quant.oracles import PASS, PROBES
+from tread_quant.oracles import PASS, PROBES, grade_seed
 from tread_quant.refresh import connected_lineages
-from tread_quant.row_provenance import json_digest, recorded_oracle
+from tread_quant.row_provenance import json_digest, replay_arguments
+from tread_quant.runner import SCRIPT_NAME
 from tread_quant.store import Manifest, StoreError, allowed, build_item, read_jsonl
 
 NEAR = 0.80
@@ -477,32 +478,85 @@ def _structured_answer(item: Item | None, role: str | None, text: str) -> bool:
     return _same_tool_output(payload, item.truth.results) or _same_tool_output(payload, item.truth.fit)
 
 
+def _reference_fit_trace(messages: list[dict], item: Item, program: str, stage: dict) -> bool:
+    outputs = {f"out/{name}" for name in item.output.collect()}
+    declared = stage.get("predict_output_sha256")
+    # The trace lists output names, not their bytes; the digest values are declarations, not proof.
+    if not isinstance(declared, dict) or declared.keys() != outputs or any(
+        not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in declared.values()
+    ):
+        return False
+    exchanges = (
+        ("write_file", {"path": SCRIPT_NAME, "content": program}, f"Successfully wrote {len(program)} bytes to {SCRIPT_NAME}"),
+        ("run_solution", {"stage": "fit"}, "Fit ready. Call predict to commit these bytes.\nout/ now holds: out/fit.json"),
+        ("run_solution", {"stage": "predict"}, f"Prediction used the sealed fit.\nout/ now holds: {', '.join(sorted(outputs))}"),
+        ("read_file", {"path": FIT_STATE}, stage["fit"]),
+    )
+    start = int(bool(messages) and messages[0].get("role") == "system")
+    if (
+        len(messages) != start + 2 + 2 * len(exchanges)
+        or messages[start].get("role") != "user" or messages[start].get("content") != item.prompt
+        or messages[-1].get("role") != "assistant" or messages[-1].get("tool_calls")
+        or messages[-1].get("content") != render_claim(item.truth.status, item.truth.claims, item.truth.missing_fields)
+        or any(m.get("tool_calls") for m in messages if m.get("role") != "assistant")
+    ):
+        return False
+    ids = set()
+    for i, (name, arguments, observation) in enumerate(exchanges):
+        request = messages[start + 1 + 2 * i]
+        reply = messages[start + 2 + 2 * i]
+        match request:
+            case {
+                "role": "assistant", "content": "",
+                "tool_calls": [{"type": "function", "id": str(call_id), "function": {"name": called, "arguments": str(raw)}}],
+            }:
+                if not call_id.strip() or call_id in ids or called != name or parse_json_object(raw, "tool arguments") != arguments:
+                    return False
+            case _:
+                return False
+        if (reply.get("role"), reply.get("tool_call_id"), reply.get("name"), reply.get("content")) != (
+            "tool", call_id, name, observation,
+        ):
+            return False
+        ids.add(call_id)
+    return True
+
+
 def _verified_fit_copy(row: dict, own: View, text: str, oracle_sha: str) -> bool:
-    item, receipt = own.item, row.get("oracle_receipt")
-    messages = row.get("messages")
+    item, receipt, messages = own.item, row.get("oracle_receipt"), row.get("messages")
+    origin, producer = row.get("attribution"), row.get("producer")
+    timing = row.get("timing")
+    elapsed = timing.get("regrade_seconds") if isinstance(timing, dict) else None
     if (
-        item is None or item.output.fit is None or row.get("split") != TRAIN or row.get("reward") != 1
+        item is None or not item.output.staged or item.predict_files is None
+        or (row.get("split"), row.get("family"), row.get("variant")) != (TRAIN, item.family, item.variant)
         or row.get("public_sha256") != own.public_digest or row.get("pair_id") != item.pair_id
-        or not isinstance(receipt, dict) or receipt.get("disposition") != "graded" or not isinstance(messages, list)
+        or producer != "first-party-reference" or row.get("source") != producer
+        or not isinstance(origin, dict) or origin.get("producer") != producer or origin.get("license") != "LicenseRef-Halo"
+        or type(row.get("reward")) is not int or row["reward"] != 1 or row.get("oracle_sha256") != oracle_sha
+        or type(elapsed) not in (int, float) or not 0 <= elapsed < math.inf
+        or not isinstance(receipt, dict) or not isinstance(messages, list)
     ):
         return False
-    probes, stage = receipt.get("probes"), receipt.get("stage")
+    stage = receipt.get("stage")
     if (
-        not isinstance(probes, dict) or probes.keys() != set(PROBES)
-        or any(probes[key] != PASS for key in ("fit", "determinism", "holdout_touch"))
-        or not isinstance(stage, dict) or stage.get("fit") != text or stage.get("split") != TRAIN
-        or stage.get("denied") != [] or "commit_rejected" in stage or "predict_error" in stage
-        or not any(m.get("role") == "tool" and m.get("content") == text for m in messages)
+        not isinstance(stage, dict) or stage.get("fit") != text or stage.get("split") != TRAIN
+        or "commit_rejected" in stage or "predict_error" in stage or stage.get("cuts") != list(item.cuts)
+        or type(receipt.get("seed")) is not int
+        or receipt != {"disposition": "graded", "seed": grade_seed(item.item_id), "probes": dict.fromkeys(PROBES, PASS), "stage": stage}
+        or stage.get("fit_files_sha256") != {name: own.inputs[name].raw for name in item.files}
+        or stage.get("predict_files_sha256") != {name: own.inputs[f"predict:{name}"].raw for name in item.predict_files}
     ):
         return False
-    # A receipt is not a signature: bind its committed bytes to the visible observation and independent train fit.
+    # Row hashes are declarations. Compare the actual write and linked read to the reference and the rebuilt world.
+    program = get_family(item.family).reference(item.variant).render(item)
+    sha = _digest(program)
     try:
-        verdict = {**row, "solution": row.get("solution_sha256"), "stage": stage, "probes": probes}
-        _, checked = recorded_oracle(item, verdict, oracle_sha)
-        fitted = parse_json_object(text, "committed fit")
         return (
-            receipt == checked
-            and _same_tool_output(fitted, item.truth.fit)
+            row.get("solution_sha256") == sha == origin.get("code_sha256")
+            and replay_arguments(item, stage, sha) is not None
+            and _same_tool_output(parse_json_object(text, "committed fit"), item.truth.fit)
+            and _reference_fit_trace(messages, item, program, stage)
             and row.get("trace_sha256") == json_digest(messages)
         )
     except ValueError:
