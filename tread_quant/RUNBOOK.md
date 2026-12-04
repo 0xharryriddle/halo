@@ -328,6 +328,8 @@ HF_HUB_OFFLINE=1 python -m scripts.tread.dev_budget --matrix "$HALO_SCRATCH/oss-
 HF_HUB_OFFLINE=1 python -m scripts.tread.dev_budget --matrix "$HALO_SCRATCH/qwen-dev-matrix" --tokenizer "$QWEN_BASE"
 ```
 
+**Modal dev arms.** Download `launch.json`, the completed `arm.json`, and every `seed-N.jsonl` into one directory per job. Give `python -m tread_quant.gates pair-summary` your local copy of the admitted manifest and the **checkpoint passed to `modal_app --model`**, not the shared vLLM alias. Use `raw-base` for the unprompted job and `prompted-base` only for the frozen methodology. No parent `eval-plan.json` or remote mount is needed; do not create a plan for an incomplete or older download. These hashes link files to the producer's run; they are not a signature. Keep staged checkpoints immutable; an unpinned Hub name alone does not prove a weight revision.
+
 **Retention — same single GPU per served arm, CPU grader and summary.** Run the following on each track, once per arm with that arm's loopback endpoint, set `$PANEL` to `dev` before the freeze and to `locked` only after it, and give each `$PANEL_TRACE` a distinct path. Use the evaluation serving contract (precision, template and parser) for each arm. For GPT-OSS set `$PANEL_EXTRA_BODY` to `{"seed":1729,"stop_token_ids":[200012]}` and for Qwen to `{"seed":1729}`. Use `bubblewrap` isolation. `$PANEL_ENV` is the JSON mapping with `panel_set` equal to `$PANEL` and `seed` 1729. Repeat the summary per track with its base and tuned traces. `general_summary.json` and `general_details.json` are separate from dashboard inputs. A `block` or `incomplete` verdict stops release.
 
 ```bash
