@@ -313,7 +313,11 @@ def run_worker(model: str, track: str, seed: int, endpoint: str, out: Path, data
     from halo.inference.endpoints import LOCAL_SERVER_API_KEY  # noqa: PLC0415 — evaluator runtime only
     from tread_quant.evalsum import VARIANTS, save_summary, summarize  # noqa: PLC0415 — evaluator runtime only
     from tread_quant.halo_env import tool_schemas  # noqa: PLC0415 — evaluator runtime only
-    from tread_quant.store import Manifest, read_jsonl  # noqa: PLC0415 — evaluator runtime only
+    from tread_quant.store import (  # noqa: PLC0415 — evaluator runtime only
+        Manifest,
+        read_jsonl,
+        require_split_identity,
+    )
 
     receipt = json.loads((out / RECEIPT_FILE).read_text(encoding="utf-8"))
     split = receipt["split"]
@@ -322,19 +326,21 @@ def run_worker(model: str, track: str, seed: int, endpoint: str, out: Path, data
     save_receipt(out, receipt)
     if data:
         stage_eval_data(data, out, split)
-    grading = Manifest.load(manifest)
-    if any(record.get("split") != split for record in grading.records()):
-        raise ValueError(f"the {split} manifest contains a record from a different split")
-    ids = set()
+    grading = Manifest((require_split_identity(record, split) for record in read_jsonl(manifest)), cache_size=0)
+    prompts = {}
     for row in read_jsonl(dataset):
         if not isinstance(row, dict) or row.keys() != {"item_id", "prompt"}:
             raise ValueError(f"invalid {split} row: expected item_id and prompt")
         item_id = row["item_id"]
-        if not isinstance(item_id, str) or item_id in ids or row != grading.item(item_id).public_row():
+        if not isinstance(item_id, str) or item_id not in grading or item_id in prompts:
             raise ValueError(f"invalid {split} item row: {item_id}")
-        ids.add(item_id)
-    if not ids or len(ids) != len(grading):
+        prompts[item_id] = row["prompt"]
+    if not prompts or len(prompts) != len(grading):
         raise ValueError(f"{split} rows and manifest must name the same non-empty set of items")
+    # Rebuild only after every identity and the complete public item set agree.
+    for item_id, prompt in prompts.items():
+        if prompt != grading.item(item_id).prompt:
+            raise ValueError(f"prompt differs from {split} manifest item {item_id}")
 
     family = TRACKS[track]
     contract = out / "eval-contract.yaml"

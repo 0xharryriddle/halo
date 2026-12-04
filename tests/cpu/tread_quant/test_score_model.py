@@ -13,8 +13,8 @@ import pytest
 
 from scripts.tread import eval_matrix, score_model
 from tread_quant.families import get_family
-from tread_quant.items import CONTRACT_VERSION, VARIANTS
-from tread_quant.store import Manifest, read_jsonl, write_jsonl
+from tread_quant.items import VARIANTS, _digest_id
+from tread_quant.store import read_jsonl, write_jsonl
 
 
 def write_toy_score_bundle(folder, split, pairs):
@@ -298,32 +298,61 @@ def test_explicit_fresh_split_is_not_a_matched_matrix(tmp_path):
         )
 
 
+@pytest.fixture(scope="module", params=["final", "fresh"])
+def toy_score_pair(request, tmp_path_factory):
+    split = request.param
+    source = tmp_path_factory.mktemp(f"TOY-{split}-preflight") / "bundle"
+    write_toy_score_bundle(source, split, 1)
+    return split, source
+
+
 @pytest.mark.parametrize(
-    ("split", "manifest_splits", "row_ids"),
-    [
-        ("fresh", ["final"], [0]),
-        ("final", ["fresh"], [0]),
-        ("fresh", ["fresh", "final"], [0, 1]),
-        ("fresh", ["fresh", "final"], [0]),
-        ("fresh", ["fresh"], [1]),
-        ("fresh", ["fresh", "fresh"], [0]),
-        ("fresh", ["fresh"], [0, 0]),
-        ("fresh", [], []),
-    ],
+    "fault",
+    (
+        "other-split",
+        "other-item-id",
+        "other-pair-id",
+        "other-public-id",
+        "duplicate-public-id",
+        "missing-public-row",
+        "empty",
+        "empty-family",
+        "wrong-variant",
+        "string-seed",
+    ),
 )
-def test_worker_rejects_unmatched_bundle_before_evaluation(split, manifest_splits, row_ids, tmp_path, monkeypatch):
+def test_worker_rejects_unmatched_bundle_before_evaluation(toy_score_pair, fault, tmp_path, monkeypatch):
+    split, source = toy_score_pair
+    records = list(read_jsonl(source / f"{split}.manifest.jsonl"))
+    rows = list(read_jsonl(source / f"{split}.jsonl"))
+    second = records[-1]
+    seed = second["seed"]
+    other = "final" if split == "fresh" else "fresh"
+    if fault == "other-split":
+        second["split"] = other
+    elif fault == "string-seed":
+        second["seed"] = str(seed)
+    elif fault == "empty-family":
+        second["family"] = ""
+    elif fault == "wrong-variant":
+        second["variant"] = "TOY-unknown"
+    family, variant = second["family"], second["variant"]
+    second["item_id"] = _digest_id("tq", family, other if fault == "other-item-id" else split, seed, variant)
+    second["pair_id"] = _digest_id("tqp", family, other if fault == "other-pair-id" else split, seed)
+    rows[-1]["item_id"] = second["item_id"]
+    if fault == "other-public-id":
+        rows[-1]["item_id"] = _digest_id("tq", "signal-timing", other, seed, VARIANTS[-1])
+    elif fault == "duplicate-public-id":
+        rows[-1] = rows[0]
+    elif fault == "missing-public-row":
+        rows.pop()
+    elif fault == "empty":
+        records.clear()
+        rows.clear()
     (tmp_path / eval_matrix.RECEIPT_FILE).write_text(json.dumps({"split": split, "arm_receipts": {"model": {}}}))
-    write_jsonl(
-        tmp_path / f"{split}.manifest.jsonl",
-        ({"item_id": f"TOY-{i}", "split": s, "contract": CONTRACT_VERSION} for i, s in enumerate(manifest_splits)),
-    )
-    write_jsonl(tmp_path / f"{split}.jsonl", ({"item_id": f"TOY-{i}", "prompt": "toy"} for i in row_ids))
-
-    def toy_item(store, item_id):
-        assert store.record(item_id)["split"] == split, "wrong-split world rebuilt"
-        return SimpleNamespace(split=split, public_row=lambda: {"item_id": item_id, "prompt": "toy"})
-
-    monkeypatch.setattr(Manifest, "item", toy_item)
+    write_jsonl(tmp_path / f"{split}.manifest.jsonl", records)
+    write_jsonl(tmp_path / f"{split}.jsonl", rows)
+    monkeypatch.setattr(get_family("signal-timing"), "build", lambda *a: pytest.fail("built a world before preflight"))
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("invalid bundle reached evaluator"))
     with pytest.raises(ValueError):
         score_model.run_worker("TOY/model", "ft-hf", 17, "unused", tmp_path)
