@@ -244,7 +244,7 @@ def test_online_config_runs_only_generated_train_rows_and_grades_exactly(
     assert model.use_peft and (model.lora_r, model.lora_alpha) == (32, 64)
     targets = {"q_proj", "k_proj", "v_proj", "o_proj", "down_proj"}
     if track == "gpt-oss-20b":
-        assert model.model_name_or_path == "unsloth/gpt-oss-20b-BF16"
+        assert model.model_name_or_path == "openai/gpt-oss-20b"
         assert rollout.routing_replay == "rollout" and rollout.use_chunked_grpo_logprobs
         assert rollout.rollout_stop_tokens == ["<|call|>"]
         assert args.chat_template == "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
