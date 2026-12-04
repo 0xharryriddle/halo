@@ -55,6 +55,8 @@ _NOT_REFERENCES = {
     },
     # A page the release check plants in its scratch copy of the docs.
     "tests/cpu/config/test_release_version_in_sync.py": {"human-docs/planted.md"},
+    # A git ref (remote/branch) of the upstream competition branch, read with `git show`.
+    "tests/cpu/tread_quant/test_manifest_lint.py": {"halo/competition"},
 }
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
