@@ -13,6 +13,7 @@ from tread_quant.items import CLEAN_TWIN, TRAIN, TRAP
 from tread_quant.store import build_item, read_jsonl, world_seed
 
 PLAN = Path(__file__).resolve().parents[3] / "tread_quant/configs/final-split.yaml"
+PLAN_TEST_SALT = "test-final-plan"
 
 
 def _plan():
@@ -29,7 +30,14 @@ def _write_plan(tmp_path, plan):
     return path
 
 
-def _run(plan, out, *extra):
+def _run(monkeypatch, plan, out, *extra):
+    # Exercise the real plan CLI (no salt override); only its test world builder and admission are replaced.
+    def fixture_item(family, split, index, variant, salt):
+        assert split == "final" and not salt
+        return build_item(family, split, index, variant, salt=PLAN_TEST_SALT)
+
+    monkeypatch.setattr(generate, "build_item", fixture_item)
+    monkeypatch.setattr(generate, "_admit", _fixture_admission)
     return generate.main(["--split", "final", "--plan", str(plan), "--admit", "--out", str(out), *extra])
 
 
@@ -77,11 +85,10 @@ def test_pair_dedup_compares_the_task_as_well_as_its_calibration_files(tmp_path,
 
 
 def test_plan_backfills_only_rejected_twins_and_publishes_exact_counts(tmp_path, monkeypatch):
-    monkeypatch.setattr(generate, "_admit", _fixture_admission)
     raw = _plan()
     path = _write_plan(tmp_path, raw)
     out = tmp_path / "final"
-    assert _run(path, out, "--start", "7", "--jobs", "2") == 0
+    assert _run(monkeypatch, path, out, "--start", "7", "--jobs", "2") == 0
 
     target = raw["eval-in"] | raw["eval-out"]
     summary = json.loads((out / "final.summary.json").read_text())
@@ -91,7 +98,7 @@ def test_plan_backfills_only_rejected_twins_and_publishes_exact_counts(tmp_path,
     records = list(read_jsonl(out / "final.manifest.jsonl"))
     assert Counter(row["family"] for row in records) == {name: 2 * pairs for name, pairs in target.items()}
     assert Counter(row["seed"] for row in records if row["family"] == "corporate-actions") == {
-        world_seed("corporate-actions", "final", index): 2 for index in (8, 9)
+        world_seed("corporate-actions", "final", index, PLAN_TEST_SALT): 2 for index in (8, 9)
     }
     assert len(list(read_jsonl(out / "final.jsonl"))) == len(records)
     attempts = list(read_jsonl(out / "final.admission.jsonl"))
@@ -100,12 +107,11 @@ def test_plan_backfills_only_rejected_twins_and_publishes_exact_counts(tmp_path,
 
 
 def test_plan_fails_without_publishing_an_incomplete_final(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(generate, "_admit", _fixture_admission)
     plan = _plan()
     plan["max_extra_worlds_per_family"] = 0
     out = tmp_path / "final"
     with pytest.raises(SystemExit) as exc:
-        _run(_write_plan(tmp_path, plan), out, "--start", "7")
+        _run(monkeypatch, _write_plan(tmp_path, plan), out, "--start", "7")
     assert exc.value.code == 2
     assert "corporate-actions: admitted 1/2 pairs after 2 world indices" in capsys.readouterr().err
     assert not out.exists()
@@ -140,9 +146,15 @@ def test_plan_rejects_duplicate_keys(tmp_path):
 
 @pytest.mark.parametrize(
     "args",
-    [("--split", "dev", "--admit"), ("--split", "final"), ("--split", "final", "--admit", "--family", "no-edge")],
+    [
+        ("--split", "dev", "--admit"),
+        ("--split", "final"),
+        ("--split", "final", "--admit", "--family", "no-edge"),
+        ("--split", "final", "--admit", "--salt", PLAN_TEST_SALT),
+    ],
 )
-def test_plan_requires_final_admission_and_no_family_override(tmp_path, args):
+def test_plan_rejects_overrides_before_building_worlds(tmp_path, args, monkeypatch):
+    monkeypatch.setattr(generate, "build_item", lambda *a, **kw: pytest.fail("invalid plan built a world"))
     with pytest.raises(SystemExit) as exc:
         generate.main([*args, "--plan", str(_write_plan(tmp_path, _plan())), "--out", str(tmp_path / "final")])
     assert exc.value.code == 2

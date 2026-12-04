@@ -275,7 +275,7 @@ def test_refresh_reuses_render_and_refuses_bad_rows(
 ):
     train = build_item("signal-timing", "train", 0, "trap")
     dev = build_item("signal-timing", "dev", 0, "trap")
-    final = build_item("signal-timing", "final", 0, "trap")
+    final = build_item("signal-timing", "final", 0, "trap", salt="test-runbook")
     manifest, path = refresh_train_manifest, tmp_path / "rollout.jsonl"
     write_jsonl(manifest, [*read_jsonl(manifest), dev.record(), final.record()])
     tok = tmp_path / "tokenizer"
