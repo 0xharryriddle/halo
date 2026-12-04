@@ -216,6 +216,10 @@ def test_other_revision_requires_an_explicit_receipt_override(snapshot, tmp_path
     _convert(other, output, "--allow-other-revision")
     lineage = json.loads((output / "lineage.json").read_text())
     assert lineage["source_revision"] == revision and lineage["allow_other_revision"] is True
+    with pytest.raises(SystemExit) as exc:
+        _cli("--verify", output)
+    assert exc.value.code != 0
+    assert "not the pinned" in capsys.readouterr().err
 
 
 def test_incomplete_packed_pair_is_not_published(snapshot, tmp_path, capsys):

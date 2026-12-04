@@ -285,11 +285,15 @@ def convert_snapshot(source: Path, output: Path, *, allow_other_revision: bool =
 
 
 def verify_output(output: Path) -> None:
-    """Refuse missing, added, or altered files against the saved output hashes."""
+    """Refuse an off-pin conversion and missing, added, or altered files against the saved output hashes."""
     lineage = _read_json(output / _LINEAGE)
     expected = lineage.get("output_files")
     if lineage.get("schema") != _SCHEMA or not isinstance(expected, dict) or not expected:
         raise ValueError(f"invalid {_LINEAGE} output hash manifest")
+    if lineage.get("source_revision") != SOURCE_REVISION or lineage.get("allow_other_revision") is not False:
+        raise ValueError(
+            f"{_LINEAGE} records revision {lineage.get('source_revision')}, not the pinned {SOURCE_REVISION}"
+        )
     files = _files(output)
     del files[_LINEAGE]
     if files.keys() != expected.keys():
