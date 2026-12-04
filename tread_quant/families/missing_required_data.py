@@ -335,6 +335,9 @@ class MissingRequiredData(Family):
         first, column = days.index(entry["listed"]), names.index(entry["symbol"])
         prices[:first, column] = prices[first, column]
         entry["listed"] = days[0]
+        # Move opening membership and a held price at the first bar that contributes to the report.
+        lo = days.index(item.params["start"])
+        prices[lo:, column] *= float(rng.uniform(1.025, 1.05))
         text = io.StringIO()
         writer = csv.DictWriter(text, reader.fieldnames, lineterminator="\n")
         writer.writeheader()

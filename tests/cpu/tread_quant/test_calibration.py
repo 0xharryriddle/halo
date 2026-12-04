@@ -56,6 +56,7 @@ def _complete(plan, records):
                 "variant": case["variant"],
                 "split": split,
                 "seed": world_seed(case["family"], split, 0, CALIBRATION_SALT),
+                "oracle_sha256": plan["oracle_sha256"],
                 "ok": True,
                 "reference_probes": dict.fromkeys(case["required_pass"], "pass"),
                 "checks": checks,
@@ -73,7 +74,7 @@ def test_plan_covers_every_family_and_variant_with_enough_negatives(plan):
         (name, variant) for name, family in FAMILIES.items() for variant in family.variants
     }
     assert plan["negatives"] >= MIN_NEGATIVES
-    assert all(any(n["name"] == "literal-output" for n in c["negatives"]) for c in plan["cases"])
+    assert all({"literal-output", "literal-results"} <= {n["name"] for n in c["negatives"]} for c in plan["cases"])
 
 
 def test_real_admissions_match_the_plan(plan, records):
@@ -111,12 +112,28 @@ def test_each_drift_from_the_plan_blocks(plan, records, drift):
 
 
 def test_low_admission_rate_and_stale_oracle_block(plan, records):
-    rows = _complete(plan, records)
+    rows = copy.deepcopy(_complete(plan, records))
     for row in rows[: len(rows) // 10 + 1]:
         row["ok"] = False
     assert any("admission rate" in r for r in check(plan, rows)["reasons"])
     stale = {**plan, "oracle_sha256": "0" * 64}
     assert any("oracle sources changed" in r for r in check(stale, _complete(plan, records))["reasons"])
+
+
+@pytest.mark.parametrize("digest", (None, "0" * 64))
+def test_admissions_must_match_the_frozen_oracle_digest(plan, records, digest):
+    rows = copy.deepcopy(_complete(plan, records))
+    row = rows[0]
+    if digest is None:
+        row.pop("oracle_sha256")
+    else:
+        row["oracle_sha256"] = digest
+    receipt = check(plan, rows)
+    assert receipt["verdict"] == "block"
+    assert receipt["admitted"] == len(rows) - 1
+    assert receipt["deviations"] == [
+        {"item_id": row["item_id"], "problem": "admission oracle_sha256 does not match the frozen plan"}
+    ]
 
 
 def test_scored_final_worlds_are_never_calibration_evidence(plan, records):

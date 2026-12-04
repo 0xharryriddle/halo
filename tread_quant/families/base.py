@@ -62,6 +62,7 @@ class Family(ABC):
     variants: tuple[str, ...] = (TRAP, CLEAN_TWIN)
     references: dict[str, Script]
     mutants: tuple[Script, ...] = ()
+    sensitivity_invariant_artifacts: frozenset[str] = frozenset()
 
     @abstractmethod
     def build(self, seed: int, variant: str = TRAP, split: str = TRAIN) -> Item:
@@ -79,6 +80,9 @@ class Family(ABC):
         """The inputs of a world that agrees with ``item`` on everything known at the close of ``cut`` and is redrawn
         after it; ``None`` when the family has no counterfactual for this item."""
         return None
+
+    def supports_sensitivity(self) -> bool:
+        return type(self).sensitivity_world is not Family.sensitivity_world
 
     def sensitivity_world(self, item: Item, rng: np.random.Generator) -> Item | None:
         """Change known inputs and recompute truth without changing the prompt or output grid."""

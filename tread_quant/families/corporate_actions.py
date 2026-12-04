@@ -24,7 +24,7 @@ from tread_quant.families.base import (
     symbols,
     trading_days,
 )
-from tread_quant.items import CLEAN_TWIN, TRAIN, TRAP, Item
+from tread_quant.items import CLEAN_TWIN, POSITIONS, TRAIN, TRAP, Item
 
 PRICE_HEADER = (
     IMPORTS
@@ -145,6 +145,7 @@ class CorporateActions(PortfolioFamily):
     title = "Corporate actions"
     mechanisms = ("split and reverse split ratios", "ex-date cash per old share", "already adjusted prices")
     protected = True
+    sensitivity_invariant_artifacts = frozenset({POSITIONS})
     references = {
         TRAP: Script("reference", PRICE_HEADER + ACTION_MATRICES + ACTION_RETURNS + PORTFOLIO, (TRAP,)),
         CLEAN_TWIN: Script("reference", PRICE_HEADER + CLOSE_RETURNS + PORTFOLIO, (CLEAN_TWIN,)),

@@ -8,7 +8,8 @@ import pandas as pd
 import pytest
 
 from tread_quant.families.corporate_actions import CorporateActions
-from tread_quant.items import CLEAN_TWIN, TRAP
+from tread_quant.items import CLEAN_TWIN, POSITIONS, TRAP
+from tread_quant.oracles import grade_seed
 from tread_quant.runner import LocalExecutor
 from tread_quant.selfcheck import admit
 
@@ -27,6 +28,14 @@ def test_corporate_actions_admission(seed):
         assert not re.search(r"\b(trap|twin|clean)\b", item.prompt, re.IGNORECASE)
         report = admit(family, item, executor)
         assert report.ok, [(check.name, check.detail) for check in report.checks if not check.ok]
+
+        sensitivity = family.sensitivity_world(item, np.random.default_rng([grade_seed(item.item_id), 6067]))
+        assert sensitivity.output == item.output
+        assert family.sensitivity_invariant_artifacts == {POSITIONS}
+        assert sensitivity.files["data/prices.csv"] != item.files["data/prices.csv"]
+        np.testing.assert_array_equal(sensitivity.truth.weights, item.truth.weights)
+        assert not np.allclose(sensitivity.truth.ledger, item.truth.ledger)
+        assert sensitivity.truth.results != item.truth.results
 
         rng = np.random.default_rng(seed)
         assert item.cuts

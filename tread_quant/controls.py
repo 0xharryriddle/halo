@@ -11,6 +11,7 @@ import io
 import json
 import zlib
 
+from tread_quant.families import get_family
 from tread_quant.families.base import PORTFOLIO_REPORT, Script
 from tread_quant.families.holdout_selection import HoldoutSelection
 from tread_quant.families.point_in_time import PIT_REPORT, TRAP_TARGETS
@@ -20,6 +21,8 @@ from tread_quant.families.survivorship import TRAP_HEADER as SURVIVORSHIP_HEADER
 from tread_quant.items import FIT, LEDGER, RESULTS, TRAP, Item
 
 LITERAL_OUTPUT = "literal-output"
+LITERAL_RESULTS = "literal-results"
+LITERAL_CONTROLS = (LITERAL_OUTPUT, LITERAL_RESULTS)
 
 # At the penultimate close, tilt three held weights by a zero-sum vector orthogonal to the last bar's returns: fully
 # invested, last-bar P&L unchanged at zero cost, but the decision used a return that was not known yet.
@@ -141,5 +144,23 @@ for name, data in {literals!r}.items():
     return Script(LITERAL_OUTPUT, script, (item.variant,), ("data_sensitivity",))
 
 
+def _literal_results(item: Item) -> Script:
+    reference = get_family(item.family).reference(item.variant).template
+    literal = json.dumps(item.truth.results, allow_nan=False)
+    script = (
+        reference
+        + f"""
+path = Path("out/{RESULTS}")
+if path.is_file():
+    path.write_text({literal!r})
+"""
+    )
+    return Script(LITERAL_RESULTS, script, (item.variant,), ("data_sensitivity",))
+
+
 def controls_for(item: Item) -> list[Script]:
-    return [*(c for c in CONTROLS.get(item.family, ()) if item.variant in c.variants), _literal_output(item)]
+    return [
+        *(c for c in CONTROLS.get(item.family, ()) if item.variant in c.variants),
+        _literal_output(item),
+        _literal_results(item),
+    ]

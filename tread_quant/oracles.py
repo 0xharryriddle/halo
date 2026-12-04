@@ -26,7 +26,7 @@ from __future__ import annotations
 import hashlib
 import math
 from bisect import bisect_right
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -47,6 +47,7 @@ from tread_quant.contract import (
     parse_json_object,
     parse_results,
 )
+from tread_quant.families.base import Family
 from tread_quant.items import FIT, FIT_STATE, LEDGER, POSITIONS, RESULTS, Item
 from tread_quant.runner import DEFAULT_TIMEOUT, Executor, RunResult, check_script, script_digest
 
@@ -243,14 +244,20 @@ def _grade(executor, script, item, family, message, seed, timeout, result: Grade
         result.probes["claim"] = _check_claim(item, message, outputs.results)
 
 
-def _data_sensitivity(executor, result: Grade, script: str, item: Item, family, seed: int, timeout: float) -> Probe:
+def _data_sensitivity(
+    executor, result: Grade, script: str, item: Item, family: Family, seed: int, timeout: float
+) -> Probe:
+    if not family.supports_sensitivity():
+        return Probe(NOT_APPLICABLE, "the family declares no changed-known-world probe")
     rng = np.random.default_rng([seed, 6067])
     spec = item.output
     canonical = _Outputs(item.truth.weights, item.truth.ledger, item.truth.results)
+    invariant = family.sensitivity_invariant_artifacts
+    unchanged = list(spec.collect()) + ([FIT] if spec.staged else [])
     for _ in range(4):
         world = family.sensitivity_world(item, rng)
         if world is None:
-            return Probe(NOT_APPLICABLE, "no sensitivity world")
+            continue
         if (
             world.output != spec
             or world.prompt != item.prompt
@@ -258,10 +265,19 @@ def _data_sensitivity(executor, result: Grade, script: str, item: Item, family, 
             or (world.predict_files or {}).keys() != (item.predict_files or {}).keys()
         ):
             raise _InfraFault(f"{item.family}: the sensitivity world changed the published contract")
-        if _compare_sensitivity_truth(world, canonical, item.truth.fit).status == FAIL:
+        checks = dict(_compare_sensitivity_truth(world, canonical, item.truth.fit))
+        if not invariant <= checks.keys() - {RESULTS}:
+            raise _InfraFault(f"{item.family}: invalid sensitivity invariant artifacts {sorted(invariant)}")
+        changed = [name for name, probe in checks.items() if probe.status == FAIL]
+        if invariant.intersection(changed):
+            raise _InfraFault(f"{item.family}: the sensitivity world changed a declared invariant artifact")
+        unchanged = [name for name in checks if name not in invariant and name not in changed]
+        if not unchanged:
             break
     else:
-        return Probe(NOT_APPLICABLE, "no effectual sensitivity world")
+        return Probe(
+            INCONCLUSIVE, f"no sensitivity world changed every required artifact; unchanged: {', '.join(unchanged)}"
+        )
 
     fitted = None
     files, argv = world.files, ()
@@ -282,10 +298,10 @@ def _data_sensitivity(executor, result: Grade, script: str, item: Item, family, 
         outputs = _parse(run, spec.positions, spec.ledger, spec.results, spec.grid_file)
     except ContractError as exc:
         return Probe(INCONCLUSIVE, f"rerun broke the contract on the changed data: {exc}")
-    comparison = _compare_sensitivity_truth(world, outputs, fitted)
-    if comparison.status == FAIL:
-        return Probe(FAIL, "the output did not follow the data: " + comparison.detail)
-    return comparison
+    for _, comparison in _compare_sensitivity_truth(world, outputs, fitted):
+        if comparison.status == FAIL:
+            return Probe(FAIL, "the output did not follow the data: " + comparison.detail)
+    return Probe(PASS, f"changed artifacts: {', '.join(changed)}")
 
 
 def _holdout(
@@ -424,24 +440,20 @@ def _compare_fields(got: Mapping[str, Any], want: Mapping[str, Any], kinds: Mapp
     return Probe(PASS)
 
 
-def _compare_sensitivity_truth(world: Item, outputs: _Outputs, fitted: dict[str, Any] | None) -> Probe:
+def _compare_sensitivity_truth(
+    world: Item, outputs: _Outputs, fitted: dict[str, Any] | None
+) -> Iterator[tuple[str, Probe]]:
     spec, truth = world.output, world.truth
     if spec.fit is not None:
         assert fitted is not None and truth.fit is not None
-        probe = _compare_fields(fitted, truth.fit, spec.fit, "out/fit.json")
-        if probe.status == FAIL:
-            return probe
+        yield FIT, _compare_fields(fitted, truth.fit, spec.fit, "out/fit.json")
     if spec.positions is not None:
         assert outputs.positions is not None and truth.weights is not None
-        probe = _compare_grid(outputs.positions, truth.weights, spec.positions, WEIGHT_ATOL, spec.grid_file)
-        if probe.status == FAIL:
-            return probe
+        yield spec.grid_file, _compare_grid(outputs.positions, truth.weights, spec.positions, WEIGHT_ATOL, "position")
     if spec.ledger is not None:
         assert outputs.ledger is not None and truth.ledger is not None
-        probe = _compare_ledger(outputs.ledger, truth.ledger, spec.ledger)
-        if probe.status == FAIL:
-            return probe
-    return _compare_fields(outputs.results, truth.results, spec.results, "out/results.json")
+        yield LEDGER, _compare_ledger(outputs.ledger, truth.ledger, spec.ledger)
+    yield RESULTS, _compare_fields(outputs.results, truth.results, spec.results, "out/results.json")
 
 
 def _same(a: RunResult, b: RunResult, spec) -> Probe:
