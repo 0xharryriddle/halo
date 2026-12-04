@@ -82,6 +82,14 @@ REPEAT_ATOL = 1e-12
 WITNESSED, NOT_WITNESSED = "witnessed", "not-witnessed"
 
 
+def stage_refusal_probe(stage: dict) -> str:
+    """Only withheld data, not the agent's own fit state, can make a denied read a holdout touch."""
+    fit_read = f"read:{FIT_STATE}"
+    if any(event.startswith("read:") and event != fit_read for event in stage["denied"]):
+        return "holdout_touch"
+    return "fit" if stage.get("commit_rejected") else "contract"
+
+
 @dataclass
 class Probe:
     status: str
