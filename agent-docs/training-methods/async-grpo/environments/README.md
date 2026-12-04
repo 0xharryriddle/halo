@@ -25,7 +25,7 @@ An episode ends when the environment reports it done, or at `max_turns`.
 | `code_contests` | `CodeContestsEnvironment` | scratchpad test tool, `submit_solution` (+ [`notes`](tasks/code-contests/tools.md#notes) under `notes`) | 15 |
 | `codeforces` | `CodeContestsEnvironment` | same, graded by token comparison | 15 |
 | `mcp` | `NativeMCPClientEnvironment` | whatever the server advertises | 10 |
-| `tread_quant` | `TreadQuantEnvironment` | workspace file ops, `run_bash_command`, `run_python`, `run_solution` ([Tread-Quant](tasks/tread-quant.md)) | 24 |
+| `tread_quant` | `TreadQuantEnvironment` | workspace file ops, `run_bash_command`, `run_python`, `run_solution` ([Tread-Quant](tasks/tread-quant.md)) | 6 |
 | `tread_general` | `TreadGeneralEnvironment` | `currency_rate`, `unit_converter`, `calendar_lookup`, `catalogue_search` (fixture lookups; general-capability panel in `tread_quant/general/`) | 10 |
 
 The last column is the class's own turn budget, which `max_turns: null` keeps.

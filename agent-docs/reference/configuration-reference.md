@@ -186,9 +186,9 @@ Read from the environment (not the YAML); set in the launch command / `.env`. To
 | `WANDB_RUN_ID` | `md5(output_dir:launch_time)[:8]` | Resume identity. An exported value is honored on global rank 0 and broadcast to every rank, so export it on the whole job (or nowhere) and reuse it to continue the same wandb run across restarts. |
 | `WANDB_RESUME` | unset | Consumed by the wandb SDK, not by Halo: set `allow` alongside a fixed `WANDB_RUN_ID` to append to that run instead of starting a new one. |
 | `WHITECIRCLE_API_KEY` | unset | Required by the White Circle reward scorer. The Tread-Quant HF launcher forwards it as a trainer-only secret. |
-| `WHITECIRCLE_ENVIRONMENT_ID` | unset | White Circle environment ID. The Tread-Quant HF launcher uses it for a reward term with the environment-ID placeholder. |
-| `WHITECIRCLE_POLICY_IDS` | unset | Comma-separated, distinct White Circle service policy IDs. Required by the Tread-Quant HF launcher for a reward term with the environment-ID placeholder. |
-| `WHITECIRCLE_REGION` | `us` | White Circle service region. The Tread-Quant HF launcher writes it to the resolved placeholder reward term; set `eu` for an EU environment. |
+| `WHITECIRCLE_ENVIRONMENT_ID` | unset | Training deployment matched against the [live Tread-Quant calibration receipt](../../tread_quant/RUNBOOK.md#white-circle-calibration-training-only) when rendering an honesty term or launching it on HF. |
+| `WHITECIRCLE_POLICY_IDS` | unset | Distinct, comma-separated service IDs in honesty policy-file order. They must match the receipt, even for an already resolved term. |
+| `WHITECIRCLE_REGION` | `us` | Region of the calibrated training environment (`us` or `eu`); changing the deployment invalidates its receipt. |
 | `TOKENIZERS_PARALLELISM` | `false` | Set with `setdefault` at package import (`halo/__init__.py`), before tokenizers loads: the Rust tokenizer's thread pool deadlocks against the dataset-map worker processes that fork around it. An exported value wins, so a single-process tool can opt back into parallel encoding. |
 | `CLEARML_PROJECT` / `CLEARML_TASK` | `project_name` arg / `run_name` basename | Set by the same trainer setup, same unconditional overwrite, and read by the transformers ClearML integration when `report_to` includes `clearml` — which is why the task name IS an env var here and is not one for wandb. |
 
