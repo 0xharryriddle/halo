@@ -14,7 +14,6 @@ split never reach the model: they are rebuilt on the grader's side only.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from collections.abc import Iterator
@@ -45,7 +44,7 @@ from halo.environments.tools.toolsets import (
 )
 from tread_quant.families import get_family
 from tread_quant.items import TRAIN, Item
-from tread_quant.oracles import FAIL, PROBES, Grade, grade
+from tread_quant.oracles import FAIL, PROBES, Grade, grade, grade_seed
 from tread_quant.runner import SCRIPT_NAME, Executor
 from tread_quant.sandbox import BwrapExecutor, HaloSandboxExecutor, build_executor
 from tread_quant.store import Manifest
@@ -398,11 +397,6 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         for name in PROBES:
             metrics[f"outcome/probe_{name}_fail"] = float(probes.get(name) == FAIL)
         return metrics
-
-
-def grade_seed(item_id: str) -> int:
-    """Counterfactual draws per item: stable across regrades, different across items."""
-    return int.from_bytes(hashlib.sha256(item_id.encode()).digest()[:4], "big")
 
 
 def build_tools(code_timeout: float = 60.0) -> NativeToolRegistry:

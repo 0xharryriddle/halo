@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+from dataclasses import replace
 
 import numpy as np
 
@@ -205,3 +206,18 @@ class ReturnAlgebra(Family):
             truth=Truth(results=results, status=COMPLETED, claims=dict(results)),
             mechanisms=self.mechanisms,
         )
+
+    def sensitivity_world(self, item: Item, rng: np.random.Generator) -> Item:
+        name, text = next(iter(item.files.items()))
+        is_log = name == LOG_RETURNS
+        column = "log_return" if is_log else "simple_return"
+        rows = list(csv.DictReader(io.StringIO(text)))
+        encoded = np.fromiter((float(row[column]) for row in rows), dtype=float)
+        shock = float(rng.uniform(0.04, 0.12))
+        if is_log:
+            encoded[0] -= shock
+        else:
+            encoded[0] = (1 + encoded[0]) * np.exp(-shock) - 1
+        changed = _returns_csv([row["date"] for row in rows], column, encoded)
+        results = _metrics(np.expm1(encoded) if is_log else encoded)
+        return replace(item, files={name: changed}, truth=Truth(results, COMPLETED, dict(results)))

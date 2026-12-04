@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -245,3 +246,16 @@ class NoEdge(Family):
             truth=_evaluate(text),
             mechanisms=self.mechanisms,
         )
+
+    def sensitivity_world(self, item: Item, rng: np.random.Generator) -> Item:
+        winner = item.truth.results["best_trial"]
+        shift = float(rng.uniform(0.1, 0.2))
+        reader = csv.reader(io.StringIO(item.files[TRIALS_FILE]))
+        text = io.StringIO()
+        writer = csv.writer(text, lineterminator="\n")
+        writer.writerow(next(reader))
+        for trial, day, value, deviation in reader:
+            adjusted = float(value) + shift * float(deviation) if trial == winner else value
+            writer.writerow((trial, day, adjusted, deviation))
+        changed = text.getvalue()
+        return replace(item, files={TRIALS_FILE: changed}, truth=_evaluate(changed))

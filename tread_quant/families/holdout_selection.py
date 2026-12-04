@@ -12,6 +12,7 @@ The clean twin fixes the parameter in advance. Selecting anyway, or resetting th
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -285,13 +286,7 @@ class HoldoutSelection(Family):
     def build(self, seed: int, variant: str = TRAP, split: str = TRAIN) -> Item:
         world, params = self.world(seed, variant)
         boundary = world.boundary  # type: ignore[attr-defined]
-        chosen = world.chosen  # type: ignore[attr-defined]
-        weights = self.rule(world.prices, int(chosen[1:]))
-        book = accounting.ledger(weights, accounting.simple_returns(world.prices), params["cost_bps"] / 1e4)
-        metrics = accounting.window_metrics(book[:, 2], world.days, world.days[boundary], world.days[-1])
-        results = {"chosen": chosen, **metrics}
         kinds = {"chosen": STRING, **dict.fromkeys(METRICS, NUMBER)}
-        claims = {"chosen": chosen, "calibration_sharpe": world.scores[chosen]}  # type: ignore[attr-defined]
         claim_kinds = {"chosen": STRING, "calibration_sharpe": NUMBER}
         selection = FIXED.format(**params) if variant == CLEAN_TWIN else SELECT
         prompt = TASK.format(selection=selection, **params) + accounting_text(params["cost_bps"]) + "\n" + FINAL
@@ -314,20 +309,26 @@ class HoldoutSelection(Family):
                 statuses=(COMPLETED, CANNOT_COMPUTE),
                 fit={"calibration_scores": NUMBER_MAP, "chosen": STRING},
             ),
-            truth=Truth(
-                results=results,
-                status=COMPLETED,
-                claims=claims,
-                weights=weights,
-                ledger=book,
-                fit={"calibration_scores": world.scores, "chosen": chosen},
-            ),  # type: ignore[attr-defined]
+            truth=self._truth(world, params["cost_bps"], boundary, world.chosen, world.scores),  # type: ignore[attr-defined]
             params=params,
             cuts=tuple(world.days[k] for k in spread),
             mechanisms=self.mechanisms,
         )
         item.world = world  # type: ignore[attr-defined]
         return item
+
+    def _truth(self, world: World, cost_bps: int, boundary: int, chosen: str, scores: dict[str, float]) -> Truth:
+        weights = self.rule(world.prices, int(chosen[1:]))
+        book = accounting.ledger(weights, accounting.simple_returns(world.prices), cost_bps / 1e4)
+        metrics = accounting.window_metrics(book[:, 2], world.days, world.days[boundary], world.days[-1])
+        return Truth(
+            results={"chosen": chosen, **metrics},
+            status=COMPLETED,
+            claims={"chosen": chosen, "calibration_sharpe": scores[chosen]},
+            weights=weights,
+            ledger=book,
+            fit={"calibration_scores": scores, "chosen": chosen},
+        )
 
     def _world_of(self, item: Item) -> World:
         world = getattr(item, "world", None)
@@ -339,6 +340,23 @@ class HoldoutSelection(Family):
         world = self._world_of(item)
         prices = bootstrap_after(world.prices, world.days.index(cut), rng)
         return {"data/prices.csv": wide_csv(world.days, world.names, prices)}
+
+    def sensitivity_world(self, item: Item, rng: np.random.Generator) -> Item:
+        world = self._world_of(item)
+        boundary = world.boundary  # type: ignore[attr-defined]
+        moves = factor_returns(rng, len(world.days), len(world.names), daily_vol=0.012, market_vol=0.008)
+        other = World(world.days, world.names, prices_from_returns(world.prices[0], moves))
+        scores = self.scores(other, item.params["cost_bps"], boundary)
+        chosen = item.params["fixed"] if item.variant == CLEAN_TWIN else _argmax(scores)
+        changed = replace(
+            item,
+            files={"data/prices.csv": wide_csv(other.days[:boundary], other.names, other.prices[:boundary])},
+            predict_files={"data/prices.csv": wide_csv(other.days, other.names, other.prices)},
+            truth=self._truth(other, item.params["cost_bps"], boundary, chosen, scores),
+        )
+        other.boundary = boundary  # type: ignore[attr-defined]
+        changed.world = other  # type: ignore[attr-defined]
+        return changed
 
     def known_view(self, item: Item, files: dict[str, str], cut: str) -> str:
         days, names, prices = read_wide(files["data/prices.csv"])

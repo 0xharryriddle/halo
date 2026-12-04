@@ -415,6 +415,18 @@ class TimestampAlignment(PortfolioFamily):
                 return other
         raise RuntimeError(f"{self.name}: no effectual redraw at {world.days[cut]}")
 
+    def _sensitivity_draw(self, world: World, item: Item, rng: np.random.Generator) -> TimestampWorld:
+        assert isinstance(world, TimestampWorld)
+        sources, scores = _asof(world)
+        column = int(np.nanargmin(scores[0]))
+        symbol, release = world.names[column], sources[0, column]
+        value = int(np.nanmax(scores[0])) + int(rng.integers(1, 10))
+        observations = tuple(
+            replace(event, value=value) if event.symbol == symbol and event.instant == release else event
+            for event in world.observations
+        )
+        return replace(world, observations=observations)
+
     def known_view(self, item: Item, files: dict[str, str], cut: str) -> str:
         """Preserve literal rows: date labels for the tape, actual availability for raw observations."""
         names = (PRICES, OBSERVATIONS if item.variant == TRAP else ALIGNED_VALUES)
