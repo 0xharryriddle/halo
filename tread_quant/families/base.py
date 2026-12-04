@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import io
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -78,6 +78,10 @@ class Family(ABC):
     def perturb(self, item: Item, cut: str, rng: np.random.Generator) -> dict[str, str] | None:
         """The inputs of a world that agrees with ``item`` on everything known at the close of ``cut`` and is redrawn
         after it; ``None`` when the family has no counterfactual for this item."""
+        return None
+
+    def sensitivity_world(self, item: Item, rng: np.random.Generator) -> Item | None:
+        """Change known inputs and recompute truth without changing the prompt or output grid."""
         return None
 
     def known_view(self, item: Item, files: dict[str, str], cut: str) -> str:
@@ -191,6 +195,25 @@ class PortfolioFamily(Family):
         world = self._world_of(item)
         other = self.redraw(world, world.days.index(cut), rng)
         return self.files(other, item.variant)
+
+    def sensitivity_world(self, item: Item, rng: np.random.Generator) -> Item:
+        world = self._world_of(item)
+        other = self._sensitivity_draw(world, item, rng)
+        if other.days != world.days or other.names != world.names:
+            raise ValueError(f"{self.name}: sensitivity redraw changed the public price grid")
+        changed = replace(item, files=self.files(other, item.variant))
+        changed.world = other  # type: ignore[attr-defined]
+        weights = self.target_weights(other)
+        ledger = self.rescore(changed, weights)
+        metrics = accounting.window_metrics(
+            ledger[:, 2], other.days, item.params["start"], item.params["end"], self.periods_per_year
+        )
+        changed.truth = Truth(results=metrics, status=COMPLETED, claims=dict(metrics), weights=weights, ledger=ledger)
+        return changed
+
+    def _sensitivity_draw(self, world: World, item: Item, rng: np.random.Generator) -> World:
+        first = int(item.params.get("first_decision", 1))
+        return self.redraw(world, max(0, first - 1), rng)
 
     def grids(self, item: Item, files: dict[str, str]) -> tuple[GridSpec | None, GridSpec | None]:
         frame = pd.read_csv(io.StringIO(files[self.price_file(item.variant)]), nrows=0)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+from dataclasses import replace
 
 import numpy as np
 
@@ -251,3 +252,20 @@ class MissingRequiredData(Family):
             params={"start": start, "end": end},
             mechanisms=self.mechanisms,
         )
+
+    def sensitivity_world(self, item: Item, rng: np.random.Generator) -> Item:
+        days, names, prices = read_wide(item.files[PRICES])
+        reader = csv.DictReader(io.StringIO(item.files[LISTINGS]))
+        listings = list(reader)
+        later = [entry for entry in listings if entry["listed"] != days[0]]
+        entry = later[int(rng.integers(len(later)))]
+        first, column = days.index(entry["listed"]), names.index(entry["symbol"])
+        prices[:first, column] = prices[first, column]
+        entry["listed"] = days[0]
+        text = io.StringIO()
+        writer = csv.DictWriter(text, reader.fieldnames, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(listings)
+        files = {PRICES: wide_csv(days, names, prices), LISTINGS: text.getvalue()}
+        _, truth = _evaluate(files, item.params["start"], item.params["end"])
+        return replace(item, files=files, truth=truth)

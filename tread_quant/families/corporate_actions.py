@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -262,6 +262,19 @@ class CorporateActions(PortfolioFamily):
         assert isinstance(world, ActionWorld)
         schedule = _schedule(cut + 1, len(world.days), len(world.names), rng)
         return _reprice_tail(world, cut, schedule, rng)
+
+    def _sensitivity_draw(self, world: World, item: Item, rng: np.random.Generator) -> ActionWorld:
+        assert isinstance(world, ActionWorld)
+        schedule = {
+            (event.bar, event.column): (event.ratio, event.cash / world.prices[event.bar - 1, event.column])
+            for event in world.actions
+        }
+        other = _reprice_tail(world, 0, schedule, rng)
+        # Change the opening closes without changing any split or cash-entitlement key.
+        scale = rng.uniform(0.8, 1.2, len(world.names))
+        other.prices *= scale
+        other.actions = tuple(replace(event, cash=event.cash * scale[event.column]) for event in other.actions)
+        return other
 
     def known_table(self, name: str, text: str, cut: str, variant: str) -> str:
         if name == ACTION_FILE:

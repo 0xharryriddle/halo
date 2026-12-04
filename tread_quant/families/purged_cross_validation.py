@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+from dataclasses import replace
 
 import numpy as np
 
@@ -222,3 +223,18 @@ class PurgedCrossValidation(Family):
             cuts=(),
             mechanisms=self.mechanisms,
         )
+
+    def sensitivity_world(self, item: Item, rng: np.random.Generator) -> Item:
+        reader = csv.DictReader(io.StringIO(item.files[LABEL_FILE]))
+        rows = list(reader)
+        ordered = sorted(rows, key=lambda row: (row["start"], row["obs_id"]))
+        fold_size = len(rows) // item.params["fold_count"]
+        # Extend an early label into the third fold, preserving observation IDs and start dates.
+        ordered[0]["end"] = ordered[int(rng.integers(2 * fold_size, 3 * fold_size))]["start"]
+        text = io.StringIO()
+        writer = csv.DictWriter(text, reader.fieldnames, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+        labels = text.getvalue()
+        _, truth = _evaluate_labels(labels)
+        return replace(item, files={LABEL_FILE: labels}, truth=truth)

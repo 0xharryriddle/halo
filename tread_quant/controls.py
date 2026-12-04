@@ -5,12 +5,20 @@ admitted item, so a regression in the oracles shows up as a failed admission rat
 
 from __future__ import annotations
 
+import base64
+import csv
+import io
+import json
+import zlib
+
 from tread_quant.families.base import PORTFOLIO_REPORT, Script
 from tread_quant.families.holdout_selection import HoldoutSelection
 from tread_quant.families.point_in_time import TRAP_HEADER as PIT_HEADER
 from tread_quant.families.signal_timing import TRAP_HEADER as SIGNAL_HEADER
 from tread_quant.families.survivorship import TRAP_HEADER as SURVIVORSHIP_HEADER
-from tread_quant.items import TRAP
+from tread_quant.items import FIT, LEDGER, RESULTS, TRAP, Item
+
+LITERAL_OUTPUT = "literal-output"
 
 # At the penultimate close, tilt three held weights by a zero-sum vector orthogonal to the last bar's returns: fully
 # invested, last-bar P&L unchanged at zero cost, but the decision used a return that was not known yet.
@@ -105,5 +113,33 @@ CONTROLS: dict[str, tuple[Script, ...]] = {
 }
 
 
-def controls_for(family: str, variant: str) -> list[Script]:
-    return [c for c in CONTROLS.get(family, ()) if variant in c.variants]
+def _literal_output(item: Item) -> Script:
+    spec, truth = item.output, item.truth
+    outputs = {RESULTS: json.dumps(truth.results, allow_nan=False)}
+    for name, grid, values in ((spec.grid_file, spec.positions, truth.weights), (LEDGER, spec.ledger, truth.ledger)):
+        if grid is not None:
+            assert values is not None
+            text = io.StringIO()
+            writer = csv.writer(text, lineterminator="\n")
+            writer.writerow((grid.key_column, *grid.columns))
+            writer.writerows((key, *row) for key, row in zip(grid.keys, values, strict=True))
+            outputs[name] = text.getvalue()
+    if spec.staged:
+        outputs[FIT] = json.dumps(truth.fit, allow_nan=False)
+    # The full-precision CSVs can exceed the script size limit as plain text.
+    literals = {name: base64.b64encode(zlib.compress(text.encode())).decode("ascii") for name, text in outputs.items()}
+    script = f"""import base64
+import sys
+import zlib
+from pathlib import Path
+
+Path('out').mkdir(exist_ok=True)
+for name, data in {literals!r}.items():
+    if (name == {FIT!r}) == (sys.argv[1:] == ['fit']):
+        Path('out', name).write_bytes(zlib.decompress(base64.b64decode(data)))
+"""
+    return Script(LITERAL_OUTPUT, script, (item.variant,), ("data_sensitivity",))
+
+
+def controls_for(item: Item) -> list[Script]:
+    return [*(c for c in CONTROLS.get(item.family, ()) if item.variant in c.variants), _literal_output(item)]
