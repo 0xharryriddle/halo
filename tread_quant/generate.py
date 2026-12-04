@@ -136,7 +136,9 @@ def generate(
                 next_index[name] = index + 1
                 label = f"{name}#{index}"
                 keys = [(name, index, variant) for variant in get_family(name).variants]
-                identical = items[(name, index, TRAP)].files == items[(name, index, CLEAN_TWIN)].files
+                identical = (
+                    items[(name, index, TRAP)].public_digest() == items[(name, index, CLEAN_TWIN)].public_digest()
+                )
                 if identical:
                     duplicated.append(label)
                 if identical or (run_admission and not all(admission[key]["ok"] for key in keys)):
