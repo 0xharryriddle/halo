@@ -96,6 +96,8 @@ actor that the rank's `RolloutManager` feeds at every sync. A request whose dead
 its episode into a masked row, and the clock actor restarts with no pause on record. On episode expiry the task is
 canceled and the episode returns as a masked row.
 
+An environment that sets `rollout_capture_run` to a fresh run identifier and implements `record_rollout(trajectory)` can defer capture during `rollout_metrics` when `_defer_rollout_capture` is set. The manager records the exact requested model for a fresh run's initial push or leased adapter, then `<run>#sync-N` for subsequent in-place updates (a publication count, not an optimizer step). An episode spanning a push has `producer: null` and is ineligible for single-policy replay. Use a fresh run identifier and the actual initial checkpoint name for each launch, including restarts.
+
 The cancel is `ray.cancel(force=False)`, since Ray forbids force-cancel on async-actor tasks, so a
 hard-wedged task is not killable. Any actor failure, `RayActorError` included, also becomes a masked
 row; the in-flight episode is lost, not retried.

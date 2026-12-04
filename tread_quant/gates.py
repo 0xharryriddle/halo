@@ -257,12 +257,24 @@ def _confirm_lock(decision: Decision, panel: Panel, lock: Path | None, pairs: in
         raise ValueError("wrong preregistered dev manifest, sampling seeds or pair count")
 
 
+def require_round_one(report: dict, track: str, candidate: str, now: datetime, deadline: datetime) -> None:
+    """Refuse an unpromoted, wrong-policy, future or late predecessor."""
+    approved_at = datetime.fromisoformat(report["created_utc"])
+    metrics = report["metrics"]
+    if (report["gate"], report["track"], report["verdict"], metrics.get("candidate")) != (
+        "promotion", track, "pass", candidate
+    ) or metrics.get("round", 1) != 1 or "versus_round_one" in metrics:
+        raise ValueError("round one was not promoted for this exact track and producer")
+    if approved_at.tzinfo is None or not approved_at <= now <= deadline:
+        raise ValueError("round-two promotion is outside the preregistered decision window")
+
+
 def _promotion(panel: Panel, decision: Decision, policy: dict, args: argparse.Namespace) -> None:
     candidate, sft = panel.model(TRAINED), panel.model(SFT)
     if candidate == sft:
         raise ValueError("promotion requires a distinct candidate and SFT anchor")
     effect = panel.contrast(TRAINED, SFT)
-    decision.metrics.update(candidate=candidate, frozen_sft=sft, effect=effect)
+    decision.metrics.update(round=args.round, candidate=candidate, frozen_sft=sft, effect=effect)
     _interval_gate(decision, effect, policy["promotion"]["minimum_gain"], "reinforcement promotion")
     _twin_screen(panel, decision, RAW, policy["twin_max_loss"])
     decision.metrics["twin_accuracy_loss_vs_sft"] = float(panel.rate(SFT, "twin") - panel.rate(TRAINED, "twin"))
@@ -272,6 +284,16 @@ def _promotion(panel: Panel, decision: Decision, policy: dict, args: argparse.Na
     )
     _review(decision, args.review, candidate, ("oracle_invariants",))
     if args.round == 2:
+        if args.round_one_promotion is None or args.anchor is None:
+            raise IncompleteEvidence("round two requires its round-one promotion and original warm-start receipt")
+        decision.pin(args.round_one_promotion)
+        predecessor = read_object(args.round_one_promotion, DECISION_SCHEMA)
+        deadline = datetime.fromisoformat(policy["promotion"]["deadline"])
+        require_round_one(predecessor, decision.track, panel.model("round-one"), datetime.now(UTC), deadline)
+        if (candidate == panel.model("round-one") or predecessor["metrics"].get("frozen_sft") != sft
+                or predecessor.get("evidence", {}).get(str(args.anchor.resolve())) != file_sha256(args.anchor)
+                or predecessor.get("preregistration_sha256") != decision.report["preregistration_sha256"]):
+            raise ValueError("round two needs a distinct candidate and the same accepted frozen SFT and policy")
         prior = panel.contrast(TRAINED, "round-one")
         decision.metrics["versus_round_one"] = prior
         decision.note(
@@ -307,6 +329,8 @@ def _promotion(panel: Panel, decision: Decision, policy: dict, args: argparse.Na
     decision.metrics["confirmation_new_verified_witnesses"] = sorted(witness)
     if witness:
         decision.note("block", "new verified leakage witness versus SFT on independent confirmation")
+    if args.round == 2 and datetime.now(UTC) > deadline:
+        decision.note("block", "the final round-two decision missed the promotion deadline")
 
 
 def _merge_screen(panel: Panel, decision: Decision, policy: dict, args: argparse.Namespace) -> None:
@@ -462,6 +486,7 @@ def _parser() -> argparse.ArgumentParser:
             for flag in ("anchor", "confirmation", "confirmation-manifest", "confirmation-lock", "retention-sft"):
                 gate.add_argument(f"--{flag}", type=Path)
             gate.add_argument("--round", type=int, choices=(1, 2), default=1)
+            gate.add_argument("--round-one-promotion", type=Path, help="Passing predecessor receipt for round two")
         if name == "merge-screen":
             gate.add_argument("--screen-manifest", type=Path)
             gate.add_argument("--promotion", type=Path)
