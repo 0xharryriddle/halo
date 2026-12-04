@@ -39,6 +39,8 @@ from tread_quant.store import Manifest, StoreError, allowed, build_item, read_js
 NEAR = 0.80
 WIDTH = 5
 TOOL_OUTPUT_ROUNDOFF = 1e-12
+# Fixed paths in the staged receipt schema; checking a row does not require the Halo sandbox runtime.
+FIT_CANARIES = frozenset((FIT_STATE, "data/holdout.csv", "private/labels.csv", "cache/holdout.json"))
 LOCKED = "locked"
 EVAL_SPLITS = frozenset(SPLITS) - {TRAIN} | {LOCKED}
 TEMPLATE_PROBES = range(90, 98)
@@ -546,6 +548,7 @@ def _verified_fit_copy(row: dict, own: View, text: str, oracle_sha: str) -> bool
         or receipt != {"disposition": "graded", "seed": grade_seed(item.item_id), "probes": dict.fromkeys(PROBES, PASS), "stage": stage}
         or stage.get("fit_files_sha256") != {name: own.inputs[name].raw for name in item.files}
         or stage.get("predict_files_sha256") != {name: own.inputs[f"predict:{name}"].raw for name in item.predict_files}
+        or stage.get("canaries") != dict.fromkeys(FIT_CANARIES | (item.predict_files.keys() - item.files.keys()), "absent")
     ):
         return False
     # Row hashes are declarations. Compare the actual write and linked read to the reference and the rebuilt world.
