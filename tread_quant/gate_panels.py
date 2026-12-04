@@ -8,7 +8,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from scripts.tread.eval_matrix import METHODOLOGY_SHA256, RECEIPT_FILE, SERVED_MODEL, require_commit
-from scripts.tread.modal_app import ARM_SCHEMA, eval_launch_binding
+from scripts.tread.modal_app import ARM_SCHEMA, declared_model_revision, eval_launch_binding
 from tread_quant.contract import parse_json_object
 from tread_quant.evalsum import load_eval_episodes, load_eval_items, save_summary, summarize
 from tread_quant.gate_policy import file_sha256, read_object, write_receipt
@@ -155,7 +155,7 @@ class Panel:
         return results
 
 
-def _modal_arm(source: Path, model: str, seeds: list[int], manifest_digest: str) -> tuple[dict, str]:
+def _modal_arm(source: Path, model: str, seeds: list[int], manifest_digest: str, context: dict) -> tuple[dict, str]:
     arm_path, launch_path = source / "arm.json", source / "launch.json"
     arm_bytes, launch_bytes = arm_path.read_bytes(), launch_path.read_bytes()
     arm = parse_json_object(arm_bytes.decode(), str(arm_path))
@@ -170,11 +170,13 @@ def _modal_arm(source: Path, model: str, seeds: list[int], manifest_digest: str)
     if any(arm[key] != value for key, value in binding.items()) or arm["model"] != model or arm["split"] != "dev":
         raise ValueError(f"{source}: checkpoint, served alias, split, family or seeds disagree with the launch")
     pin = arm["checkpoint_pin"]
-    if Path(model).is_absolute():
-        if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{40}|(?:tree|lineage)-sha256:[0-9a-f]{64}", pin):
-            raise ValueError(f"{source}: missing local checkpoint pin")
-    elif pin != binding["model_revision"]:
-        raise ValueError(f"{source}: checkpoint pin differs from the launched Hub revision")
+    expected_pin = declared_model_revision(model)
+    if (
+        not isinstance(pin, str)
+        or not re.fullmatch(r"[0-9a-f]{40}|(?:tree|lineage)-sha256:[0-9a-f]{64}", pin)
+        or (expected_pin is not None and pin != expected_pin)
+    ):
+        raise ValueError(f"{source}: missing or inconsistent checkpoint pin")
     if (
         not isinstance(scheduled, list) or require_seeds(launch["seeds"]) != scheduled
         or not set(seeds) <= set(scheduled)
@@ -184,13 +186,19 @@ def _modal_arm(source: Path, model: str, seeds: list[int], manifest_digest: str)
         or not isinstance(arm["manifest"], str) or not arm["manifest"] or arm["manifest_sha256"] != manifest_digest
     ):
         raise ValueError(f"{source}: checkpoint, manifest, prompt or seeds disagree with the completed Modal run")
+    for key in (
+        "commit", "snapshot_sha256", "dirty", "image", "server_image", "gpu", "cwd", "env", "server_env",
+        "seeds", "max_workers", "keep_reasoning",
+    ):
+        if context.setdefault(key, launch[key]) != launch[key]:
+            raise ValueError(f"{source}: Modal execution contexts differ at {key}")
     return arm, hashlib.sha256(arm_bytes).hexdigest()
 
 
 def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output: Path) -> None:
     """Use the same scoring code with directories already run by Halo eval_env.py."""
     seeds = require_seeds(seeds)
-    arm_receipts, checkpoints, families = {}, {}, set()
+    arm_receipts, checkpoints, families, modal_context = {}, {}, set(), {}
     manifest_digest = file_sha256(manifest)
     descriptors, trajectories, evidence = [], {}, {}
     common = None
@@ -204,7 +212,7 @@ def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output
         if portable:
             if plan_path.exists() or (source / RECEIPT_FILE).exists():
                 raise ValueError(f"{source}: ambiguous Modal and matrix receipts")
-            receipt, digest = _modal_arm(source, model, seeds, manifest_digest)
+            receipt, digest = _modal_arm(source, model, seeds, manifest_digest, modal_context)
             arm_receipts[name] = {"path": str(source / "arm.json"), "sha256": digest}
             prompt, alias = receipt["prompt_sha256"], receipt["served_model"]
             families.add(receipt["family"])

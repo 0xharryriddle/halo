@@ -17,6 +17,7 @@ from pathlib import Path
 import yaml
 
 from scripts.tread.eval_matrix import (
+    BASE_REVISIONS,
     FAMILIES,
     ROOT,
     SEEDS,
@@ -39,6 +40,22 @@ KINDS = ("eval", *TRAIN_SCRIPTS)
 CACHE = "/hf-cache"
 OUTPUTS = "/outputs"
 ARM_SCHEMA = "tread-modal-eval-arm/1"
+
+
+def declared_model_revision(model: str) -> str | None:
+    """Read a pinned Hub ID or a revision encoded by an absolute staged path, without opening that path."""
+    path = Path(model)
+    if not path.is_absolute():
+        if model not in BASE_REVISIONS:
+            raise ValueError("use a pinned Hub base or an absolute path to the staged checkpoint")
+        return BASE_REVISIONS[model]
+    if ".." in path.parts:
+        raise ValueError("name the staged checkpoint without '..' components")
+    parts = path.parts
+    for i in range(2, len(parts)):
+        if parts[i - 2].startswith("models--") and parts[i - 1] == "snapshots":
+            return require_commit(parts[i])
+    return None
 
 
 def build_spec(
@@ -98,6 +115,7 @@ def build_spec(
         return job
     if not model or family not in FAMILIES or not dataset or not manifest:
         raise ValueError("eval needs --model, --family, --dataset and --manifest")
+    declared_model_revision(model)
     if split not in ("dev", "final") or max_workers < 1:
         raise ValueError("eval needs split dev/final and a positive max-workers")
     if not sandbox_secret or not vllm_secret or len(set(job["secret_names"])) != len(job["secret_names"]):
@@ -171,6 +189,7 @@ def eval_launch_binding(job: dict) -> dict:
     model, family, argv = job["model"], job["family"], job["server_argv"]
     if job["kind"] != "eval" or job["split"] not in ("dev", "final") or not isinstance(model, str) or not model.strip():
         raise ValueError("expected a Modal evaluation launch naming a checkpoint and split")
+    declared_model_revision(model)
     if not isinstance(job["gpu"], str):
         raise ValueError("missing Modal GPU topology")
     tp = int(job["gpu"].partition(":")[2] or 1)
@@ -186,13 +205,15 @@ def eval_launch_binding(job: dict) -> dict:
     }
 
 
-def _checkpoint_pin(model: str, revision: str | None) -> str | None:
-    root = Path(model)
-    if revision is not None or not root.is_absolute():
+def _checkpoint_pin(model: str, revision: str | None) -> str:
+    if revision is not None:
         return revision
-    root = root.resolve(strict=True)
-    if root.parent.name == "snapshots" and root.parent.parent.name.startswith("models--"):
-        return require_commit(root.name)
+    root = Path(model).resolve(strict=True)
+    resolved = declared_model_revision(str(root))
+    if (declared := declared_model_revision(model)) is not None and resolved != declared:
+        raise ValueError(f"{model}: the staged snapshot does not resolve to its declared checkpoint pin")
+    if resolved is not None:
+        return resolved
     # A verified BF16 conversion carries a manifest of its output hashes. An export's base revision is not one.
     if (lineage := root / "lineage.json").is_file():
         data = lineage.read_bytes()
@@ -260,6 +281,9 @@ def _run_eval(job: dict, endpoint: str, output: Path) -> None:
 def run_modal(job: dict, *, cache_volume: str, output_volume: str, root: Path) -> None:
     import modal  # noqa: PLC0415 — optional local launcher dependency
 
+    is_eval = job["kind"] == "eval"
+    if is_eval:
+        eval_launch_binding(job)
     with tempfile.TemporaryDirectory(prefix="tread-modal-") as stage:
         snapshot = stage_checkout(root, Path(stage), commit=job["commit"], dirty=job["dirty"])
         app = modal.App(f"tread-{job['kind']}")
@@ -273,7 +297,6 @@ def run_modal(job: dict, *, cache_volume: str, output_volume: str, root: Path) -
             .env(job["env"])
             .add_local_dir(stage, remote_path=job["cwd"], copy=True)
         )
-        is_eval = job["kind"] == "eval"
         secrets = [modal.Secret.from_name(name) for name in job["secret_names"]]
         if is_eval:
             required = {
@@ -346,7 +369,7 @@ def main() -> None:
     parser.add_argument("--timeout", type=int, default=14400, help="Modal function timeout (seconds)")
     parser.add_argument("--startup-timeout", type=int, default=900, help="Maximum seconds to wait for vLLM")
     parser.add_argument("--config", help="Training config in the checkout or on the outputs volume")
-    parser.add_argument("--model", help="Eval Hub ID or checkpoint in /outputs")
+    parser.add_argument("--model", help="Pinned track Hub ID or an absolute staged checkpoint path for eval")
     parser.add_argument("--family", choices=FAMILIES, help="Eval model family; picks the serving recipe")
     parser.add_argument("--dataset", help="Eval rows on the outputs volume or in the checkout")
     parser.add_argument("--manifest", help="Trusted item manifest on the outputs volume or in the checkout")

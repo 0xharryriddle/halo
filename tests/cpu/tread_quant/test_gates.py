@@ -272,6 +272,24 @@ def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp
     seed_file = target / "seed-0.jsonl"
     arm = json.loads(arm_file.read_text())
     assert arm["model_revision"] == eval_matrix.BASE_REVISIONS[model]
+    launch_file = target / "launch.json"
+    launch = json.loads(launch_file.read_bytes())
+    for key, other in (("commit", "c" * 40), ("snapshot_sha256", "d" * 64), ("gpu", "H200"),
+                       ("server_image", "different-engine"), ("image", "different-evaluator"), ("max_workers", 1)):
+        _json(launch_file, {**launch, key: other})
+        _json(arm_file, {**arm, "launch_sha256": file_sha256(launch_file)})
+        with pytest.raises(ValueError, match=key):
+            pair_summary(local, [0], arms, result)
+    snapshot = str(remote / "models--Qwen--base" / "snapshots" / ("e" * 40))
+    _json(launch_file, {**launch, "model": snapshot, "server_argv": eval_matrix.build_vllm_command(
+        snapshot, "qwen", port=8000, host="0.0.0.0")})
+    staged = {**arm, "model": snapshot, "model_revision": None, "launch_sha256": file_sha256(launch_file)}
+    for pin in (None, "f" * 40):
+        _json(arm_file, {**staged, "checkpoint_pin": pin})
+        with pytest.raises(ValueError, match="checkpoint pin"):
+            pair_summary(local, [0], [["prompted-base", snapshot, str(target)]], result)
+    _json(launch_file, launch)
+    _json(arm_file, arm)
     with pytest.raises(ValueError):
         pair_summary(local, [0], [arms[0], ["prompted-base", eval_matrix.SERVED_MODEL, str(target)]], result)
     for field, wrong in (("model", "other/checkpoint"), ("served_model", "other-alias"), ("prompt_sha256", "1" * 64)):
