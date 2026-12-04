@@ -352,6 +352,16 @@ HF_HUB_OFFLINE=1 python -m scripts.tread.dev_budget --matrix "$DEV_MATRIX" --tok
 
 **Modal dev arms.** `modal_app eval` needs distinct `--sandbox-secret` and `--vllm-secret` names on Modal; local authentication is not a remote job secret. Use `--hf-secret` only for approved private Hub access. No teacher or White Circle key belongs in these jobs. Download `launch.json`, completed `arm.json` and **all three** `seed-N.jsonl` files into a separate directory per job, even when the warm-start summary uses just one seed. Give `pair-summary` the local admitted manifest and the model passed to `--model` (pinned Hub base or immutable absolute path), not the shared serving alias. Raw and frozen-methodology prompted arms must match on checkout, images, GPU layout and eval settings. No parent `eval-plan.json` or remote mount is needed; an incomplete download cannot be repaired with an invented receipt. These producer receipts are unsigned.
 
+### Optional publication-clock cross-check
+
+From the checkout root, use the Tread CPU Python environment (NumPy and pandas) and Git with `--no-lazy-fetch`. Point `$VIETQUANT_REPO` at a local repository containing [VietQuant `05a6b344942b9420b848ea2fb87d7182b3b95909`](https://github.com/0xharryriddle/VietQuant/tree/05a6b344942b9420b848ea2fb87d7182b3b95909) (Nguyen Thai Cong, Apache-2.0; see its `LICENSE` and `NOTICE`). The command reads the pinned Git objects, not the working copy or an installed VietQuant package. Nothing is fetched or installed.
+
+```bash
+python -m scripts.tread.vietquant_clock --vietquant-repo "$VIETQUANT_REPO"
+```
+
+The JSON shows both as-of values at each cutoff on a first-party toy tape. `null` means no filing was visible. A late correction to an older quarter deliberately differs: Tread uses the latest announcement; VietQuant prefers the latest fiscal quarter. Any other departure from the hand-derived values, or an unavailable pin, exits nonzero. This checks one assumption of the shared Qwen/GPT-OSS evaluator. It is not a model score, a selection or reward input, or evidence about market returns, and the judged scorer does not run it.
+
 ### General retention
 
 **Retention — same single GPU per served arm, CPU grader and summary.** Run the following on each track, once per arm with that arm's loopback endpoint, set `$PANEL` to `dev` before the freeze and to `locked` only after it, and give each `$PANEL_TRACE` a distinct path. Use the evaluation serving contract (precision, template and parser) for each arm. For GPT-OSS set `$PANEL_EXTRA_BODY` to `{"seed":1729,"stop_token_ids":[200012]}` and for Qwen to `{"seed":1729}`. Use `bubblewrap` isolation. `$PANEL_ENV` is the JSON mapping with `panel_set` equal to `$PANEL` and `seed` 1729. Repeat the summary per track with its base and tuned traces. `general_summary.json` and `general_details.json` are separate from dashboard inputs. A `block` or `incomplete` verdict stops release.
