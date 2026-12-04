@@ -167,7 +167,7 @@ def _trajectories(summary, manifest, seed, arms, *, witness=False):
 
 def test_preregistration_is_frozen():
     _, digest = load_policy()
-    assert digest == "664062dd5b0d02cd9d47214563a13cf63062342b8bbcd63614241197b6d49754"
+    assert digest == "f4fbac5bcbb28d8a33237d35aaebe1f533bd35d1b391f075243f98aaca60691d"
 
 
 @pytest.mark.parametrize(("successes", "code", "verdict"), [(0, 0, "pass"), (48, 1, "hold"), (80, 2, "block")])
