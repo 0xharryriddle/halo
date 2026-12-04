@@ -381,6 +381,8 @@ python -m scripts.tread.weight_space_merge select --run "$BLENDS/run.json" --scr
 
 Generate final once into an empty `$FINAL_DATA` using the [locked composition](configs/final-split.yaml). Retain `final.summary.json` and `final.admission.jsonl` with the attempts, drops and both variants. A missed target at the cap stops generation; never shift the start or raise the cap. After freeze, the auditor chooses a new private `$FRESH_SALT`; the separate empty `$FRESH_DATA` rehearsal admits one pair per family. Never publish the salt. Run the overlap check for each selected training corpus with its actual `$RESEARCH_ROWS`, `$TRACK_REPLAY_JSONL` and `EXTRA_TRAIN_ROWS` (a Bash array of every additional train manifest and offline/refresh row file used). Stop on overlap; a pre-fit check could not cover these sealed bundles.
 
+The fresh commands below generate, admit and check overlap; they do not score a model. The [one-model scorer](../scripts/tread/score_model.py) checks for `final` in the manifest, and the [matrix](../scripts/tread/eval_matrix.py) accepts only `dev` or `final`. Do not relabel a fresh bundle or report an admission as a fresh score. Fresh scoring needs a separately verified, permitted route.
+
 ```bash
 python -m tread_quant.generate --split final --plan tread_quant/configs/final-split.yaml --out "$FINAL_DATA" --admit --jobs 8 --backend bwrap
 python -m tread_quant.generate --split fresh --pairs 1 --salt "${FRESH_SALT:?}" --out "$FRESH_DATA" --admit --jobs 8 --backend bwrap
