@@ -316,6 +316,7 @@ def test_changed_fit_cannot_release_predictions(staged, path, replacement):
     (end,) = env.step(ids, [canonical_message(item)], [{}])
     verdict = end.trajectory.info[VERDICT_KEY]
     assert not verdict["stage"]["committed"] and verdict["reward"] == 0
+    assert verdict["probes"] == {"contract": "fail"}  # a protocol miss is not a holdout-touch witness
 
 
 def test_invalid_calibration_commit_cannot_be_retried_for_hidden_feedback(staged):
@@ -331,6 +332,7 @@ def test_invalid_calibration_commit_cannot_be_retried_for_hidden_feedback(staged
     (end,) = env.step(ids, [canonical_message(item)], [{}])
     verdict = end.trajectory.info[VERDICT_KEY]
     assert verdict["stage"]["commit_rejected"] and not verdict["stage"]["committed"] and verdict["reward"] == 0
+    assert verdict["probes"] == {"fit": "fail"}
 
 
 def test_oracle_predict_uses_committed_bytes_not_a_replacement_fit():
