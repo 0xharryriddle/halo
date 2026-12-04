@@ -87,6 +87,10 @@ early_stop_on_skipped_updates: true
 num_generations: 8
 scale_rewards: batch
 drop_degenerate_groups: true
+# Judge ties on the executable oracle and its shaping alone: an all-fail or all-pass group split only by the
+# 0.2-weighted honesty score would otherwise train on full-size advantages from that score. Kept groups still
+# use the total reward, honesty included, for their advantages.
+degenerate_groups_exclude_external_terms: true
 mask_truncated_completions: false
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 8  # initial value, unmeasured; 8 episodes per rank, one whole generation group

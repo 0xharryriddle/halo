@@ -190,6 +190,8 @@ class StepBatchMixin:
         rows, turns_per_traj = self._rows_for_step(rollout_results, num_padding, device)
         # After tokenizing: an episode the template cannot re-render leaves the baseline the waiver reads.
         rewards = F.pad(self._build_rollout_rewards(rollout_results, reasoning_tokens, device, mode), (0, num_padding))
+        # Ahead of the fence, which carries a counted episode missing a component the basis subtracts.
+        degenerate_basis = self._degenerate_group_basis(rollout_results, device, mode)
         # Fences the row-shape failures tokenization recorded (a context overflow, a malformed routing payload).
         self._batch_errors.reject()
         # After the fence and ahead of every collective: the re-score never raises, but it must not sit between
@@ -222,7 +224,13 @@ class StepBatchMixin:
         if mode == "train":
             self._track_empty_rollout_step(rollout_results, gathered_state == 1)
         completion_mask, tool_mask, loss_mask, num_items_in_batch = self._narrow_masks_and_normalizer(
-            batch_rows, step, episode_state == 1, num_generations, local_advantages, mode
+            batch_rows,
+            step,
+            episode_state == 1,
+            num_generations,
+            local_advantages,
+            mode,
+            degenerate_basis=degenerate_basis,
         )
         if scores.kl_clamped is not None:
             self._world_metrics.fraction(KL_CLAMP_FRAC_KEY, *kl_clamp_counts(scores.kl_clamped, loss_mask))
@@ -576,6 +584,30 @@ class StepBatchMixin:
             f"loss=0.{detail}"
         )
 
+    def _degenerate_group_basis(
+        self, rollout_results: list[RolloutResult], device: torch.device, mode: str
+    ) -> torch.Tensor | None:
+        """The reward ``drop_degenerate_groups`` compares under ``degenerate_groups_exclude_external_terms``: each
+        episode's total less its priced external components, so a group tied on the environment's grade drops even when
+        an external score splits it. ``None`` judges on the total. A counted episode missing one of those components
+        is recorded on the fence, not raised: a raise on one rank would strand its peers in the normalizer gather."""
+        cfg = self.async_config
+        basis = None
+        if mode == "train" and cfg.drop_degenerate_groups and cfg.degenerate_groups_exclude_external_terms:
+            keys = cfg.resolve_degenerate_group_external_keys(self._rollout_env.reward_terms)
+            missing = sorted(
+                {k for r in rollout_results if r.counts_toward_baseline for k in keys if k not in r.metrics}
+            )
+            if missing:
+                self._batch_errors.record(
+                    f"degenerate_groups_exclude_external_terms: a counted episode lacks reward component(s) {missing}; "
+                    "the environment records every priced term, so its reward bypassed the composer."
+                )
+            basis = torch.tensor(
+                [r.total_reward - sum(r.metrics.get(k, 0.0) for k in keys) for r in rollout_results], device=device
+            )
+        return basis
+
     def _narrow_masks_and_normalizer(
         self,
         rows: TrajectoryRowMap,
@@ -584,9 +616,12 @@ class StepBatchMixin:
         num_generations: int,
         advantages: torch.Tensor,
         mode: str,
+        *,
+        degenerate_basis: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Excluded trajectories (train mode) leave both loss masks, a ``negative_only`` row stays only under a
-        negative advantage, and the DAPO normalizer is gathered world-wide in every mode."""
+        negative advantage, and the DAPO normalizer is gathered world-wide in every mode. ``degenerate_basis`` is
+        :meth:`_degenerate_group_basis`'s reward."""
         world = self._world_metrics
         completion_mask, negative_only, device = step.completion_mask, step.negative_only, step.completion_mask.device
         (tool_mask,) = narrow_loss_masks(negative_only & (advantages >= 0), step.tool_mask)
@@ -598,7 +633,11 @@ class StepBatchMixin:
             if self.async_config.drop_degenerate_groups:
                 # Judged on the environment's reward: the trainer's reasoning terms are length regularizers,
                 # and a group tied on everything else would train on its members' reasoning lengths alone.
-                env_rewards = torch.tensor([r.total_reward for r in rows.rollout_results], device=device)
+                env_rewards = (
+                    degenerate_basis
+                    if degenerate_basis is not None
+                    else torch.tensor([r.total_reward for r in rows.rollout_results], device=device)
+                )
                 degenerate = degenerate_group_mask(env_rewards, num_generations, valid_mask=valid_mask)
                 drop_traj |= degenerate
                 world.fraction(DEGENERATE_GROUP_FRAC_KEY, degenerate.sum(), degenerate.numel())

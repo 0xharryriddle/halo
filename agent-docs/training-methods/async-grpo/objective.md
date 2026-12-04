@@ -112,6 +112,8 @@ A non-finite reward or advantage fails the step on every rank.
 
 `drop_degenerate_groups` defaults **on** here (off for online GRPO). It drops a group whose members all settled the same environment reward, which would only inflate the DAPO normalizer (`sampling/degenerate_group_frac`). Dropping without resampling replacements is the cheap half of DAPO's dynamic sampling. The trainer's [reasoning floor and price](reasoning.md#reasoning-length-reward) are left out of that comparison, so reasoning length alone never breaks a tie.
 
+Set [`degenerate_groups_exclude_external_terms`](../../reference/configuration-reference.md#asyncrolloutconfig) to subtract the priced external terms from that comparison. The environment grade and its own shaping still count, so a group that differs only in an external judge's score drops; `sampling/degenerate_group_frac` uses the same comparison. Advantages still use the total reward. A counted episode missing one of those components fails the step on every rank at the batch fence, before the normalizer gather. Offline GRPO has precomputed rewards and does not take this option.
+
 `mask_truncated_completions` is enforced here, not in TRL's generation path; the recipes leave it off.
 
 ### Token-mass balance

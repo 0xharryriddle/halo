@@ -2,7 +2,7 @@
 
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from datetime import timedelta
 from typing import Any, ClassVar, Literal
@@ -35,7 +35,14 @@ from halo.environments.rollout_config import (
     RolloutConfig,
 )
 from halo.inference.endpoints import DEFAULT_LOCAL_SERVER_URL
-from halo.rewards.terms import ENVIRONMENT_REWARD_SOURCES, RewardTerm, parse_reward_terms, read_context_files
+from halo.rewards.terms import (
+    ENVIRONMENT_REWARD_SOURCES,
+    RewardTerm,
+    ScoredTerm,
+    component_key,
+    parse_reward_terms,
+    read_context_files,
+)
 from halo.runtime.ranks import is_global_main_process
 from halo.weight_sync.group_layout import SyncTopologySetting, validate_sync_topology
 
@@ -433,6 +440,13 @@ class AsyncRolloutConfig(
             "sampling/degenerate_group_frac. See agent-docs/training-methods/async-grpo/objective.md#advantages."
         },
     )
+    degenerate_groups_exclude_external_terms: bool = field(
+        default=False,
+        metadata={
+            "help": "Exclude priced external reward terms when dropping degenerate groups. Retained groups still "
+            "use the total reward for advantages. Requires drop_degenerate_groups and an external reward term."
+        },
+    )
     rollout_stop_tokens: list[str] = field(
         default_factory=list,
         metadata={
@@ -525,6 +539,8 @@ class AsyncRolloutConfig(
         false``, so the engine's renders and the trainer's close the reasoning block alike."""
         super()._validate_fields()
         owner = type(self).__name__
+        if self.degenerate_groups_exclude_external_terms and not self.drop_degenerate_groups:
+            raise ValueError("degenerate_groups_exclude_external_terms requires drop_degenerate_groups: true.")
         # A 0 divides by zero (the sync period, the empty actor list), reads as unset or fails inside the DataLoader.
         require_int(
             owner,
@@ -675,6 +691,18 @@ class AsyncRolloutConfig(
 
     def _stops_on_skipped_updates(self) -> bool:
         return self.early_stop_on_skipped_updates
+
+    def resolve_degenerate_group_external_keys(self, reward_terms: Sequence[RewardTerm]) -> tuple[str, ...]:
+        """Priced component keys to exclude, or raise if the requested filter would change nothing."""
+        if not self.degenerate_groups_exclude_external_terms:
+            return ()
+        keys = tuple(component_key(term.name) for term in reward_terms if isinstance(term, ScoredTerm))
+        if not keys:
+            raise ValueError(
+                "degenerate_groups_exclude_external_terms requires at least one external reward term in rewards; "
+                "add one or disable the filter option."
+            )
+        return keys
 
     def get_server_urls(self) -> list[str]:
         if self.rollout_server_configs:
