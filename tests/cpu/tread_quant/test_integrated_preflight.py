@@ -367,7 +367,7 @@ def test_profile_constructs_and_masks_replayed_training_turns(
             _, _, advantages = host._step_advantages(shaped, group, 0, grpo.num_generations, "train")
             assert advantages.any()
             _, tool, loss, denominator = host._narrow_masks_and_normalizer(
-                group, stacked, valid, grpo.num_generations, advantages, "train"
+                group, stacked, valid, grpo.num_generations, advantages, "train", degenerate_basis=None
             )
             assert loss.sum().item() == tool.sum().item() == expected
             assert denominator.item() == max(1, expected)

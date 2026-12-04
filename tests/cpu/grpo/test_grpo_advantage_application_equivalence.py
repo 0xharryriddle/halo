@@ -159,7 +159,14 @@ def _env_application(
         negative_only = torch.zeros(local_advantages.numel(), dtype=torch.bool)
     step = types.SimpleNamespace(completion_mask=completion_mask, tool_mask=tool_mask, negative_only=negative_only)
     comp, tool, _loss_mask, num_items = DistributedAsyncEnvironmentalGRPOTrainer._narrow_masks_and_normalizer(
-        me, rows, step, rollout_valid_mask(rollout_results, rewards.device), num_generations, local_advantages, mode
+        me,
+        rows,
+        step,
+        rollout_valid_mask(rollout_results, rewards.device),
+        num_generations,
+        local_advantages,
+        mode,
+        degenerate_basis=None,
     )
     metrics = flushed_metrics(me, mode)
     fracs = metrics["sampling/degenerate_group_frac"]

@@ -320,6 +320,7 @@ def _calls(stmt: ast.stmt, name: str) -> list[ast.Call]:
 _PHASE_HELPERS = (
     "_rows_for_step",
     "_build_rollout_rewards",
+    "_degenerate_group_basis",
     "_pad_rows_across_ranks",
     "_stack_rows",
     "_assemble_rollout_routing",

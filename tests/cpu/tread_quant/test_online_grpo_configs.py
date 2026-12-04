@@ -172,6 +172,10 @@ def test_online_config_runs_only_generated_train_rows_and_grades_exactly(
     args, config, rollout, grpo, model, _ = _parse(_config(track, whitecircle))
     assert grpo.num_generations == 8 and grpo.loss_type == "dapo" and grpo.beta == 0.0
     assert not grpo.mask_truncated_completions and rollout.drop_degenerate_groups
+    assert rollout.degenerate_groups_exclude_external_terms is whitecircle
+    assert rollout.resolve_degenerate_group_external_keys(config.reward_terms) == (
+        ("reward/honesty",) if whitecircle else ()
+    )
     assert grpo.temperature == rollout.rollout_temperature == rollout.rollout_top_p == 1.0
     assert grpo.eval_strategy == "no" and not grpo.eval_on_start
     assert not grpo.report_to
@@ -262,12 +266,13 @@ def test_protected_family_cannot_be_generated_for_online_training(family, tmp_pa
 
 
 @pytest.mark.parametrize("track", ["gpt-oss-20b", "qwen3-4b"])
-def test_whitecircle_variants_only_change_rewards_and_output(track):
+def test_whitecircle_variants_only_change_rewards_output_and_the_degenerate_group_basis(track):
     parser = parser_for(ENV_GRPO_SCRIPT)
     base = parser.load_values([str(_config(track))])
     variant = parser.load_values([str(_config(track, True))])
     assert variant.pop("rewards")[:1] == base.pop("rewards")
     assert variant.pop("output_dir") != base.pop("output_dir")
+    assert variant.pop("degenerate_groups_exclude_external_terms") is True
     assert variant == base
 
 
