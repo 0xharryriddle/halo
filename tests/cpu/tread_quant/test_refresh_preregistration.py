@@ -15,6 +15,8 @@ from tests.cpu.tread_quant.test_traces import qwen_tokenizer_dir  # noqa: F401
 from tread_quant import traces
 from tread_quant.families import FAMILIES
 from tread_quant.generate import generate
+from tread_quant.oracles import Grade, Probe
+from tread_quant.runner import script_digest
 from tread_quant.store import Manifest, read_jsonl, write_jsonl
 
 PREREGISTRATION = REPO_ROOT / "tread_quant/configs/refresh-preregistration.yaml"
@@ -66,7 +68,9 @@ def run_refresh(tmp_path, monkeypatch, train_worlds, qwen_tokenizer_dir):  # noq
     manifest, worlds = train_worlds
     out, report = tmp_path / "sft.jsonl", tmp_path / "report.json"
     monkeypatch.setattr(traces, "build_executor", lambda *a: SimpleNamespace(confined=True))
-    monkeypatch.setattr(traces, "grade", lambda *a, **kw: SimpleNamespace(reward=1, infra_error=None))
+    monkeypatch.setattr(traces, "grade", lambda grader, script, item, family, **kwargs: Grade(
+        item.item_id, script_digest(script), {"contract": Probe("pass"), "claim": Probe("pass")}
+    ))
 
     def run(episodes, *, expected_exit=0, manifest_path=manifest, extra=()):
         path = tmp_path / "rollouts.jsonl"

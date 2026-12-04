@@ -32,6 +32,8 @@ from tread_quant import offline_rows, traces
 from tread_quant.budgets import load_budget_preregistration
 from tread_quant.families import FAMILIES
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, TreadQuantEnvironment
+from tread_quant.oracle_provenance import oracle_digest
+from tread_quant.oracles import Grade, Probe
 from tread_quant.runner import script_digest
 from tread_quant.store import build_item, read_jsonl, write_jsonl
 
@@ -200,7 +202,19 @@ def _episode(item, reward=1):
         "id": item.item_id,
         "done": True,
         "truncated": False,
-        "info": {ITEM_KEY: item.item_id, VERDICT_KEY: {"reward": reward, "solution": script_digest(script)}},
+        "info": {
+            ITEM_KEY: item.item_id,
+            "producer": "frozen-sft",
+            VERDICT_KEY: {
+                "family": item.family, "variant": item.variant, "reward": reward,
+                "solution": script_digest(script), "oracle_sha256": oracle_digest(),
+                **({"stage": {
+                    "committed": True, "denied": [], "script_sha256": script_digest(script),
+                    "fit": json.dumps(item.truth.fit), "fit_sha256": script_digest(json.dumps(item.truth.fit)),
+                }} if item.output.staged else {}),
+                "probes": {"contract": "pass", "claim": "pass" if reward else "fail"},
+            },
+        },
         "messages": [
             {"role": "user", "content": item.prompt},
             {
@@ -297,7 +311,7 @@ def test_refresh_reuses_render_and_refuses_bad_rows(
     def grade(executor, solution, item, family, **kwargs):
         assert executor.confined and item.item_id == train.item_id and "return 1" in solution
         graded.append(item.item_id)
-        return SimpleNamespace(reward=1, infra_error=None)
+        return Grade(item.item_id, script_digest(solution), {"contract": Probe("pass"), "claim": Probe("pass")})
 
     monkeypatch.setattr(traces, "grade", grade)
     out, report = tmp_path / "sft.jsonl", tmp_path / "report.json"
@@ -379,15 +393,16 @@ def test_rollout_capture_and_offline_group_cli_are_train_only(tmp_path, capsys):
     meta, *episodes = read_jsonl(captured)
     assert meta["split"] == "train" and [e["id"] for e in episodes] == [train.item_id] * 2
     assert episodes[0]["messages"][-1]["thinking"] == "Retain valid reasoning."
-    args = ["--trajectories", str(captured), "--manifest", str(path), "--out", str(out)]
-    assert offline_rows.main(args) == 0
-    (group,) = list(read_jsonl(out))
+    report = tmp_path / "offline.report.json"
+    args = ["--trajectories", str(captured), "--manifest", str(path), "--producer", "frozen-sft",
+            "--report", str(report), "--out", str(out)]
+    (group,) = offline_rows.build([captured], [path])
     assert group["rewards"] == [1, 0]
-    out.unlink()
-    write_jsonl(captured, [meta, episodes[0]])
     with pytest.raises(SystemExit, match="2"):
         offline_rows.main(args)
-    assert "no mixed-reward train groups" in capsys.readouterr().err and not out.exists()
+    assert "skip" in capsys.readouterr().err and not out.exists()
+    receipt = json.loads(report.read_text())
+    assert receipt["mixed_groups"] == 1 and receipt["by_family"] == {"signal-timing": 1}
 
 
 def test_gpt_oss_fa4_config_cannot_launch_on_hf_hopper():
@@ -504,6 +519,7 @@ def scratch_recipes(tmp_path, monkeypatch, qwen_tokenizer):
     return {
         "$OSS_ONLINE_CFG": REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-lora.yaml",
         "$QWEN_ONLINE_CFG": REPO_ROOT / "tread_quant/configs/grpo-online-qwen3-4b-lora.yaml",
+        "$ROUND_TWO_CFG": REPO_ROOT / "tread_quant/configs/grpo-offline-qwen3-4b-lora.yaml",
         **{key.replace("${HALO_SCRATCH}", "$HALO_SCRATCH"): value for key, value in configs.items()},
     }
 
