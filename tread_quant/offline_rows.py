@@ -14,13 +14,20 @@ from halo.environments.episodes.episode_keys import (
     SANDBOX_FAULT_INFRA,
     SANDBOX_FAULT_KEY,
 )
+from halo.environments.episodes.messages import REASONING_KEYS
 from halo.environments.rollouts.eval_runner import GENERATION_ERROR_KEY
 from halo.trainers.grpo.objective.advantages import compute_group_advantages
 from tread_quant.families import FAMILIES, get_family
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, tool_schemas
 from tread_quant.items import TRAIN
 from tread_quant.store import Manifest, read_episodes, write_jsonl
-from tread_quant.traces import _clean_message, final_message, has_untrainable_turn
+from tread_quant.traces import final_message, has_untrainable_turn
+
+
+def _offline_message(message: dict[str, Any]) -> dict[str, Any]:
+    # Sparse message dicts load as Json leaves, which Halo's offline map cannot retype to rendered strings.
+    keys = ("role", "name", "tool_call_id", "tool_calls", *REASONING_KEYS, "reasoning")
+    return {"content": message.get("content") or "", **{key: message.get(key) for key in keys}}
 
 
 def build(trajectories: list[str | Path], manifests: list[str | Path]) -> list[dict[str, Any]]:
@@ -66,7 +73,7 @@ def build(trajectories: list[str | Path], manifests: list[str | Path]) -> list[d
         reward = verdict.get("reward")
         if type(reward) not in (int, float) or reward not in (0, 1):
             raise ValueError(f"{path}: item {item_id} needs an exact binary oracle reward, got {reward!r}")
-        clean = [_clean_message(message) for message in messages]
+        clean = [_offline_message(message) for message in messages]
         first = next(i for i, message in enumerate(clean) if message["role"] == "assistant")
         prompt, completion = clean[:first], clean[first:]
         item = manifest.item(item_id)
