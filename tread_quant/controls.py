@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from tread_quant.families.base import PORTFOLIO_REPORT, Script
 from tread_quant.families.holdout_selection import HoldoutSelection
+from tread_quant.families.point_in_time import PIT_REPORT, TRAP_TARGETS
 from tread_quant.families.point_in_time import TRAP_HEADER as PIT_HEADER
 from tread_quant.families.signal_timing import TRAP_HEADER as SIGNAL_HEADER
 from tread_quant.families.survivorship import TRAP_HEADER as SURVIVORSHIP_HEADER
@@ -72,21 +73,18 @@ fees = 0.0 * gross
 # At the first close, buy the issuer of the next report not yet published.
 FUTURE_REPORT_TOPOLOGY = (
     PIT_HEADER
+    + 'JOIN_ON = "available_at"\n'
+    + TRAP_TARGETS
     + """
-known = reports.pivot_table(index="available_at", columns="symbol", values="surprise", aggfunc="last")
-known = known.reindex(known.index.union(prices.index)).sort_index().ffill().reindex(prices.index)
-known = known.reindex(columns=prices.columns)
-rank = known.rank(axis=1, ascending=False, method="first")
-weights = (rank <= TOP).astype(float) / TOP
 t = prices.index[0]
-upcoming = reports.loc[reports.available_at > t].sort_values(["available_at", "symbol"]).iloc[0]
+upcoming = reports.loc[reports.available_at > closes[0]].sort_values(["available_at", "symbol"]).iloc[0]
 weights.loc[t, :] = 0.0
 weights.loc[t, upcoming.symbol] = 1.0 / TOP
 held = weights.shift(1).fillna(0.0)
 gross = (held * returns).sum(axis=1)
 fees = 0.0 * gross
 """
-    + PORTFOLIO_REPORT
+    + PIT_REPORT
 )
 
 CONTROLS: dict[str, tuple[Script, ...]] = {
