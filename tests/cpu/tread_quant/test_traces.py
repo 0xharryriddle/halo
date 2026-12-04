@@ -96,6 +96,7 @@ def test_only_verified_distinct_train_episodes_become_rows(episodes):
     }
     for row in rows:
         assert row["source"] == "scripted-reference" and row["tools"] == json.dumps(tool_schemas())
+        assert "attribution" not in row
         assert written_solution(row["messages"]) is not None and final_message(row["messages"])
 
 

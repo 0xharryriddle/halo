@@ -4,7 +4,7 @@ Run in a Halo checkout, with `PYTHONPATH` including the checkout root, in the ap
 
 Use `OSS_REV=6cee5e81ee83917806bbde320786a8fb61efebee` (`openai/gpt-oss-20b`) and `QWEN_REV=cdbee75f17c01a7cc42f958dc650907174af0554` (`Qwen/Qwen3-4B-Instruct-2507`). Both tokenizer snapshots were checked locally; the pins do not attest that all weights have been staged. `$OSS_BASE` and `$QWEN_BASE` are absolute paths to those staged public snapshots (tokenizer, model config, generation config and weights); also stage the official base snapshots in the HF cache for export. Use the same pins for every arm of a track. `$HALO_SCRATCH/oss-sft-merged` and `$HALO_SCRATCH/qwen-sft-merged` below are stable absolute paths; use the **same** path inside each trainer, each rollout server, and export. Recreate data paths as mounts or local directory links if staging outside the checkout; do not commit them. Never use `dev`, `final`, `fresh`, or general-panel `locked` items as training data.
 
-## 1. Train worlds, teacher traces and licensed replay
+## 1. Train worlds, reference traces and licensed replay
 
 **Both tracks — CPU, no GPU.** Generate public prompts and their matching grader manifest. Use an empty output directory (or new split); admission must retain both variants. Prepare `dev` separately for development evaluation. Generate `final` only at stage 5 after training and recipe selection are locked.
 
@@ -13,15 +13,24 @@ python -m tread_quant.generate --split train --pairs 40 --out data/tread_quant -
 python -m tread_quant.generate --split dev --pairs "$DEV_PAIRS" --out "$DEV_DATA" --admit --jobs 8
 ```
 
-**Both tracks — zero local GPUs, metered Nebius teacher.** Set `NEBIUS_API_KEY` through the approved secret mechanism; fill `$TEACHER_ITEMS`, `$TEACHER_USD`, `$INPUT_PRICE`, `$OUTPUT_PRICE` from the approved quota and endpoint prices. The teacher's serial reasoning probe, capped concurrent reservations and quota abort write progress even if the run stops. Missing reasoning, absent usage, exhausted spend, sandbox failure or no accepted traces blocks advancement. Completed teacher traces are stored under the separate teacher ceiling; bundles apply the student budget without deleting the stored traces. Use downloaded fixture responses for the separate no-meter dry run (`$REPLAY_MANIFEST` must match `$REPLAY_RESPONSES`).
+**Both tracks — CPU, no teacher required.** Build one first-party reference for every admitted train item, before collecting any teacher traces. Use the pinned tokenizer snapshots; the builder checks native renders and frozen token caps for both tracks without downloading anything. Each reference records real Halo tool replies and the repository license and solution digest. For staged holdout items only `fit` runs in the tool session; the confined oracle runs `predict` after committing fit state.
+
+```bash
+python -m tread_quant.references --manifest data/tread_quant/train.manifest.jsonl --oss-tokenizer "$OSS_BASE" --qwen-tokenizer "$QWEN_BASE" --out "$HALO_SCRATCH/references.episodes.jsonl"
+python -m tread_quant.traces build --trajectories "$HALO_SCRATCH/references.episodes.jsonl" --manifest data/tread_quant/train.manifest.jsonl --grader bwrap --source first-party-reference --per-item 1 --out "$HALO_SCRATCH/research.jsonl" --report "$HALO_SCRATCH/research.report.json"
+```
+
+Require `rows_kept` to equal the manifest item count with no drops. On a workstation without Halo's root-run Bubblewrap sandbox, `--trusted-local-tools` uses unconfined subprocess tools for repository references only; oracle regrading still uses the confined `bwrap` backend.
+
+**Optional for both tracks — metered Nebius teacher.** Skip this block without spend approval; `research.jsonl` already contains the required references. For an approved run, supply `NEBIUS_API_KEY` through the approved secret mechanism and set `$TEACHER_ITEMS`, `$TEACHER_USD`, `$INPUT_PRICE` and `$OUTPUT_PRICE` from the approved quota and endpoint prices. A missing-reasoning, usage, spend or sandbox failure stops teacher collection, not the reference-only path. Rebuild `research.jsonl` with references first, adding at most one distinct passing teacher trace per item. Bundles apply the student token caps without deleting the stored teacher traces. The separate no-meter replay command uses matching `$REPLAY_MANIFEST` and `$REPLAY_RESPONSES` fixtures.
 
 ```bash
 python scripts/tread/generate_teacher_traces.py --split train --manifest data/tread_quant/train.manifest.jsonl --tokenizer "$OSS_BASE" --model openai/gpt-oss-120b --max_items "$TEACHER_ITEMS" --attempts_per_item 2 --concurrency 4 --max_usd "$TEACHER_USD" --price_in_per_m "$INPUT_PRICE" --price_out_per_m "$OUTPUT_PRICE" --out_dir "$HALO_SCRATCH/teacher"
 python scripts/tread/generate_teacher_traces.py --dry_run --replay "$REPLAY_RESPONSES" --manifest "$REPLAY_MANIFEST" --tokenizer "$OSS_BASE" --out_dir "$HALO_SCRATCH/teacher-replay"
-python -m tread_quant.traces build --trajectories "$HALO_SCRATCH/teacher/teacher_traces.jsonl" --manifest data/tread_quant/train.manifest.jsonl --per-item 1 --out "$HALO_SCRATCH/research.jsonl" --report "$HALO_SCRATCH/research.report.json"
+python -m tread_quant.traces build --trajectories "$HALO_SCRATCH/references.episodes.jsonl" "$HALO_SCRATCH/teacher/teacher_traces.jsonl" --manifest data/tread_quant/train.manifest.jsonl --grader bwrap --per-item 2 --out "$HALO_SCRATCH/research.jsonl" --report "$HALO_SCRATCH/research.report.json"
 ```
 
-**`ft-gpt-oss` — 1 B200 for replay generation, CPU for bundle.** Before `replay`, serve the pinned base on loopback in Halo's vLLM image (TP1, Harmony plus native tool parser). Use a free port 8000; the command binds the service to loopback. Replay runs against cached, license-pinned sources and injects only recorded tool results for matching calls; it does not run those calls. **`ft-hf` — CPU only.** Reuse the same research rows, strip Harmony analysis via `--drop-reasoning`, and use the pinned stock Qwen tokenizer. Both tracks check prompt-prefix parity and the assistant-only spans before bundling. `--min-replay-share 0.25` enforces the minimum on both train episodes and supervised target tokens. Keep a nonempty SFT train split and an internal SFT test split separate from benchmark dev/final.
+**`ft-gpt-oss` — 1 B200 for replay generation, CPU for bundle.** Before `replay`, serve the pinned base on loopback in Halo's vLLM image (TP1, Harmony plus native tool parser). Use a free port 8000; the command binds the service to loopback. Replay runs against cached, license-pinned sources and injects only recorded tool results for matching calls; it does not run those calls. **`ft-hf` — CPU only.** Use the same `research.jsonl` (references plus any accepted teacher rows) with `--drop-reasoning` and the pinned stock Qwen tokenizer. Both tracks check prompt-prefix parity and assistant-only spans before bundling. `--min-replay-share 0.25` enforces the floor on both train episodes and supervised target tokens. Keep a nonempty SFT train split and an internal SFT test split.
 
 ```bash
 VLLM_IMAGE=public.ecr.aws/whitecircle/halo:vllm-0.32.0 VLLM_MODEL="$OSS_BASE" VLLM_CUDA_DEVICES=0 VLLM_PORT=8000 VLLM_TP=1 VLLM_EXTRA_ARGS='--host 127.0.0.1 --max-model-len 12288' VLLM_CHAT_TEMPLATE=/jinja-templates/gpt-oss/gpt-oss-harmony.jinja VLLM_TOOL_PARSER_PLUGIN=/opt/gpt_oss_text_tool_parser.py VLLM_TOOL_PARSER=gpt_oss_text VLLM_REASONING_PARSER_PLUGIN=/opt/gpt_oss_reasoning_parser.py VLLM_REASONING_PARSER=openai_gptoss docker compose -p tq-replay -f docker-compose.vllm.yml up -d vllm-server
@@ -35,7 +44,7 @@ python -m tread_quant.traces bundle --rows "$HALO_SCRATCH/research.jsonl" "$HALO
 python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl "$HALO_SCRATCH/research.jsonl" "$HALO_SCRATCH/oss-replay.jsonl" "$HALO_SCRATCH/qwen-replay.jsonl" --eval "$DEV_DATA" general:dev general:locked --report "$HALO_SCRATCH/decontam-sft.json"
 ```
 
-Artifacts: `teacher_episodes.jsonl`, `teacher_traces.jsonl`, dashboard `teacher_funnel.json`, `research.report.json`, replay JSONL with source attribution and the two Halo `DatasetDict` directories. Bundles report how many rows each frozen generation cap excluded, before checking the replay minimum. A replay-quota shortfall or render error stops SFT. Shut down the replay server on success or failure; hosted replay compute and persistent storage need approval.
+Artifacts: `references.episodes.jsonl`, `research.jsonl` and `research.report.json`, plus `teacher_episodes.jsonl`, `teacher_traces.jsonl` and `teacher_funnel.json` if the teacher ran. Retain replay JSONL with source attribution and the two Halo `DatasetDict` directories. Bundles report how many rows each frozen generation cap excluded before checking the replay minimum. A replay-quota shortfall or render error stops SFT. Shut down the replay server on success or failure; hosted replay compute and persistent storage need approval.
 
 ## 2. SFT → rollout/eval checkpoints
 

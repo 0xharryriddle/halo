@@ -3,12 +3,14 @@
 import csv
 import io
 import json
+import math
 import subprocess
 import sys
 from dataclasses import replace
 
 import pytest
 
+from tread_quant.decontam import check
 from tread_quant.families import get_family
 from tread_quant.general.items import load_panel
 from tread_quant.generate import generate
@@ -248,6 +250,43 @@ def test_genuine_train_claim_is_allowed_but_other_items_answers_are_not(tmp_path
         report = _gate(tmp_path, [train, rows], [evaluation], code=code)
         if code:
             assert any(f["kind"] == "row_eval_answer" and f["eval"] == b.item_id for f in report["findings"])
+
+
+@pytest.mark.parametrize("case", ["roundoff", "outside", "wrong-shape", "foreign-train", "foreign-eval"])
+def test_tool_output_roundoff_exemption_is_limited_to_its_own_world(tmp_path, monkeypatch, case):
+    item = build_item("signal-timing", "train", 0, CLEAN_TWIN)
+    twin = build_item("signal-timing", "train", 0, TRAP)
+    dev = build_item("signal-timing", "dev", 8, CLEAN_TWIN)
+    value = item.truth.results["annual_return"]
+    payload = item.truth.results | {"annual_return": math.nextafter(value, math.inf)}
+    train = [item, twin]
+    foreign_id = None
+    if case == "outside":
+        payload["annual_return"] = value + 1e-9
+    elif case == "wrong-shape":
+        payload["extra"] = 0
+    elif case.startswith("foreign-"):
+        foreign = build_item("signal-timing", "train", 1, CLEAN_TWIN) if case == "foreign-train" else dev
+        results = foreign.truth.results | {"annual_return": payload["annual_return"]}
+        foreign = replace(foreign, truth=replace(foreign.truth, results=results))
+        _insert_train(monkeypatch, foreign)
+        foreign_id = foreign.item_id
+        if case == "foreign-train":
+            train.append(foreign)
+
+    rows = tmp_path / "traces.jsonl"
+    messages = [{"role": "user", "content": item.prompt}, {"role": "tool", "content": json.dumps(payload)}]
+    write_jsonl(rows, [{"item_id": item.item_id, "messages": messages}])
+    manifest = _manifest(tmp_path / "train.jsonl", *train)
+    evaluation = _manifest(tmp_path / "eval.jsonl", dev)
+    report = check([str(manifest), str(rows)], [str(evaluation)])
+    private = {f["truth_item"]: f["eval"] for f in report["findings"] if f["kind"] == "private_truth"}
+    if case == "roundoff":
+        assert report["ok"], report["findings"]
+    elif foreign_id is not None:
+        assert not report["ok"] and private == {foreign_id: dev.item_id if case == "foreign-eval" else None}
+    else:
+        assert not report["ok"] and item.item_id in private
 
 
 def test_bundle_checks_the_model_visible_prompt_against_its_manifest(tmp_path):

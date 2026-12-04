@@ -2,14 +2,15 @@
 
 import json
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from tread_quant import generate
 from tread_quant.families import FAMILIES
-from tread_quant.items import TRAP
-from tread_quant.store import read_jsonl, world_seed
+from tread_quant.items import CLEAN_TWIN, TRAIN, TRAP
+from tread_quant.store import build_item, read_jsonl, world_seed
 
 PLAN = Path(__file__).resolve().parents[3] / "tread_quant/configs/final-split.yaml"
 
@@ -53,6 +54,26 @@ def test_locked_composition():
         9,
     )
     assert plan.max_extra_worlds_per_family > 0
+
+
+@pytest.mark.parametrize("identical_prompt", [False, True])
+def test_pair_dedup_compares_the_task_as_well_as_its_calibration_files(tmp_path, monkeypatch, identical_prompt):
+    name = "holdout-selection"
+    trap = build_item(name, TRAIN, 0, TRAP)
+    twin = build_item(name, TRAIN, 0, CLEAN_TWIN)
+    assert trap.files == twin.files and trap.prompt != twin.prompt
+    if identical_prompt:
+        monkeypatch.setattr(
+            generate, "build_item", lambda *args: trap if args[3] == TRAP else replace(twin, prompt=trap.prompt)
+        )
+
+    summary = generate.generate(tmp_path, TRAIN, 1, [name])
+    rows = list(read_jsonl(tmp_path / "train.manifest.jsonl"))
+    if identical_prompt:
+        assert not rows and summary["twin_duplicates_trap"] == [f"{name}#0"]
+    else:
+        assert {row["variant"] for row in rows} == {TRAP, CLEAN_TWIN}
+        assert not summary["twin_duplicates_trap"]
 
 
 def test_plan_backfills_only_rejected_twins_and_publishes_exact_counts(tmp_path, monkeypatch):
