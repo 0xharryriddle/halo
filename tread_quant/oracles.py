@@ -23,6 +23,7 @@ and scoring rather than counted as a miss. There is no partial credit and no sha
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -64,7 +65,7 @@ WEIGHT_ATOL = 1e-8
 LEDGER_ATOL = 1e-8
 NAV_RTOL = 1e-8
 RESULT_ATOL = 1e-8
-RESULT_RTOL = 1e-6
+RESULT_RTOL = 1e-8
 CLAIM_ATOL = RESULT_ATOL
 CLAIM_RTOL = RESULT_RTOL
 PREFIX_ATOL = 1e-10
@@ -413,6 +414,18 @@ def _future(
     return Probe(PASS, f"{valid} counterfactual worlds")
 
 
+def _prefix_length(original: GridSpec, changed: GridSpec, cut: str) -> int:
+    length = bisect_right(original.keys, cut)
+    if (
+        not length
+        or original.key_column != changed.key_column
+        or original.keys[:length] != changed.keys[:length]
+        or any(key <= cut for key in changed.keys[length:])
+    ):
+        raise _InfraFault(f"the redraw at {cut} did not preserve exact nonempty {original.key_column} grid keys")
+    return length
+
+
 def _first_change(
     base: _Outputs,
     other: _Outputs,
@@ -423,14 +436,21 @@ def _first_change(
 ) -> dict[str, Any] | None:
     """The first position or ledger cell at or before ``cut`` that differs between the canonical and redrawn runs.
     Assets present in only one world are compared with zero (neither world can hold an asset not yet listed)."""
-    if base.positions is not None and positions_spec is not None and item.output.positions is not None:
-        mine = item.output.positions
-        rows = [t for t, key in enumerate(mine.keys) if key <= cut]
-        names = list(dict.fromkeys([*mine.columns, *positions_spec.columns]))
-        for t in rows:
-            for name in names:
-                a = base.positions[t, mine.columns.index(name)] if name in mine.columns else 0.0
-                b = other.positions[t, positions_spec.columns.index(name)] if name in positions_spec.columns else 0.0
+    length = 0
+    ledger_length = 0
+    mine = item.output.positions
+    if positions_spec is not None and mine is not None:
+        length = _prefix_length(mine, positions_spec, cut)
+    if ledger_spec is not None and item.output.ledger is not None:
+        ledger_length = _prefix_length(item.output.ledger, ledger_spec, cut)
+    if base.positions is not None and positions_spec is not None and mine is not None:
+        original = {name: index for index, name in enumerate(mine.columns)}
+        changed = {name: index for index, name in enumerate(positions_spec.columns)}
+        columns = [(name, original.get(name), changed.get(name)) for name in original | changed]
+        for t in range(length):
+            for name, i, j in columns:
+                a = base.positions[t, i] if i is not None else 0.0
+                b = other.positions[t, j] if j is not None else 0.0
                 if abs(a - b) > PREFIX_ATOL:
                     return {
                         "cut": cut,
@@ -441,9 +461,7 @@ def _first_change(
                         "perturbed": float(b),
                     }
     if base.ledger is not None and other.ledger is not None and ledger_spec is not None:
-        for t, key in enumerate(ledger_spec.keys):
-            if key > cut:
-                break
+        for t, key in enumerate(ledger_spec.keys[:ledger_length]):
             for j, column in enumerate(ledger_spec.columns):
                 if abs(base.ledger[t, j] - other.ledger[t, j]) > PREFIX_ATOL:
                     return {
