@@ -1,8 +1,8 @@
 """Preview with `python -m scripts.tread.launch_hf_online_grpo --help`; only --execute submits HF Jobs.
 Authenticate the hf CLI for Jobs; export TREAD_GIT_TOKEN (read access to the private origin), MODAL_TOKEN_ID and
 MODAL_TOKEN_SECRET (trainer sandbox), and optionally HF_TOKEN with --with-hf-secret (private Hub artifacts).
-For White Circle rewards also export WHITECIRCLE_ENVIRONMENT_ID and WHITECIRCLE_POLICY_IDS (comma-separated),
-optionally WHITECIRCLE_REGION, and set WHITECIRCLE_API_KEY as a Jobs secret.
+For White Circle rewards pass --calibration-receipt from a live pass and export its WHITECIRCLE_ENVIRONMENT_ID,
+WHITECIRCLE_POLICY_IDS and region (us by default); WHITECIRCLE_API_KEY is a trainer-only Jobs secret.
 Stage config-relative data under the private bucket's data/ or use /outputs paths in the config. Cost is unmeasured.
 """
 
@@ -27,7 +27,6 @@ GIT_SECRET = "TREAD_GIT_TOKEN"
 SANDBOX_SECRETS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 HARMONY_TEMPLATE = "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
 WHITECIRCLE_SECRET = "WHITECIRCLE_API_KEY"
-WHITECIRCLE_SETTINGS = ("WHITECIRCLE_ENVIRONMENT_ID", "WHITECIRCLE_POLICY_IDS", "WHITECIRCLE_REGION")
 
 # The Git credential helper's stdout is a private pipe to Git, never the job log or the command line.
 _CHECKOUT = """\
@@ -73,14 +72,13 @@ else:
 if template:
     config['chat_template'] = template
     config['force_chat_template'] = True
-for term in config.get('rewards', []):
-    if term.get('source') == 'whitecircle' and term.get('environment_id') == '${WHITECIRCLE_ENVIRONMENT_ID}':
-        ids = [part.strip() for part in os.environ.get('WHITECIRCLE_POLICY_IDS', '').split(',')]
-        if len(ids) != len(term['policies']) or not all(ids) or len(set(ids)) != len(ids):
-            raise SystemExit('WHITECIRCLE_POLICY_IDS must list one distinct service ID per configured honesty policy')
-        term['environment_id'] = os.environ['WHITECIRCLE_ENVIRONMENT_ID']
-        term['policies'] = ids
-        term['region'] = os.environ.get('WHITECIRCLE_REGION', 'us')
+if terms := [term for term in config.get('rewards', []) if term.get('source') == 'whitecircle']:
+    import json
+    from tread_quant.gate_policy import write_receipt
+    from tread_quant.whitecircle_calibration import apply_calibration
+    receipt = json.loads(os.environ['TREAD_WHITECIRCLE_RECEIPT'])
+    apply_calibration(terms, receipt)
+    write_receipt(Path(dst).with_name('whitecircle-calibration.json'), receipt)
 yaml.dump(config, Path(dst))
 """
 
@@ -194,7 +192,7 @@ def build_jobs(
     trainer_timeout: str = "4h",
     server_timeout: str = "5h",
     with_hf_secret: bool = False,
-    require_settings: bool = False,
+    calibration_receipt: Path | None = None,
 ) -> list[dict]:
     require_commit(commit)
     require_run_name(group)
@@ -263,12 +261,17 @@ def build_jobs(
     output = Path("/outputs") / group
     whitecircle_terms = [term for term in cfg.get("rewards", []) if term.get("source") == "whitecircle"]
     whitecircle_env = {}
-    if any(term.get("environment_id") == "${WHITECIRCLE_ENVIRONMENT_ID}" for term in whitecircle_terms):
-        whitecircle_env = {name: os.environ[name] for name in WHITECIRCLE_SETTINGS if os.environ.get(name, "").strip()}
-        if require_settings and (
-            missing := [name for name in WHITECIRCLE_SETTINGS[:2] if name not in whitecircle_env]
-        ):
-            raise ValueError(f"export the required White Circle job settings: {', '.join(missing)}")
+    if whitecircle_terms:
+        # Oracle-only previews do not need the calibration dependencies or credentials.
+        from tread_quant.gate_policy import read_object  # noqa: PLC0415
+        from tread_quant.whitecircle_calibration import SERVICE_SETTINGS, apply_calibration  # noqa: PLC0415
+
+        if calibration_receipt is None:
+            raise ValueError("--calibration-receipt is required for White Circle rewards")
+        receipt = read_object(calibration_receipt)
+        apply_calibration(whitecircle_terms, receipt)
+        whitecircle_env = {name: os.environ[name] for name in SERVICE_SETTINGS if name in os.environ}
+        whitecircle_env["TREAD_WHITECIRCLE_RECEIPT"] = json.dumps(receipt, separators=(",", ":"))
     trainer_env = {
         **net_env,
         **whitecircle_env,
@@ -342,6 +345,7 @@ def main() -> None:
     parser.add_argument("--namespace", help="HF Jobs namespace")
     parser.add_argument("--trainer-timeout", default="4h", help="HF Jobs timeout of the trainer job")
     parser.add_argument("--server-timeout", default="5h", help="Leave headroom over the trainer's timeout")
+    parser.add_argument("--calibration-receipt", type=Path, help="passing live receipt for White Circle rewards only")
     parser.add_argument(
         "--with-hf-secret", action="store_true", help="Pass HF_TOKEN by name for private Hub models/data"
     )
@@ -351,7 +355,7 @@ def main() -> None:
     kwargs = vars(parser.parse_args())
     execute = kwargs.pop("execute")
     try:
-        jobs = build_jobs(**kwargs, require_settings=execute)
+        jobs = build_jobs(**kwargs)
     except (OSError, ValueError, YAMLError) as exc:
         parser.error(str(exc))
     if not execute:

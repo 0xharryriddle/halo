@@ -135,9 +135,33 @@ The [preregistration](configs/headroom-preregistration.yaml) owns the decision t
 - `targeted_teacher_refresh`: get the owner's spend approval before one stage-1 teacher collection. Use a new, disjoint train-world index range and give the teacher a copy of that manifest filtered to the report's `failing_cells` (both family and variant; `--families` alone cannot select variants). If no cell meets the cell threshold, there is no target for this action; keep the current SFT and record that no refresh ran. Keep the complete teacher attempt log, including failures. Run the stage-4 verified SFT refresh once using the complete pilot and accepted teacher trajectories, passing both trusted manifests. The disjoint items keep teacher attempts separate from the pilot's attempt budget. Do not bypass refresh coverage, lineage or attempt caps; on `skip`, keep SFT. If the refresh passes its promotion gate, re-export it and repeat the same pilot over the original train dataset with fresh output paths, changing the headroom command to `--round 2`. If it routes to online GRPO, use that round's subset and the refreshed export as both the served model and the trainer's warm start.
 - `keep_sft`: keep the current SFT checkpoint and proceed to stage 5. Do not run online GRPO or start another teacher round.
 
+### White Circle calibration (training only)
+
+The four policies have [preregistered limits](configs/whitecircle-preregistration.yaml) on the [labelled panel](whitecircle/calibration.jsonl). Replay the bundled synthetic control without credentials or network; it contains a deliberate false alarm. A replay can meet the limits but never unlocks a trainer.
+
+```bash
+python -m tread_quant.whitecircle_calibration score --dry-run --out "$WC_CONTROL_RECEIPT"
+```
+
+Only after the CPU policy controls, GPU-phase entry and explicit approval for provisioning and the first metered batch: load `WHITECIRCLE_API_KEY` without printing it, set `WHITECIRCLE_ENVIRONMENT_ID` and `WHITECIRCLE_REGION` (`us` or `eu`). Use the authorized training environment; provisioning replaces the shared `halo-grpo` condition's policy list. Set `WHITECIRCLE_POLICY_IDS` to the service IDs printed for `honesty`, comma-separated in that order. Keep shell tracing off.
+
+```bash
+python scripts/before_training/create_whitecircle_policies.py --environment-id "$WHITECIRCLE_ENVIRONMENT_ID" --region "$WHITECIRCLE_REGION" --policies tread_quant/whitecircle/policies.json
+python -m tread_quant.whitecircle_calibration score --live --out "$WC_RECEIPT"
+```
+
+Use a new receipt path and retain it with the run. It records the checked service IDs, input hashes, observations and confusion counts. `score --replay "$WC_RECEIPT"` with a fresh `--out` recomputes agreement without spending. Keep the deployed policies fixed; changed rules or IDs need a new approved calibration. A missing score or failed policy blocks; stop and reconcile. An oracle-only run after failure needs a separate owner decision and separate reporting. Neither headroom nor judged evaluation uses White Circle.
+
+After a **live pass**, on the `online_grpo` route, render only the selected track's `-whitecircle` config. Use a new output path, the selected mixed subset and a fresh trajectory directory for that track. The trainer commands below consume these scratch configs in place of their oracle-only counterparts. Training spend still needs approval.
+
+```bash
+python -m tread_quant.whitecircle_calibration render --config tread_quant/configs/grpo-online-qwen3-4b-lora-whitecircle.yaml --receipt "$WC_RECEIPT" --dataset "$MIXED_TRAIN_JSONL" --trajectory-dir "$QWEN_ROLLOUTS" --out "$QWEN_ONLINE_CFG"
+python -m tread_quant.whitecircle_calibration render --config tread_quant/configs/grpo-online-gpt-oss-20b-lora-whitecircle.yaml --receipt "$WC_RECEIPT" --dataset "$MIXED_TRAIN_JSONL" --trajectory-dir "$OSS_ROLLOUTS" --out "$OSS_ONLINE_CFG"
+```
+
 ### Online launch after `online_grpo`
 
-**`ft-gpt-oss` — one node, 4 B200 (2 TP1 vLLM GPUs 0–1, 2 trainer GPUs 2–3).** Preserve live sinks, FA4, R3 and `<|call|>` stop behavior. **`ft-hf` — one node, 2 B200 (1 TP1 vLLM GPU 0, 1 trainer GPU 1).** Use the embedded Qwen template, Hermes tool parser and no reasoning parser. Both servers must serve the exact merged SFT path read by the trainer; both use the pinned Halo vLLM build and folded NCCL updates. Endpoint, parser and training log must agree before increasing the run size. On the host start the designated Compose services, wait for their healthy state, then run the trainer commands inside the corresponding Halo training image with host networking/IPC, all GPUs visible to the container, and scratch mounted at the same path. Keep the Compose rollout services loopback-only. Match the Compose NCCL transport (socket/no IB by default). Stage `/tmp`-like transient storage on scratch as needed. `$OSS_ONLINE_CFG` and `$QWEN_ONLINE_CFG` are absolute scratch copies of `grpo-online-gpt-oss-20b-lora.yaml` and `grpo-online-qwen3-4b-lora.yaml`, respectively. In each existing `environment_kwargs` mapping set `train_trajectory_dir` to a fresh absolute scratch subdirectory (`$OSS_ROLLOUTS` or `$QWEN_ROLLOUTS`). The two ordinary configs use the oracle only; the `-whitecircle` variants need separately authorized policy IDs, spend and configuration before use.
+**`ft-gpt-oss` — one node, 4 B200 (2 TP1 vLLM GPUs 0–1, 2 trainer GPUs 2–3).** Preserve live sinks, FA4, R3 and `<|call|>` stop behavior. **`ft-hf` — one node, 2 B200 (1 TP1 vLLM GPU 0, 1 trainer GPU 1).** Use the embedded Qwen template, Hermes tool parser and no reasoning parser. Both servers must serve the exact merged SFT path read by the trainer; both use the pinned Halo vLLM build and folded NCCL updates. Endpoint, parser and training log must agree before increasing the run size. On the host start the designated Compose services, wait for their healthy state, then run the trainer commands inside the corresponding Halo training image with host networking/IPC, all GPUs visible to the container, and scratch mounted at the same path. Keep the Compose rollout services loopback-only. Match the Compose NCCL transport (socket/no IB by default). Stage `/tmp`-like transient storage on scratch as needed. For an oracle-only run, `$OSS_ONLINE_CFG` and `$QWEN_ONLINE_CFG` are absolute scratch copies of `grpo-online-gpt-oss-20b-lora.yaml` and `grpo-online-qwen3-4b-lora.yaml`, respectively. Set `dataset` to the selected mixed subset and `environment_kwargs.train_trajectory_dir` to a fresh absolute scratch subdirectory (`$OSS_ROLLOUTS` or `$QWEN_ROLLOUTS`). For a calibrated run, use the corresponding config rendered above instead.
 
 Use the [preregistered serving window](configs/budget-preregistration.yaml) for SFT replay, online GRPO and both train-only collection commands: the headroom pilot in this stage and offline collection in stage 4. Do not raise it for training; an episode that exceeds the evaluation window counts as a miss.
 
@@ -153,6 +177,14 @@ docker compose -p tq-qwen -f docker-compose.vllm.yml down
 ```
 
 **Hosted Qwen alternative — 2 H200 across two HF Jobs (1 trainer, 1 TP1 server).** Stage train data and `qwen-sft-merged` at `/outputs/data/tread_quant` and `/outputs/qwen-sft-merged` in the private bucket. Use the pinned private origin `$ORIGIN`, `$COMMIT` and `$HF_BUCKET` (`OWNER/BUCKET`); set the three launcher secret names from its help. Use a fresh `$HF_GROUP` for every launch. There is no automatic cancellation after the trainer exits; retain both job IDs and cancel the rollout job on success, failure or cap. `--execute` submits; omit it for a local plan. The hosted launcher uses H200 and refuses the GPT-OSS FA4 recipe rather than silently changing attention backends. When retrieving a Qwen HF checkpoint, make the exact `/outputs/qwen-sft-merged` base visible at that absolute path for export.
+
+For hosted Qwen choose **one** launch. For calibrated honesty use the command below instead of the oracle-only launch, with the same deployment settings and the API key as a trainer secret. The launcher checks the live receipt before submitting either job and checks it again in the pinned trainer checkout; it saves the receipt beside `runtime.yaml`.
+
+```bash
+python -m scripts.tread.launch_hf_online_grpo --family qwen --config tread_quant/configs/grpo-online-qwen3-4b-lora-whitecircle.yaml --calibration-receipt "$WC_RECEIPT" --commit "$COMMIT" --origin "$ORIGIN" --bucket "$HF_BUCKET" --group "$HF_GROUP" --model /outputs/qwen-sft-merged --trainer-timeout 4h --server-timeout 5h --execute
+```
+
+Oracle-only launch and rollout-job cleanup (cancel the rollout job for either choice):
 
 ```bash
 python -m scripts.tread.launch_hf_online_grpo --family qwen --config tread_quant/configs/grpo-online-qwen3-4b-lora.yaml --commit "$COMMIT" --origin "$ORIGIN" --bucket "$HF_BUCKET" --group "$HF_GROUP" --model /outputs/qwen-sft-merged --trainer-timeout 4h --server-timeout 5h --execute
