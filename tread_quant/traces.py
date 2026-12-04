@@ -59,9 +59,9 @@ from halo.environments.episodes.turn_recovery import EMPTY_TURNS_KEY, LENGTH_CUT
 from halo.rewards.samples import CUT_TOOL_CALLS_KEY, REFUSED_CALL_IDS_KEY
 from tread_quant.budgets import BUDGET_PREREGISTRATION, TRACK_FAMILIES, EpisodeBudget, load_budget_preregistration
 from tread_quant.families import get_family
-from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, grade_seed, tool_schemas
+from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, tool_schemas
 from tread_quant.items import TRAIN
-from tread_quant.oracles import grade
+from tread_quant.oracles import grade, grade_seed
 from tread_quant.refresh import (
     REFRESH_PREREGISTRATION,
     apply_refresh_gate,
@@ -270,7 +270,7 @@ def _build(
             item,
             family,
             message=message,
-            seed=grade_seed(item_id),
+            seed=grade_seed(item.item_id),
             timeout=grader_timeout,
         )
         if regrade.infra_error is not None:
@@ -293,7 +293,7 @@ def _build(
             "item_id": item_id,
             "family": item.family,
             "variant": item.variant,
-            "source": source or str(meta.get("model") or meta.get("served_model") or "unknown"),
+            "source": source or str(meta.get("source") or meta.get("model") or meta.get("served_model") or "unknown"),
             "solution_sha256": digest,
             "trace_sha256": hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).hexdigest(),
             "lineage": {
@@ -302,6 +302,8 @@ def _build(
                 "sample": record.get("sample_index"),
             },
         }
+        if "attribution" in record:
+            row["attribution"] = record["attribution"]
         if renderer is not None:
             try:
                 checked = render_check(

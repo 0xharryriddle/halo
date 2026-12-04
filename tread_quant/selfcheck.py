@@ -4,8 +4,8 @@ An item is admitted only if
 
 1. the reference script for its variant earns reward 1 with its canonical claim, and the future-perturbation probe
    actually ran on at least one effectual counterfactual world (it passed, it was not skipped);
-2. every mutant and permanent control for its variant ran to completion with a valid output contract and failed
-   each probe it names, with reward 0 (a crash is never counted as a catch); and
+2. every applicable mutant and permanent control for its variant ran to completion with a valid output contract and
+   failed each probe it names, with reward 0 (a crash is never counted as a catch); and
 3. no grade hit an infrastructure fault, and no counterfactual changed what was known at its cut.
 """
 
@@ -19,11 +19,11 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from tread_quant.contract import render_claim
-from tread_quant.controls import controls_for
+from tread_quant.controls import LITERAL_OUTPUT, controls_for
 from tread_quant.families import FAMILIES, get_family
 from tread_quant.families.base import Family, Script
 from tread_quant.items import SPLITS, TRAIN, Item
-from tread_quant.oracles import NOT_APPLICABLE, PASS, Grade, grade
+from tread_quant.oracles import NOT_APPLICABLE, PASS, PROBES, Grade, grade, grade_seed
 from tread_quant.runner import Executor
 from tread_quant.sandbox import build_executor
 from tread_quant.store import allowed, build_item
@@ -34,7 +34,7 @@ class ScriptCheck:
     name: str
     kind: str  # reference | mutant | control
     expected: tuple[str, ...]
-    reward: int
+    reward: int | None
     failed: list[str]
     ok: bool
     detail: str = ""
@@ -48,6 +48,7 @@ class Admission:
     split: str
     seed: int
     checks: list[ScriptCheck] = field(default_factory=list)
+    reference_probes: dict[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -64,16 +65,25 @@ def canonical_message(item: Item) -> str:
     return render_claim(truth.status, truth.claims, truth.missing_fields)
 
 
-def admit(family: Family, item: Item, executor: Executor, seed: int = 0) -> Admission:
+def admit(family: Family, item: Item, executor: Executor) -> Admission:
     report = Admission(item.item_id, item.family, item.variant, item.split, item.seed)
+    seed = grade_seed(item.item_id)
     reference = family.reference(item.variant)
     verdict = grade(executor, reference.render(item), item, family, message=canonical_message(item), seed=seed)
+    reward = verdict.reward
+    report.reference_probes = {name: verdict.status(name) for name in PROBES if reward == 1 or name in verdict.probes}
+    sensitivity = verdict.probes.get("data_sensitivity")
     report.checks.append(_reference_check(reference, item, verdict))
     for kind, scripts in (
         ("mutant", family.mutants_for(item.variant)),
-        ("control", controls_for(family.name, item.variant)),
+        ("control", controls_for(item)),
     ):
         for script in scripts:
+            if script.name == LITERAL_OUTPUT and sensitivity is not None and sensitivity.status == NOT_APPLICABLE:
+                report.checks.append(
+                    ScriptCheck(script.name, kind, script.caught_by, None, [], True, sensitivity.detail)
+                )
+                continue
             verdict = grade(executor, script.render(item), item, family, message=None, seed=seed)
             report.checks.append(_negative_check(kind, script, verdict))
     return report

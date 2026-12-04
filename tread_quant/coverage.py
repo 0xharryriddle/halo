@@ -38,6 +38,7 @@ from tread_quant.oracles import (
     WEIGHT_ATOL,
     ZERO_WEIGHT_ATOL,
     grade,
+    grade_seed,
 )
 from tread_quant.runner import LocalExecutor
 
@@ -268,11 +269,11 @@ def _row(executor: LocalExecutor, family: Family, seed: int, variant: str, scope
     item = family.build(seed, variant, DEV)
     script = family.reference(variant).render(item)
     message = render_claim(item.truth.status, item.truth.claims, item.truth.missing_fields)
-    # Calibration replay seeds are intentionally independent of production item IDs.
-    verdict = grade(executor, script, item, family, message=message, seed=seed)
+    replay_seed = grade_seed(item.item_id)
+    verdict = grade(executor, script, item, family, message=message, seed=replay_seed)
     canonical = _outputs(executor, script, item, item.files, item.predict_files)
     known = item.predict_files if item.output.staged else item.files
-    rng = np.random.default_rng([seed, FUTURE_NAMESPACE])
+    rng = np.random.default_rng([replay_seed, FUTURE_NAMESPACE])
     cuts = []
     uncovered = []
     for cut in item.cuts:
@@ -321,6 +322,7 @@ def _row(executor: LocalExecutor, family: Family, seed: int, variant: str, scope
         "family": family.name,
         "variant": variant,
         "seed": seed,
+        "replay_seed": replay_seed,
         "item_id": item.item_id,
         "public_sha256": item.public_digest(),
         "reference_grade": verdict.to_json(),

@@ -1,11 +1,17 @@
 """Offline checks for the actual environmental GRPO launch configs and their oracle and honesty rewards."""
 
 import json
+import re
+import shlex
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 import transformers.training_args
 
+from halo.configs.grpo_online import OnlineGRPOScriptArguments
+from halo.data.chat_render import render_generation_prompt
+from halo.data.pipeline.coordinated_map import coordinated_map_and_filter
 from halo.data.sources.loading import load_datasets
 from halo.environments.registry import build_environment
 from halo.environments.sandbox import factory, modal_sandbox
@@ -14,8 +20,10 @@ from halo.rewards.scorers.base import ScoreResult
 from halo.rewards.terms import EnvironmentTerm, View, WhiteCircleTerm, component_key
 from halo.trainers.grpo.environmental.environmental_rules import reject_straddling_train_groups
 from scripts.before_training.create_whitecircle_policies import policy_specs
+from scripts.training.grpo import environmental, online
 from scripts.tread.eval_matrix import build_eval_contract, build_eval_run, option
 from tests.common.repo import REPO_ROOT
+from tests.common.tokenizers import load_cached_tokenizer
 from tests.cpu.config.test_examples_parse import ENV_GRPO_SCRIPT, parser_for
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.budgets import load_budget_preregistration
@@ -96,7 +104,7 @@ def test_online_generation_limits_equal_eval_and_preregistration(
     track, family, whitecircle, tmp_path, train_split, modal_double, monkeypatch
 ):
     monkeypatch.chdir(train_split)
-    _, config, cfg, _, _, _ = _parse(_config(track, whitecircle))
+    args, config, cfg, _, model, _ = _parse(_config(track, whitecircle))
     run = build_eval_run(
         dataset=tmp_path / "dev.jsonl",
         manifest=tmp_path / "dev.manifest.jsonl",
@@ -109,13 +117,27 @@ def test_online_generation_limits_equal_eval_and_preregistration(
         sandbox="bubblewrap",
         max_workers=1,
     )
-    frozen = load_budget_preregistration().families[family]
+    preregistration = load_budget_preregistration()
+    frozen = preregistration.families[family]
+    window = preregistration.raise_rule.serving_window
+    example = re.search(r"\bVLLM_EXTRA_ARGS='([^']+)'", _config(track, whitecircle).read_text())
+    assert example is not None
+    assert int(option(shlex.split(example[1]), "--max-model-len")) == window
     contract = build_eval_contract(family)
     assert config.max_turns == int(option(run["argv"], "--max_turns")) == frozen.max_turns
     eval_kwargs = json.loads(option(run["argv"], "--env_kwargs"))
     env = build_environment(config.environment_type, config.to_env_config())
     try:
         assert env.max_tool_calls_per_turn == eval_kwargs["max_tool_calls_per_turn"]
+        tokenizer = load_cached_tokenizer(model.model_name_or_path)
+        if args.chat_template:
+            tokenizer.chat_template = (REPO_ROOT / args.chat_template).read_text()
+        overhead = environmental.measure_env_prompt_overhead(
+            env, tokenizer, environmental.probe_template_kwargs(cfg, env)
+        )
+        prompt = args.max_prompt_length + overhead
+        assert prompt + cfg.rollout_max_tokens <= window
+        assert prompt + environmental.worst_case_generation(cfg, env.max_turns) <= window
     finally:
         env.close()
     assert cfg.rollout_max_tokens == contract["rollout_max_tokens"] == frozen.rollout_max_tokens
@@ -123,6 +145,44 @@ def test_online_generation_limits_equal_eval_and_preregistration(
         cfg.rollout_max_episode_tokens == contract["rollout_max_episode_tokens"] == frozen.rollout_max_episode_tokens
     )
     assert cfg.rollout_max_answer_tokens is None and cfg.rollout_max_thinking_tokens is None
+
+
+@pytest.mark.parametrize("track", ["gpt-oss-20b", "qwen3-4b"])
+@pytest.mark.parametrize("prompt_field", ["prompt", "task"])
+def test_generated_prompts_survive_two_map_workers(track, prompt_field, train_split, monkeypatch):
+    monkeypatch.chdir(train_split)
+    args, _, _, _, model, _ = _parse(_config(track))
+    tokenizer = load_cached_tokenizer(model.model_name_or_path)
+    if args.chat_template:
+        tokenizer.chat_template = (REPO_ROOT / args.chat_template).read_text()
+    ds = load_datasets(args.dataset, args.test_size, args.dataset_ratio, conversation_field=args.prompt_field)
+    args.prompt_field = prompt_field
+    if prompt_field != "prompt":
+        ds = ds.rename_column("prompt", prompt_field)
+    turns = [[{"role": "user", "content": row[prompt_field]}] for row in ds["train"]]
+    prompts = [render_generation_prompt(tokenizer, messages) for messages in turns]
+    lengths = [len(tokenizer(prompt, add_special_tokens=False)["input_ids"]) for prompt in prompts]
+    args.max_prompt_length = min(lengths)
+    retained = [i for i, length in enumerate(lengths) if length <= args.max_prompt_length]
+    assert len(ds["train"]) > len(retained) > 0
+
+    monkeypatch.setattr(environmental, "coordinated_map_and_filter", partial(coordinated_map_and_filter, num_proc=2))
+    env_rows = environmental.process_dataset(args, tokenizer, ds)["train"]
+    assert list(env_rows["item_id"]) == [ds["train"][i]["item_id"] for i in retained]
+    assert list(env_rows["prompt"]) == [turns[i] for i in retained]
+
+    rlvr_args = OnlineGRPOScriptArguments(
+        dataset=args.dataset, prompt_field=prompt_field, max_prompt_length=args.max_prompt_length
+    )
+    rlvr_rows = coordinated_map_and_filter(
+        ds,
+        online.build_rlvr_row_fn(rlvr_args, tokenizer),
+        filter_field="prompt",
+        num_proc=2,
+        remove_columns=[name for name in ds["train"].column_names if name != "prompt"],
+    )["train"]
+    assert list(rlvr_rows["conversation"]) == [turns[i] for i in retained]
+    assert list(rlvr_rows["prompt"]) == [prompts[i] for i in retained]
 
 
 def _policy_set():
@@ -184,7 +244,7 @@ def test_online_config_runs_only_generated_train_rows_and_grades_exactly(
     assert model.use_peft and (model.lora_r, model.lora_alpha) == (32, 64)
     targets = {"q_proj", "k_proj", "v_proj", "o_proj", "down_proj"}
     if track == "gpt-oss-20b":
-        assert model.model_name_or_path == "unsloth/gpt-oss-20b-BF16"
+        assert model.model_name_or_path == "openai/gpt-oss-20b"
         assert rollout.routing_replay == "rollout" and rollout.use_chunked_grpo_logprobs
         assert rollout.rollout_stop_tokens == ["<|call|>"]
         assert args.chat_template == "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"

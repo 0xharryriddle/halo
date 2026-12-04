@@ -9,9 +9,13 @@ from datasets import load_from_disk
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
+from halo.distributed.parallelism_config import ParallelismConfig
+from halo.entrypoints.data_setup import load_script_datasets
 from halo.environments.rollouts.eval_runner import serialize_trajectory, write_trajectories_jsonl
+from scripts.training.sft import _prepare_text_data
 from tests.common.repo import REPO_ROOT
-from tests.common.tokenizers import load_cached_tokenizer
+from tests.common.tokenizers import load_cached_config, load_cached_generation_config, load_cached_tokenizer
+from tests.cpu.config.test_examples_parse import parser_for
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.budgets import EpisodeBudget, load_budget_preregistration
 from tread_quant.families import get_family
@@ -92,6 +96,7 @@ def test_only_verified_distinct_train_episodes_become_rows(episodes):
     }
     for row in rows:
         assert row["source"] == "scripted-reference" and row["tools"] == json.dumps(tool_schemas())
+        assert "attribution" not in row
         assert written_solution(row["messages"]) is not None and final_message(row["messages"])
 
 
@@ -197,6 +202,81 @@ def test_bundle_counts_each_exclusion_before_the_replay_floor(tmp_path, qwen_tok
     assert report["budget_drops"] == {"max_turns": 2, "rollout_max_tokens": 2, "rollout_max_episode_tokens": 2}
     assert list(load_from_disk(out)["train"]["item_id"]) == ["boundary", "replay"]
     assert report["replay_episode_share"] == report["replay_token_share"] == 0.5
+
+
+@pytest.mark.parametrize("track", TRACKS)
+def test_sft_bundle_preserves_sparse_wire_tokens_and_assistant_masks(track, tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    spec = TRACKS[track]
+    load_cached_tokenizer(spec.model)
+    renderer = TraceRenderer(spec.model, spec.chat_template, spec.marker, spec.packing, local_only=True)
+    tokenizer = renderer.tokenizer
+    row = {
+        "item_id": "a",  # sha256 split places 'a' in train and 'b' in test at 0.5.
+        "source": "replay:fixture",
+        "messages": [
+            {"role": "user", "content": "Find the available data."},
+            {
+                "role": "assistant",
+                "content": "",
+                "thinking": "Inspect the directory first.",
+                "tool_calls": [
+                    {"id": "call-0", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "name": "list_files", "tool_call_id": "call-0", "content": "prices.csv"},
+            {"role": "assistant", "content": "The price file is available."},
+        ],
+        "tools": json.dumps(tool_schemas()),
+    }
+    test_row = {
+        "item_id": "b",
+        "source": "research",
+        "messages": [
+            {"role": "user", "content": "Return the closing price."},
+            {"role": "assistant", "content": "42"},
+        ],
+    }
+    rows, output = tmp_path / "rows.jsonl", tmp_path / "sft"
+    write_jsonl(rows, [row, test_row])
+    bundle([rows], output, 0.5, drop_reasoning=track == "ft-hf", tokenizer=spec.model)
+
+    parser = parser_for("sft.py")
+    args, cfg, model, _ = parser.parse_dict(
+        parser.load_values(
+            [
+                str(REPO_ROOT / "tread_quant/configs" / spec.sft_recipe),
+                "--use_cpu=true",
+                "--bf16=false",
+                "--dataset_num_proc=1",
+            ]
+        )
+    )
+    args.dataset = [str(output)]
+    parallelism = ParallelismConfig(world_size=1, gpus_per_node=1)
+    ds, _ = load_script_datasets(args, parallelism, conversation_field=args.conversation_field)
+    train, test, _, collate = _prepare_text_data(
+        ds,
+        None,
+        args,
+        cfg,
+        model,
+        tokenizer,
+        tokenizer,
+        parallelism,
+        load_cached_config(spec.model),
+        load_cached_generation_config(spec.model),
+    )
+    for split, sparse in ((train, row), (test, test_row)):
+        ids, labels = renderer.render(sparse)
+        batch = collate([split[0]])
+        assert batch["input_ids"][0].tolist() == ids
+        assert batch["labels"][0].equal(labels)
+    labels = collate([train[0]])["labels"][0]
+    trained = tokenizer.decode(labels[labels != -100])
+    assert "list_files" in trained and "The price file is available." in trained
+    assert "prices.csv" not in trained and "Find the available data." not in trained
+    assert ("Inspect the directory first." in trained) is (track == "ft-gpt-oss")
 
 
 @pytest.mark.parametrize("track,family", [("ft-gpt-oss", "gpt-oss"), ("ft-hf", "qwen")])

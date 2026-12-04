@@ -94,7 +94,8 @@ def test_no_edge_uses_trial_id_to_break_exact_p_value_tie(seed):
         assert accepted.reward == 1, accepted.to_json()
         changed = script.replace("(p_values[trial], trial)", "p_values[trial]")
         rejected = grade(LocalExecutor(), changed, item, family, message=message, seed=seed)
-        assert rejected.reward == 0 and rejected.failed() == ["results"], rejected.to_json()
+        assert rejected.reward == 0 and "results" in rejected.failed(), rejected.to_json()
+        assert rejected.status("contract") == "pass"
 
 
 @pytest.mark.parametrize("seed", (0, 4, 9))
@@ -122,7 +123,8 @@ def test_purged_fold_boundary_ties_sort_observation_ids(seed):
     assert accepted.reward == 1, accepted.to_json()
     file_order = script.replace('sort_values(["start", "obs_id"])', 'sort_values("start", kind="stable")')
     rejected = grade(LocalExecutor(), file_order, item, family, message=message, seed=seed)
-    assert rejected.reward == 0 and rejected.failed() == ["decisions"], rejected.to_json()
+    assert rejected.reward == 0 and "decisions" in rejected.failed(), rejected.to_json()
+    assert rejected.status("contract") == "pass"
 
 
 if __name__ == "__main__":

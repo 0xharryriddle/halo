@@ -1,0 +1,24 @@
+version: 1
+split: final
+final_split_sha256: 16ae667a8dc0a994d3152a76f0870824354d051cf7f8db4958b72f6931e91460
+seeds: [0, 1, 2]
+primary:
+  cohort: eval-out
+  variant: trap
+  candidate: trained
+  comparators: [raw-base, prompted-base]
+  decision_weighting: item_weighted
+  superiority_boundary_pp: 0
+interval:
+  alpha: 0.05
+  draws: 10000
+  seed: 0
+  # Stratify components by their full split/family membership, then restore fixed family shares.
+  method: stratified_cluster_percentile
+  fallback: weighted_hoeffding
+  min_effective_clusters: 8
+  min_discordant_clusters: 5
+power:
+  target: 0.8
+  # Variance of one seed-averaged signed trap difference or pooled trap/twin pair difference.
+  assumed_unit_variances: [0.1, 0.25, 0.5, 1.0]

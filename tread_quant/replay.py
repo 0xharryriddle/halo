@@ -18,7 +18,10 @@ import httpx
 import pyarrow.parquet as pq
 from huggingface_hub import snapshot_download
 from openai import APIError, OpenAI
+from transformers import PreTrainedTokenizerBase
 
+from halo.data.chat_render import render_chat_template, tokenize_rendered
+from tread_quant.budgets import TRACK_FAMILIES, load_budget_preregistration
 from tread_quant.store import read_jsonl, write_jsonl
 from tread_quant.teacher import OpenAITransport, TeacherAbort, TeacherTransport, assistant_turn
 from tread_quant.traces import (
@@ -218,10 +221,15 @@ def _regenerate(
     model: str,
     track: str,
     seed: int,
+    *,
+    tokenizer: PreTrainedTokenizerBase,
+    max_turn_tokens: int,
+    serving_window: int,
 ) -> list[dict]:
     history: list[dict] = []
     targets: list[dict] = []
     call_ids: dict[str, str] = {}
+    effort = {"reasoning_effort": "medium"} if track == "ft-gpt-oss" else {}
     for message in messages:
         if message["role"] != "assistant":
             context = dict(message)
@@ -230,6 +238,11 @@ def _regenerate(
             history.append(context)
             targets.append(context)
             continue
+        prompt = render_chat_template(tokenizer, history, add_generation_prompt=True, tools=tools or None, **effort)
+        prompt_tokens = len(tokenize_rendered(tokenizer, prompt, for_generation=True)["input_ids"])
+        remaining = serving_window - prompt_tokens
+        if remaining <= 0:
+            raise ReplayDrop("prompt fills the serving window")
         request = {
             "model": model,
             "messages": history.copy(),
@@ -237,12 +250,11 @@ def _regenerate(
             "stream": False,
             "seed": seed,
             "temperature": 0,
-            "max_completion_tokens": MAX_SFT_TOKENS,
+            "max_completion_tokens": min(max_turn_tokens, remaining),
+            **effort,
         }
         if tools:
             request.update(tools=tools, tool_choice="auto")
-        if track == "ft-gpt-oss":
-            request["reasoning_effort"] = "medium"
         turn, _ = assistant_turn(transport.complete(**request))
         calls = message.get("tool_calls", [])
         if turn.finish_reason != ("tool_calls" if calls else "stop") or (not calls and not turn.text.strip()):
@@ -287,6 +299,9 @@ def build_replay(
     for source, _ in sources:
         validate_source(source)
     renderer = TraceRenderer(str(tokenizer), spec.chat_template, spec.marker, spec.packing, local_only=True)
+    preregistration = load_budget_preregistration()
+    max_turn_tokens = preregistration.families[TRACK_FAMILIES[track]].rollout_max_tokens
+    serving_window = preregistration.raise_rule.serving_window
     rows, report, seen = [], {}, set()
     for source, path in sources:
         tag = f"replay:{source['hub_id']}@{source['revision']}"
@@ -324,7 +339,17 @@ def build_replay(
                 continue
             try:
                 if transport is not None:
-                    messages = _regenerate(messages, tools, transport, model or spec.model, track, seed)
+                    messages = _regenerate(
+                        messages,
+                        tools,
+                        transport,
+                        model or spec.model,
+                        track,
+                        seed,
+                        tokenizer=renderer.tokenizer,
+                        max_turn_tokens=max_turn_tokens,
+                        serving_window=serving_window,
+                    )
                 messages = training_messages(messages, drop_reasoning=track == "ft-hf")
             except ValueError as exc:
                 drops[str(exc)] += 1

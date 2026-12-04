@@ -15,7 +15,7 @@ from halo.environments.episodes.episode_keys import (
 from halo.environments.registry import build_environment, get_registered_environments
 from halo.rewards.terms import OBJECTIVE_TERM_NAME, component_key
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
-from tread_quant.controls import controls_for
+from tread_quant.controls import LITERAL_OUTPUT, controls_for
 from tread_quant.families import get_family
 from tread_quant.generate import generate
 from tread_quant.halo_env import SYSTEM_PROMPT, VERDICT_KEY, TreadQuantEnvironment
@@ -157,13 +157,17 @@ def test_the_reference_solution_earns_the_objective_and_its_twin_errors_do_not(s
         metrics = env.rollout_metrics(trajectory)
         assert (metrics[SOLVE_RATE_KEY], metrics["outcome/wrong_final_answer"]) == (1.0, 0.0)
         assert trajectory.info[EPISODE_SLICES_KEY] == {"family": item.family, "variant": variant}
-        for script in family.mutants_for(variant) + controls_for(item.family, variant):
+        for script in family.mutants_for(variant) + controls_for(item):
             trajectory, _ = _episode(env, row, script.render(item), canonical_message(item))
             verdict = trajectory.info[VERDICT_KEY]
             assert verdict["reward"] == 0, (script.name, verdict)
             assert trajectory.total_reward == 0.0, (script.name, trajectory.info[REWARD_COMPONENTS_KEY])
             assert env.rollout_metrics(trajectory)["outcome/wrong_final_answer"] == 1.0, script.name
             assert set(script.caught_by) <= set(verdict["failed"]), (script.name, verdict["failed"])
+            if script.name == LITERAL_OUTPUT:
+                detail = verdict["failed"]["data_sensitivity"]
+                assert "did not follow the data" in detail and "first at date=" in detail
+                assert env.rollout_metrics(trajectory)["outcome/probe_data_sensitivity_fail"] == 1.0
     env.close()
 
 

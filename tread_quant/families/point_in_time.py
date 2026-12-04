@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -23,7 +23,7 @@ from tread_quant.families.base import (
     trading_days,
     wide_csv,
 )
-from tread_quant.items import CLEAN_TWIN, TRAP
+from tread_quant.items import CLEAN_TWIN, TRAP, Item
 
 REPORTS = "data/fundamentals.csv"
 REPORT_COLUMNS = ("report_id", "symbol", "period_end", "available_at", "surprise")
@@ -316,6 +316,16 @@ class PointInTimeFundamentals(PortfolioFamily):
         other.reports = reports  # type: ignore[attr-defined]
         other.jump = world.jump  # type: ignore[attr-defined]
         other.prices = self._prices(rng, other, world.prices[0], cut + 1)
+        return other
+
+    def _sensitivity_draw(self, world: World, item: Item, rng: np.random.Generator) -> World:
+        other = World(world.days, world.names, world.prices)
+        other.reports = [  # type: ignore[attr-defined]
+            replace(report, surprise=round(float(rng.normal()), 6))
+            for report in world.reports  # type: ignore[attr-defined]
+        ]
+        other.jump = world.jump  # type: ignore[attr-defined]
+        other.prices = self._prices(rng, other, world.prices[0] * rng.uniform(0.8, 1.2, len(world.names)), 0)
         return other
 
     def known_table(self, name: str, text: str, cut: str, variant: str) -> str:

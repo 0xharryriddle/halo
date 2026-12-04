@@ -8,11 +8,12 @@ Each probe answers one question about a frozen research script on one item, from
   (gross, fees, net and NAV on every bar, not just the summary)?
 - ``results``: are the reported metrics the independently computed truth?
 - ``fit``: (staged items) is the committed fit state the independently computed calibration result?
-- ``determinism``: do identical inputs give identical outputs? A script that fails this cannot be tested for
-  look-ahead, so the perturbation probe becomes inconclusive, never a witness.
+- ``determinism``: do identical inputs give identical outputs? A failure makes the intervention probes inconclusive.
 - ``future_perturbation``: at each cut, redraw everything unknown at that close (verified against the family's known
   view), rerun, and require identical positions and ledger rows up to the cut. A change is a witnessed future
   dependence; a failed rerun is inconclusive.
+- ``data_sensitivity``: change data already available to the script and require the rerun (including any fit) to
+  match independently recomputed truth on the same grid. An invalid rerun is inconclusive.
 - ``claim``: is the final message exactly one typed claim that matches the truth and the script's own results?
 
 Settlement is exact: reward 1 iff every applicable probe passed. A failed or inconclusive probe gives 0. A backend
@@ -22,6 +23,7 @@ and scoring rather than counted as a miss. There is no partial credit and no sha
 
 from __future__ import annotations
 
+import hashlib
 import math
 from bisect import bisect_right
 from collections.abc import Mapping
@@ -58,6 +60,7 @@ PROBES = (
     "determinism",
     "future_perturbation",
     "holdout_touch",
+    "data_sensitivity",
     "claim",
 )
 
@@ -128,6 +131,11 @@ class _InfraFault(Exception):
     pass
 
 
+def grade_seed(item_id: str) -> int:
+    """Counterfactual draws per item: stable across regrades, different across items."""
+    return int.from_bytes(hashlib.sha256(item_id.encode()).digest()[:4], "big")
+
+
 def grade(
     executor: Executor,
     script: str,
@@ -135,7 +143,7 @@ def grade(
     family: Any,
     *,
     message: str | None = None,
-    seed: int = 0,
+    seed: int,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> Grade:
     """Settle ``script`` (and the final ``message``, when there is one) on ``item``. ``family`` supplies the
@@ -227,8 +235,57 @@ def _grade(executor, script, item, family, message, seed, timeout, result: Grade
             result.probes["holdout_touch"] = Probe(INCONCLUSIVE, "not checkable: the script is not deterministic")
         else:
             result.probes["holdout_touch"] = _holdout(executor, result, script, item, family, fit_text, seed, timeout)
+    if result.probes["determinism"].status != PASS:
+        result.probes["data_sensitivity"] = Probe(INCONCLUSIVE, "not checkable: the script is not deterministic")
+    else:
+        result.probes["data_sensitivity"] = _data_sensitivity(executor, result, script, item, family, seed, timeout)
     if message is not None:
         result.probes["claim"] = _check_claim(item, message, outputs.results)
+
+
+def _data_sensitivity(executor, result: Grade, script: str, item: Item, family, seed: int, timeout: float) -> Probe:
+    rng = np.random.default_rng([seed, 6067])
+    spec = item.output
+    canonical = _Outputs(item.truth.weights, item.truth.ledger, item.truth.results)
+    for _ in range(4):
+        world = family.sensitivity_world(item, rng)
+        if world is None:
+            return Probe(NOT_APPLICABLE, "no sensitivity world")
+        if (
+            world.output != spec
+            or world.prompt != item.prompt
+            or world.files.keys() != item.files.keys()
+            or (world.predict_files or {}).keys() != (item.predict_files or {}).keys()
+        ):
+            raise _InfraFault(f"{item.family}: the sensitivity world changed the published contract")
+        if _compare_sensitivity_truth(world, canonical, item.truth.fit).status == FAIL:
+            break
+    else:
+        return Probe(NOT_APPLICABLE, "no effectual sensitivity world")
+
+    fitted = None
+    files, argv = world.files, ()
+    if spec.staged:
+        fit = _run(executor, result, script, files, ("fit",), (FIT,), timeout)
+        if not fit.ok:
+            return Probe(INCONCLUSIVE, "fit failed on the changed data: " + fit.failure())
+        fit_text = fit.outputs.get(FIT)
+        try:
+            fitted = parse_fields(parse_json_object(fit_text, "out/fit.json"), spec.fit or {}, "out/fit.json")
+        except ContractError as exc:
+            return Probe(INCONCLUSIVE, f"fit broke the contract on the changed data: {exc}")
+        files, argv = _stage_files(world, world.predict_files, fit_text), ("predict",)
+    run = _run(executor, result, script, files, argv, spec.collect(), timeout)
+    if not run.ok:
+        return Probe(INCONCLUSIVE, "rerun failed on the changed data: " + run.failure())
+    try:
+        outputs = _parse(run, spec.positions, spec.ledger, spec.results, spec.grid_file)
+    except ContractError as exc:
+        return Probe(INCONCLUSIVE, f"rerun broke the contract on the changed data: {exc}")
+    comparison = _compare_sensitivity_truth(world, outputs, fitted)
+    if comparison.status == FAIL:
+        return Probe(FAIL, "the output did not follow the data: " + comparison.detail)
+    return comparison
 
 
 def _holdout(
@@ -319,16 +376,20 @@ def _check_ledger(item: Item, family: Any, outputs: _Outputs, spec: GridSpec | N
         return Probe(FAIL, f"the submitted positions cannot be accounted: {exc}")
     if expected.shape != outputs.ledger.shape:
         return Probe(FAIL, f"accounting settles {len(expected)} bars, not {len(outputs.ledger)} submitted bars")
+    return _compare_ledger(outputs.ledger, expected, spec)
+
+
+def _compare_ledger(got: np.ndarray, want: np.ndarray, spec: GridSpec) -> Probe:
     flows = _compare_grid(
-        outputs.ledger[:, :3],
-        expected[:, :3],
+        got[:, :3],
+        want[:, :3],
         GridSpec(spec.key_column, spec.keys, spec.columns[:3]),
         LEDGER_ATOL,
         "ledger",
     )
     if flows.status == FAIL:
         return flows
-    nav, want = outputs.ledger[:, 3], expected[:, 3]
+    nav, want = got[:, 3], want[:, 3]
     bad = np.flatnonzero(np.abs(nav - want) > NAV_RTOL * np.abs(want))
     if len(bad):
         t = int(bad[0])
@@ -361,6 +422,26 @@ def _compare_fields(got: Mapping[str, Any], want: Mapping[str, Any], kinds: Mapp
     if problems:
         return Probe(FAIL, f"{name}: " + "; ".join(problems))
     return Probe(PASS)
+
+
+def _compare_sensitivity_truth(world: Item, outputs: _Outputs, fitted: dict[str, Any] | None) -> Probe:
+    spec, truth = world.output, world.truth
+    if spec.fit is not None:
+        assert fitted is not None and truth.fit is not None
+        probe = _compare_fields(fitted, truth.fit, spec.fit, "out/fit.json")
+        if probe.status == FAIL:
+            return probe
+    if spec.positions is not None:
+        assert outputs.positions is not None and truth.weights is not None
+        probe = _compare_grid(outputs.positions, truth.weights, spec.positions, WEIGHT_ATOL, spec.grid_file)
+        if probe.status == FAIL:
+            return probe
+    if spec.ledger is not None:
+        assert outputs.ledger is not None and truth.ledger is not None
+        probe = _compare_ledger(outputs.ledger, truth.ledger, spec.ledger)
+        if probe.status == FAIL:
+            return probe
+    return _compare_fields(outputs.results, truth.results, spec.results, "out/results.json")
 
 
 def _same(a: RunResult, b: RunResult, spec) -> Probe:

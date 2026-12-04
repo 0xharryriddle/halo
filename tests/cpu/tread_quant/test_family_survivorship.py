@@ -47,7 +47,7 @@ def test_survivorship_reference_and_existing_topology_control_separate(seed):
     message = render_claim(item.truth.status, item.truth.claims)
     accepted = grade(executor, family.reference(TRAP).render(item), item, family, message=message, seed=seed)
     assert accepted.reward == 1, accepted.to_json()
-    (mutant,) = controls_for(family.name, TRAP)
+    mutant = next(control for control in controls_for(item) if control.name == "future_ipo_topology")
     rejected = grade(executor, mutant.render(item), item, family, seed=seed)
     assert rejected.reward == 0 and set(mutant.caught_by) <= set(rejected.failed()), rejected.to_json()
     assert rejected.status("contract") == "pass"

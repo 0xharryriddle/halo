@@ -65,7 +65,7 @@ def test_report_cutoff_and_tie_are_exact_on_both_grids(seed):
     rejected = grade(LocalExecutor(), mutant.render(raw), raw, family, seed=seed)
     assert rejected.reward == 0 and "decisions" in rejected.failed(), rejected.to_json()
     assert rejected.status("contract") == "pass"
-    (topology,) = controls_for(family.name, TRAP)
+    topology = next(control for control in controls_for(raw) if control.name == "future_report_topology")
     rejected = grade(LocalExecutor(), topology.render(raw), raw, family, seed=seed)
     assert rejected.reward == 0 and set(topology.caught_by) <= set(rejected.failed()), rejected.to_json()
     assert rejected.status("contract") == "pass"

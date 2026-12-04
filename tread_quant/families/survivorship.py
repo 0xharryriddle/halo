@@ -10,7 +10,7 @@ future listing dates, delistings and their payouts, and whether a future listing
 from __future__ import annotations
 
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -31,7 +31,7 @@ from tread_quant.families.base import (
     trading_days,
     wide_csv,
 )
-from tread_quant.items import CLEAN_TWIN, TRAP
+from tread_quant.items import CLEAN_TWIN, TRAP, Item
 
 DELIST_PROB = 0.3
 
@@ -374,6 +374,24 @@ class Survivorship(PortfolioFamily):
         order = np.argsort(names, kind="stable")
         other = World(world.days, [names[k] for k in order], np.round(prices[:, order], 6))
         other.listings = listings  # type: ignore[attr-defined]
+        other.market = world.market  # type: ignore[attr-defined]
+        return other
+
+    def _sensitivity_draw(self, world: World, item: Item, rng: np.random.Generator) -> World:
+        column = int(rng.integers(len(world.names)))
+        name = world.names[column]
+        listings = world.listings  # type: ignore[attr-defined]
+        listing = listings[name]
+        prices = world.prices.copy()
+        # Change opening membership without adding or removing any issuer or delisting.
+        if listing.listed == 0:
+            listed = 1
+            prices[0, column] = np.nan
+        else:
+            listed = 0
+            prices[: listing.listed, column] = prices[listing.listed, column]
+        other = World(world.days, world.names, prices)
+        other.listings = {**listings, name: replace(listing, listed=listed)}  # type: ignore[attr-defined]
         other.market = world.market  # type: ignore[attr-defined]
         return other
 
