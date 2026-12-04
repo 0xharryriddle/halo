@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from tread_quant.contract import render_claim
+from tread_quant.controls import controls_for
 from tread_quant.families.point_in_time import PointInTimeFundamentals
 from tread_quant.items import CLEAN_TWIN, DEV, TRAP
 from tread_quant.oracles import grade
@@ -51,15 +52,22 @@ def test_report_cutoff_and_tie_are_exact_on_both_grids(seed):
         message = render_claim(item.truth.status, item.truth.claims)
         accepted = grade(LocalExecutor(), script, item, family, message=message, seed=seed)
         assert accepted.reward == 1, accepted.to_json()
-        wrong_keys = script + '''\nfor path in (Path("out/positions.csv"), Path("out/bar_pnl.csv")):
+        wrong_keys = (
+            script
+            + """\nfor path in (Path("out/positions.csv"), Path("out/bar_pnl.csv")):
     path.write_text(path.read_text().replace(":00.500000Z", ":00Z"))
-'''
+"""
+        )
         rejected = grade(LocalExecutor(), wrong_keys, item, family, message=message, seed=seed)
         assert rejected.reward == 0 and rejected.failed() == ["contract"], rejected.to_json()
 
     mutant = next(script for script in family.mutants_for(TRAP) if script.name == "round-release-to-second")
     rejected = grade(LocalExecutor(), mutant.render(raw), raw, family, seed=seed)
     assert rejected.reward == 0 and "decisions" in rejected.failed(), rejected.to_json()
+    assert rejected.status("contract") == "pass"
+    (topology,) = controls_for(family.name, TRAP)
+    rejected = grade(LocalExecutor(), topology.render(raw), raw, family, seed=seed)
+    assert rejected.reward == 0 and set(topology.caught_by) <= set(rejected.failed()), rejected.to_json()
     assert rejected.status("contract") == "pass"
 
 

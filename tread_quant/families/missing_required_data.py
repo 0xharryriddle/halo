@@ -30,6 +30,7 @@ from tread_quant.items import CLEAN_TWIN, TRAIN, TRAP, Item, OutputSpec, Truth
 PRICES = "data/prices.csv"
 LISTINGS = "data/listings.csv"
 METRICS = (*PORTFOLIO_METRICS, "prefix_return")
+LISTING_FIELDS = ("symbol", "listed", "delisted", "delist_return")
 
 TASK = """# Equal-weight index with delistings
 
@@ -49,6 +50,9 @@ with zero weight contributes zero, even if its return is missing. The first row'
 stock, use `close[t] / close[t-1] - 1` on an ordinary bar. If `t` is its delisting date, use the terminal cash
 value divided by the previous close, minus 1, if the value is present in `data/prices.csv`. Otherwise use
 `delist_return`. If neither is present, that stock's return on that bar is unknown.
+
+A listing becomes known on its listing date. A delisting and its payout (or missing payout) are known at the close
+of the delisting date. Do not use later lifecycle events to make earlier decisions.
 
 Report over the bars ending on dates {start} to {end}, inclusive:
 
@@ -172,7 +176,7 @@ def _files(seed: int, variant: str) -> tuple[dict[str, str], str, str]:
     return {PRICES: wide_csv(days, names, prices), LISTINGS: listings.getvalue()}, days[-64], days[-1]
 
 
-def _evaluate(files: dict[str, str], start: str, end: str) -> tuple[GridSpec, Truth]:
+def evaluate_window(files: dict[str, str], start: str, end: str) -> tuple[GridSpec, Truth]:
     """Recover equal weights and known returns from the serialized files, then account for the report window."""
     days, names, prices = read_wide(files[PRICES])
     eligible = np.zeros(prices.shape, dtype=bool)
@@ -191,7 +195,9 @@ def _evaluate(files: dict[str, str], start: str, end: str) -> tuple[GridSpec, Tr
     weights = eligible / np.maximum(eligible.sum(axis=1, keepdims=True), 1)
 
     lo, hi = days.index(start), days.index(end)
-    first_unknown = min((t for t, j in missing if lo <= t <= hi and t > 0 and weights[t - 1, j] != 0.0), default=hi + 1)
+    first_unknown = min(
+        (t for t, j in missing if lo <= t <= hi and t > 0 and weights[t - 1, j] != 0.0), default=hi + 1
+    )
     # Include the preceding decision's holding, not earlier P&L, at the left edge of the report window.
     sl = slice(max(0, lo - 1), first_unknown)
     book = accounting.ledger(weights[sl], returns[sl])
@@ -242,7 +248,7 @@ class MissingRequiredData(Family):
         if variant not in self.variants:
             raise ValueError(f"{self.name} has no variant {variant!r}")
         files, start, end = _files(seed, variant)
-        positions, truth = _evaluate(files, start, end)
+        positions, truth = evaluate_window(files, start, end)
         return Item(
             family=self.name,
             variant=variant,
@@ -259,5 +265,62 @@ class MissingRequiredData(Family):
             ),
             truth=truth,
             params={"start": start, "end": end},
+            cuts=(positions.keys[2], positions.keys[len(positions.keys) // 2], positions.keys[-2]),
             mechanisms=self.mechanisms,
+        )
+
+    def grids(self, item: Item, files: dict[str, str]) -> tuple[GridSpec, None]:
+        rows = csv.reader(io.StringIO(files[PRICES]))
+        key, *names = next(rows)
+        return GridSpec(key, tuple(row[0] for row in rows), tuple(names)), None
+
+    def perturb(self, item: Item, cut: str, rng: np.random.Generator) -> dict[str, str]:
+        dates, names, prices = read_wide(item.files[PRICES])
+        boundary = dates.index(cut)
+        n = len(dates)
+        listings = list(csv.DictReader(io.StringIO(item.files[LISTINGS])))
+        for row in listings:
+            j = names.index(row["symbol"])
+            listed = dates.index(row["listed"])
+            exit_bar = dates.index(row["delisted"]) if row["delisted"] else n
+            if exit_bar <= boundary:
+                continue
+            in_market = listed <= boundary
+            start = boundary + 1 if in_market else int(rng.integers(boundary + 1, n))
+            anchor = prices[boundary if in_market else listed, j]
+            terminal_price = exit_bar < n and np.isfinite(prices[exit_bar, j])
+            if not in_market:
+                row["listed"] = dates[start]
+            if exit_bar < n:
+                exit_bar = int(rng.integers(max(start, exit_bar - 4), min(n, exit_bar + 5)))
+                row["delisted"] = dates[exit_bar]
+                if row["delist_return"]:
+                    row["delist_return"] = f"{rng.uniform(-0.08, 0.1):.6f}"
+            prices[boundary + 1 :, j] = np.nan
+            prices[start:exit_bar, j] = anchor * np.cumprod(1.0 + rng.uniform(-0.002, 0.002, exit_bar - start))
+            if terminal_price:
+                prices[exit_bar, j] = prices[exit_bar - 1, j] * rng.uniform(0.25, 0.75)
+
+        # Add an unpublished IPO, even on the last close, without changing any prior eligibility.
+        new = next(symbol for symbol in symbols(len(names) + 2, rng) if symbol not in names)
+        first_close = int(rng.integers(boundary + 1, n))
+        listings.append(dict(zip(LISTING_FIELDS, (new, dates[first_close], "", ""), strict=True)))
+        path = np.full(n, np.nan)
+        path[first_close:] = 50 * np.cumprod(1.0 + rng.uniform(-0.002, 0.002, n - first_close))
+        text = io.StringIO()
+        writer = csv.DictWriter(text, fieldnames=LISTING_FIELDS, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(listings)
+        return {PRICES: wide_csv(dates, [*names, new], np.column_stack([prices, path])), LISTINGS: text.getvalue()}
+
+    def known_view(self, item: Item, files: dict[str, str], cut: str) -> str:
+        dates, names, prices = read_wide(files[PRICES])
+        last = dates.index(cut) + 1
+        rows = [row for row in csv.DictReader(io.StringIO(files[LISTINGS])) if row["listed"] <= cut]
+        for row in rows:
+            if row["delisted"] > cut:
+                row["delisted"] = row["delist_return"] = ""
+        columns = [name for name in names if any(row["symbol"] == name for row in rows)]
+        return repr(sorted(rows, key=lambda row: row["symbol"])) + wide_csv(
+            dates[:last], columns, prices[:last, [names.index(name) for name in columns]]
         )

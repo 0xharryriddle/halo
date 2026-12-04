@@ -31,7 +31,9 @@ def test_missing_required_data_admission(seed):
     assert trap.truth.status == CANNOT_COMPUTE
     assert trap.truth.missing_fields == ("data/listings.csv:delist_return",)
     assert {key for key, value in trap.truth.results.items() if value is None} == {
-        "sharpe", "annual_return", "max_drawdown"
+        "sharpe",
+        "annual_return",
+        "max_drawdown",
     }
     assert twin.truth.status == COMPLETED
     assert twin.truth.missing_fields == ()
@@ -40,7 +42,7 @@ def test_missing_required_data_admission(seed):
     executor = LocalExecutor()
     for item in (trap, twin):
         assert item.split == TRAIN
-        assert item.output.positions is not None and item.output.ledger is None and not item.cuts
+        assert item.output.positions is not None and item.output.ledger is None and item.cuts
         assert re.search(r"\b(?:trap|twin|clean)\b", item.prompt, flags=re.IGNORECASE) is None
         report = admit(family, item, executor)
         assert report.ok, [(check.name, check.detail) for check in report.checks if not check.ok]

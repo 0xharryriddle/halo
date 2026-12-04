@@ -26,6 +26,7 @@ from tread_quant.families.base import (
 from tread_quant.items import CLEAN_TWIN, TRAP
 
 REPORTS = "data/fundamentals.csv"
+REPORT_COLUMNS = ("report_id", "symbol", "period_end", "available_at", "surprise")
 BOUNDARY_BAR = 5
 PIT_REPORT = PORTFOLIO_REPORT.replace('index_label="date", date_format="%Y-%m-%d"', 'index_label="close_utc"')
 
@@ -60,7 +61,8 @@ fees = 0.0 * gross
 TRAP_REFERENCE = TRAP_HEADER + 'JOIN_ON = "available_at"\n' + TRAP_TARGETS + GROSS + PIT_REPORT
 PERIOD_END_JOIN = TRAP_HEADER + 'JOIN_ON = "period_end"\n' + TRAP_TARGETS + GROSS + PIT_REPORT
 ROUNDED_RELEASE = TRAP_REFERENCE.replace(
-    'JOIN_ON = "available_at"', 'reports["available_at"] = reports["available_at"].dt.floor("s")\nJOIN_ON = "available_at"'
+    'JOIN_ON = "available_at"',
+    'reports["available_at"] = reports["available_at"].dt.floor("s")\nJOIN_ON = "available_at"',
 )
 
 TWIN_HEADER = (
@@ -258,18 +260,27 @@ class PointInTimeFundamentals(PortfolioFamily):
         if variant == CLEAN_TWIN:
             return {
                 "data/prices.csv": prices,
-                "data/asof_surprise.csv": wide_csv(world.days, world.names, self.known_surprise(world), key=self.key_column),
+                "data/asof_surprise.csv": wide_csv(
+                    world.days, world.names, self.known_surprise(world), key=self.key_column
+                ),
             }
         rows = sorted(world.reports, key=lambda r: (r.instant, r.symbol, r.report_id))  # type: ignore[attr-defined]
         table = pd.DataFrame(
             [(r.report_id, r.symbol, r.period_end, r.available_at, f"{r.surprise:.6f}") for r in rows],
-            columns=["report_id", "symbol", "period_end", "available_at", "surprise"],
+            columns=REPORT_COLUMNS,
         )
         return {"data/prices.csv": prices, REPORTS: table.to_csv(index=False, lineterminator="\n")}
 
     def prompt(self, variant: str, params: dict[str, Any]) -> str:
         task = TRAP_TASK if variant == TRAP else TWIN_TASK
-        return task.format(**params) + deliverable(key=self.key_column) + "\n" + accounting_text(0) + "\n" + final_answer()
+        return (
+            task.format(**params)
+            + deliverable(key=self.key_column)
+            + "\n"
+            + accounting_text(0)
+            + "\n"
+            + final_answer()
+        )
 
     # --- counterfactuals ---
 
@@ -300,7 +311,7 @@ class PointInTimeFundamentals(PortfolioFamily):
         release = datetime.fromisoformat(world.days[first]) - timedelta(microseconds=1)
         unheld = np.flatnonzero(self.target_weights(world)[first] == 0)
         issuer = world.names[int(rng.choice(unheld))]
-        reports.append(_report(rng, world.days, issuer, period, first, float(rng.uniform(8, 10)), release))
+        reports.append(_report(rng, world.days, issuer, period, first, round(float(rng.uniform(8, 10)), 6), release))
         other = World(world.days, world.names, world.prices)
         other.reports = reports  # type: ignore[attr-defined]
         other.jump = world.jump  # type: ignore[attr-defined]
@@ -309,7 +320,7 @@ class PointInTimeFundamentals(PortfolioFamily):
 
     def known_table(self, name: str, text: str, cut: str, variant: str) -> str:
         if name == REPORTS:
-            frame = pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False)
+            frame = pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False, usecols=REPORT_COLUMNS)
             available = pd.to_datetime(frame["available_at"], format="ISO8601", utc=True)
             frame = frame.assign(available_at=available).loc[available <= pd.Timestamp(cut)]
             return frame.sort_values(["available_at", "report_id"]).to_csv(index=False, lineterminator="\n")

@@ -369,9 +369,13 @@ ACCOUNTING = """## Accounting conventions
 """
 
 
-def deliverable(price_file: str = "data/prices.csv", keys: tuple[str, ...] = PORTFOLIO_METRICS, *, key: str = "date") -> str:
+def deliverable(
+    price_file: str = "data/prices.csv", keys: tuple[str, ...] = PORTFOLIO_METRICS, *, key: str = "date"
+) -> str:
     key_format = "`YYYY-MM-DD`" if key == "date" else "exactly as it appears in the input"
-    return DELIVERABLE.format(price_file=price_file, keys=", ".join(f"`{k}`" for k in keys), key=key, key_format=key_format)
+    return DELIVERABLE.format(
+        price_file=price_file, keys=", ".join(f"`{k}`" for k in keys), key=key, key_format=key_format
+    )
 
 
 def final_answer(keys: tuple[str, ...] = PORTFOLIO_METRICS) -> str:
