@@ -20,6 +20,7 @@ from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.families import get_family
 from tread_quant.generate import generate
 from tread_quant.halo_env import SYSTEM_PROMPT, TreadQuantEnvironment, tool_schemas
+from tread_quant.openai_compat import RequestLimit, SpendMeter
 from tread_quant.selfcheck import canonical_message
 from tread_quant.store import read_jsonl, write_jsonl
 from tread_quant.teacher import (
@@ -461,6 +462,15 @@ def test_concurrent_maximum_usage_is_reserved_before_dispatch(tokenizer_dir, tmp
     assert len(episodes) == funnel["attempted"]
     assert sum(e["input_tokens"] for e in episodes) == funnel["input_tokens"] == 500
     assert sum(e["output_tokens"] for e in episodes) == funnel["output_tokens"] == 5 * TEACHER_MAX_TURN_TOKENS
+
+
+def test_requests_withheld_after_a_budget_stop_report_the_budget():
+    meter = SpendMeter(Decimal("0.001"), {}, "secret", "Teacher")
+    limit = RequestLimit(1000, 1000, Decimal(1), Decimal(1))
+    with pytest.raises(TeacherAbort, match="budget cannot cover"):
+        meter._reserve(limit)
+    with pytest.raises(TeacherAbort, match=r"already stopped \(Teacher budget cannot cover"):
+        meter._reserve(limit)
 
 
 def test_concurrent_fixture_has_same_funnel_as_serial_replay(tokenizer_dir, tmp_path):

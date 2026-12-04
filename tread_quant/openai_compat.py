@@ -134,12 +134,19 @@ class SpendMeter:
     uncertain: Decimal = Decimal(0)
     reserved: Decimal = Decimal(0)
     stopped: bool = False
+    reason: str | None = None
     condition: Condition = field(default_factory=Condition)
 
-    def stop(self) -> None:
+    def stop(self, reason: str | None = None) -> None:
+        """Stop all further requests; the first reason given is reported to every withheld request."""
         with self.condition:
             self.stopped = True
+            self.reason = self.reason or reason
             self.condition.notify_all()
+
+    def _abort(self, message: str) -> ChatAbort:
+        self.stop(message)
+        return ChatAbort(message)
 
     def complete(
         self,
@@ -177,8 +184,8 @@ class SpendMeter:
                     return reply
                 backoff(2**retry)
             raise ChatAbort(f"{self.label} transport returned no response")
-        except BaseException:
-            self.stop()
+        except BaseException as exc:
+            self.stop(str(exc) or type(exc).__name__)
             raise
 
     def _reserve(self, limit: RequestLimit) -> Decimal:
@@ -188,12 +195,14 @@ class SpendMeter:
             while not self.stopped:
                 committed = self.cost + self.uncertain + amount
                 if cap is not None and committed > cap:
-                    raise ChatAbort(f"{self.label} budget cannot cover the next worst-case request; request withheld")
+                    raise self._abort(
+                        f"{self.label} budget cannot cover the next worst-case request; request withheld"
+                    )
                 if cap is None or committed + self.reserved <= cap:
                     self.reserved += amount
                     return amount
                 self.condition.wait()
-        raise ChatAbort(f"{self.label} run already stopped; request withheld")
+        raise ChatAbort(f"{self.label} run already stopped ({self.reason or 'by the caller'}); request withheld")
 
     def _settle(
         self, reservation: Decimal, limit: RequestLimit, totals: RequestUsage, reply: dict[str, Any] | None
@@ -212,8 +221,7 @@ class SpendMeter:
                 self.totals["est_usd"] = float(self.cost)
                 self.responses += 1
                 if self.max_usd is not None and (prompt > limit.prompt_bound or output > limit.output_bound):
-                    self.stop()
-                    raise ChatAbort(
+                    raise self._abort(
                         f"{self.label} usage exceeded the configured per-request token bounds; check provider billing"
                     )
                 self.condition.notify_all()
@@ -223,6 +231,5 @@ class SpendMeter:
                 self.uncertain += reservation
                 self.totals["unconfirmed_usd_reserved"] = float(self.uncertain)
             if reply is not None:
-                self.stop()
-                raise ChatAbort(f"{self.label} response lacks valid usage tokens; cannot enforce the budget")
+                raise self._abort(f"{self.label} response lacks valid usage tokens; cannot enforce the budget")
             self.condition.notify_all()
