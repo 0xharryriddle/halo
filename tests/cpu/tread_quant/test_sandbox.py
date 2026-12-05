@@ -1,6 +1,8 @@
 """The confined grader: canaries a model-written script must not get past. Skipped where bubblewrap cannot run."""
 
+import shlex
 import subprocess
+import sys
 import time
 
 import pytest
@@ -27,6 +29,44 @@ INPUTS = {"data/x.csv": "a\n1\n"}
 def _run(script: str, timeout: float = 20.0):
     assert JAIL is not None
     return JAIL.run(script, INPUTS, collect=("o.txt",), timeout=timeout)
+
+
+@pytest.mark.parametrize(
+    ("setup_failures", "program_exit", "attempts", "infra_error"),
+    [(2, 0, 3, False), (3, 0, 3, True), (0, 1, 1, False)],
+    ids=["recover", "exhaust", "program-error"],
+)
+def test_bwrap_retries_only_setup_failures(tmp_path, setup_failures, program_exit, attempts, infra_error):
+    bwrap = tmp_path / "bwrap"
+    counter = tmp_path / "attempts"
+    setup_error = "bwrap: loopback: Failed RTM_NEWADDR: No such file or directory"
+    bwrap.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        f"counter={shlex.quote(str(counter))}\n"
+        'printf x >> "$counter"\n'
+        'until [ "$2" = /work ]; do shift; done\n'
+        'cd "$1"\n'
+        f'if [ "$(wc -c < "$counter")" -le {setup_failures} ]; then\n'
+        "    : > out/stale\n"
+        f"    echo '{setup_error}' >&2\n"
+        "    exit 1\n"
+        "fi\n"
+        f"exec {shlex.quote(sys.executable)} solution.py\n"
+    )
+    bwrap.chmod(0o700)
+    result = BwrapExecutor(bwrap=str(bwrap)).run(
+        "from pathlib import Path\n"
+        "assert not Path('out/stale').exists()\n"
+        "Path('out/o.txt').write_text(Path('data/x.csv').read_text())\n"
+        f"raise SystemExit({program_exit})\n",
+        INPUTS,
+        collect=("o.txt",),
+    )
+    assert result.infra_error == (setup_error if infra_error else None)
+    assert result.returncode == (1 if infra_error else program_exit)
+    assert result.outputs == ({} if infra_error else {"o.txt": INPUTS["data/x.csv"]})
+    assert counter.read_text() == "x" * attempts
 
 
 @needs_jail
