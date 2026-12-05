@@ -1,0 +1,79 @@
+# The next panel starts after the largest family target plus its full backfill cap.
+# Distribute spare pairs to the first families in alphabetical order.
+headroom:
+  start: 0
+  max_extra_worlds_per_family: 8
+  targets:
+    holdout-selection: 8
+    missing-required-data: 8
+    no-edge: 8
+    point-in-time-fundamentals: 8
+    return-algebra: 8
+    signal-timing: 8
+    survivorship: 8
+warm-start:
+  start: 16
+  max_extra_worlds_per_family: 8
+  targets:
+    holdout-selection: 7
+    missing-required-data: 7
+    no-edge: 7
+    point-in-time-fundamentals: 7
+    return-algebra: 7
+    signal-timing: 7
+    survivorship: 6
+exploration:
+  start: 31
+  max_extra_worlds_per_family: 8
+  targets:
+    holdout-selection: 7
+    missing-required-data: 7
+    no-edge: 7
+    point-in-time-fundamentals: 7
+    return-algebra: 7
+    signal-timing: 7
+    survivorship: 6
+promotion-confirmation:
+  start: 46
+  max_extra_worlds_per_family: 8
+  targets:
+    holdout-selection: 4
+    missing-required-data: 4
+    no-edge: 4
+    point-in-time-fundamentals: 3
+    return-algebra: 3
+    signal-timing: 3
+    survivorship: 3
+round-two-confirmation:
+  start: 58
+  max_extra_worlds_per_family: 8
+  targets:
+    holdout-selection: 4
+    missing-required-data: 4
+    no-edge: 4
+    point-in-time-fundamentals: 3
+    return-algebra: 3
+    signal-timing: 3
+    survivorship: 3
+merge-screen:
+  start: 70
+  max_extra_worlds_per_family: 8
+  targets:
+    holdout-selection: 4
+    missing-required-data: 4
+    no-edge: 4
+    point-in-time-fundamentals: 3
+    return-algebra: 3
+    signal-timing: 3
+    survivorship: 3
+merge-confirmation:
+  start: 82
+  max_extra_worlds_per_family: 8
+  targets:
+    holdout-selection: 7
+    missing-required-data: 7
+    no-edge: 7
+    point-in-time-fundamentals: 7
+    return-algebra: 7
+    signal-timing: 7
+    survivorship: 6

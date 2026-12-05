@@ -144,37 +144,43 @@ class BwrapExecutor:
             return RunResult(returncode=1, stderr=refused)
         if self.extra_ro_binds and argv in (("fit",), ("predict",)):
             return RunResult(None, infra_error="staged runs cannot expose additional host mounts")
-        workdir = Path(tempfile.mkdtemp(prefix="tread-jail-"))
-        try:
-            stage_workdir(workdir, script, files)
-            proc = subprocess.Popen(
-                self.command(workdir, argv),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                stdin=subprocess.DEVNULL,
-                text=True,
-                preexec_fn=_limits(self.cpu_seconds, self.file_bytes, self.open_files),
-                start_new_session=True,
-            )
+        retries_left = 2
+        while True:
+            workdir = Path(tempfile.mkdtemp(prefix="tread-jail-"))
             try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                kill_group(proc)
-                stdout, stderr = proc.communicate()
-                return RunResult(None, stdout[-20000:], stderr[-20000:], timed_out=True)
+                stage_workdir(workdir, script, files)
+                proc = subprocess.Popen(
+                    self.command(workdir, argv),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    preexec_fn=_limits(self.cpu_seconds, self.file_bytes, self.open_files),
+                    start_new_session=True,
+                )
+                try:
+                    stdout, stderr = proc.communicate(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    kill_group(proc)
+                    stdout, stderr = proc.communicate()
+                    return RunResult(None, stdout[-20000:], stderr[-20000:], timed_out=True)
+                finally:
+                    kill_group(proc)
+                if proc.returncode == 1 and stderr.startswith(_BWRAP_PREFIX):
+                    # gVisor can transiently fail while configuring the jail's loopback interface.
+                    if retries_left:
+                        retries_left -= 1
+                        continue
+                    return RunResult(proc.returncode, stdout, stderr, infra_error=stderr.strip().splitlines()[0])
+                return RunResult(
+                    proc.returncode,
+                    stdout[-20000:],
+                    stderr[-20000:],
+                    collect_outputs(workdir, collect),
+                    inputs_changed=changed_inputs(workdir, files),
+                )
             finally:
-                kill_group(proc)
-            if proc.returncode == 1 and stderr.startswith(_BWRAP_PREFIX):
-                return RunResult(proc.returncode, stdout, stderr, infra_error=stderr.strip().splitlines()[0])
-            return RunResult(
-                proc.returncode,
-                stdout[-20000:],
-                stderr[-20000:],
-                collect_outputs(workdir, collect),
-                inputs_changed=changed_inputs(workdir, files),
-            )
-        finally:
-            shutil.rmtree(workdir, ignore_errors=True)
+                shutil.rmtree(workdir, ignore_errors=True)
 
 
 @dataclass

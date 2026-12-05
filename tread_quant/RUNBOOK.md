@@ -17,9 +17,9 @@ Use `OSS_REV=6cee5e81ee83917806bbde320786a8fb61efebee` (`openai/gpt-oss-20b`) an
 
 ## 0. Oracle calibration receipt
 
-The [calibration plan](configs/calibration-plan.json) was frozen in `794c20ee` and shared on `ft-hf` through `3774e1c0`. These are plan references, **not verified track revisions**. For each track's separately authorized verification:
+The [calibration plan](configs/calibration-plan.json) was frozen in `794c20ee`; the dated 2026-12-05 refreeze in `e1afad48` (D-084) changes only `oracle_sha256`, for the bounded retry of bubblewrap setup failures, before any model outcome. These are plan references, **not verified track revisions**. For each track's separately authorized verification:
 
-1. Check out the approved full track SHA cleanly. Verify the committed plan is byte-identical to the freeze (`git diff --quiet 794c20ee HEAD -- tread_quant/configs/calibration-plan.json`) and that the grader matches its oracle digest. Stop on drift; do not regenerate the plan.
+1. Check out the approved full track SHA cleanly. Verify the committed plan is byte-identical to the freeze (`git diff --quiet e1afad48 HEAD -- tread_quant/configs/calibration-plan.json`) and that the grader matches its oracle digest. Stop on drift; do not regenerate the plan.
 2. In the pinned image, create a separate `$HALO_SCRATCH/calibration` output directory for each checkout. Run the calibration below against its committed plan. The `final` **label** on the protected-family command only makes those families available: `--salt oracle-calibration` selects separate, unscored worlds. Never substitute scored final indices without that salt or use `fresh` for calibration.
 3. Retain each checkout SHA, plan and oracle digests, admission logs, coverage and receipt. A `block` stops work; preserve the failure and let the owner review the fix, rather than revising the plan to match observed results. Regenerate stale **train/dev** staged manifests under the new contract. Complete the approved exact-SHA CPU tests, confinement/format checks and both baseline fixture paths from clean checkouts. T13 oracle review and T76 owner sign-off name the resulting verified SHAs and track scopes. A static check, calendar deadline or prepared command does not pass the Implementation Complete Gate.
 
@@ -34,12 +34,22 @@ python -m tread_quant.coverage --out "$HALO_SCRATCH/calibration/coverage.json"
 
 ## 1. Train worlds, reference traces and licensed replay
 
-After calibration and data approval, generate public rows with their trusted manifests. `$DEV_DATA` is a separate dev output directory; `$DEV_PAIRS` is the number of world pairs **per eligible family**, not the total panel size. Use empty destinations or new splits, admit both variants together, and keep the checkout-relative data path on scratch. Never use an old holdout manifest that did not bind the prediction inputs.
+After calibration and data approval, generate the train data and all [preregistered dev panels](configs/dev-panels.yaml) below before any model is scored. Set each `*_DATA` to a separate empty directory on scratch; `$DEV_DATA` is the 56-pair headroom panel used for the baseline matrix. Keep the checkout-relative train path on scratch. Each dev plan fills its exact admitted-pair targets, keeping both variants together and backfilling only within its reserved indices. Never use an old holdout manifest that did not bind the prediction inputs.
+
+Follow [amendment 1](configs/amendment-2026-12-05.yaml): generate each panel once without shifting its start or raising its cap. Keep the summary and admission log for each successful panel. If a panel misses a target at the cap, record the failure and skip every gate route that needs it before scoring any candidate; do not replace the missing pairs. A missing headroom panel stops the baseline and fitting.
 
 ```bash
 python -m tread_quant.generate --split train --pairs 40 --out data/tread_quant --admit --jobs 8 --backend bwrap
-python -m tread_quant.generate --split dev --pairs "$DEV_PAIRS" --out "$DEV_DATA" --admit --jobs 8 --backend bwrap
+python -m tread_quant.generate --split dev --plan tread_quant/configs/dev-panels.yaml --panel headroom --out "$DEV_DATA" --admit --jobs 8 --backend bwrap
+python -m tread_quant.generate --split dev --plan tread_quant/configs/dev-panels.yaml --panel warm-start --out "$WARM_DATA" --admit --jobs 8 --backend bwrap
+python -m tread_quant.generate --split dev --plan tread_quant/configs/dev-panels.yaml --panel exploration --out "$PROMOTION_DATA" --admit --jobs 8 --backend bwrap
+python -m tread_quant.generate --split dev --plan tread_quant/configs/dev-panels.yaml --panel promotion-confirmation --out "$CONFIRM_DATA" --admit --jobs 8 --backend bwrap
+python -m tread_quant.generate --split dev --plan tread_quant/configs/dev-panels.yaml --panel round-two-confirmation --out "$ROUND_TWO_CONFIRM_DATA" --admit --jobs 8 --backend bwrap
+python -m tread_quant.generate --split dev --plan tread_quant/configs/dev-panels.yaml --panel merge-screen --out "$BLEND_DEV_DATA" --admit --jobs 8 --backend bwrap
+python -m tread_quant.generate --split dev --plan tread_quant/configs/dev-panels.yaml --panel merge-confirmation --out "$BLEND_CONFIRM_DATA" --admit --jobs 8 --backend bwrap
 ```
+
+Before any scoring, freeze each public JSONL with its admitted manifest. Check every pair of admitted dev manifests with `tread_quant.gate_panels.verify_disjoint` for shared worlds or connected input lineages. If two panels overlap, skip the gate routes for the one that appears later in [dev-panels.yaml](configs/dev-panels.yaml), without regenerating it. Set `ADMITTED_DEV_PANELS` to a Bash array of the admitted dev directories for the training overlap checks; exclude only panels whose generation failed.
 
 ### Baseline, teacher and warm-start decisions
 
@@ -91,7 +101,7 @@ python -m tread_quant.traces render-check --rows "$RESEARCH_ROWS" --model "$OSS_
 python -m tread_quant.traces render-check --rows "$RESEARCH_ROWS" --model "$QWEN_BASE" --marker $'<|im_start|>assistant\n'
 python -m tread_quant.traces bundle --rows "$RESEARCH_ROWS" "$HALO_SCRATCH/oss-replay.jsonl" --tokenizer "$OSS_BASE" --min-replay-share 0.25 --out data/tread_quant/sft-gpt-oss
 python -m tread_quant.traces bundle --rows "$RESEARCH_ROWS" "$HALO_SCRATCH/qwen-replay.jsonl" --tokenizer "$QWEN_BASE" --drop-reasoning --min-replay-share 0.25 --out data/tread_quant/sft-qwen3
-python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl "$RESEARCH_ROWS" "$TRACK_REPLAY_JSONL" --eval "$DEV_DATA" general:dev general:locked --report "$HALO_SCRATCH/$TRACK-decontam-sft.json"
+python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl "$RESEARCH_ROWS" "$TRACK_REPLAY_JSONL" --eval "${ADMITTED_DEV_PANELS[@]}" general:dev general:locked --report "$HALO_SCRATCH/$TRACK-decontam-sft.json"
 python -m tread_quant.row_audit --rows data/tread_quant/sft-gpt-oss --manifest data/tread_quant/train.manifest.jsonl --trajectories "${RESEARCH_EPISODES[@]}" --rights "$PRODUCER_RIGHTS" --track ft-gpt-oss --tokenizer "$OSS_BASE" --seed 1729 --out "$HALO_SCRATCH/oss-sft.audit.json"
 python -m tread_quant.row_audit --rows data/tread_quant/sft-qwen3 --manifest data/tread_quant/train.manifest.jsonl --trajectories "${RESEARCH_EPISODES[@]}" --rights "$PRODUCER_RIGHTS" --track ft-hf --tokenizer "$QWEN_BASE" --seed 1729 --out "$HALO_SCRATCH/qwen-sft.audit.json"
 ```
@@ -149,9 +159,9 @@ Use this untrained BF16 checkpoint only for the same-precision control or a base
 
 ### Warm-start acceptance
 
-`$SFT_EXPORT` is the exact standalone stage-2 export. Before scoring, lock the 48 admitted pairs in `$WARM_MANIFEST` and one `$WARM_SEED` from the dev matrix seeds (0, 1, 2). Run [the dev matrix](#dev-matrices) with that panel and `$SFT_EXPORT` as `trained`; `$WARM_MATRIX` is its output. Summarize only the prelocked seed. For `$WARM_GENERAL`, use the [general retention panel](#general-retention) on that export and its same-precision base. Pass `--approved-retention-caps` only with recorded owner approval.
+`$SFT_EXPORT` is the exact standalone stage-2 export. Use `dev.jsonl` and `dev.manifest.jsonl` from the [`warm-start` panel](#1-train-worlds-reference-traces-and-licensed-replay) in `$WARM_DATA`; the manifest is `$WARM_MANIFEST`. Before scoring, lock the 48 admitted pairs and one `$WARM_SEED` from the dev matrix seeds (0, 1, 2). Run [the dev matrix](#dev-matrices) with that panel and `$SFT_EXPORT` as `trained`; `$WARM_MATRIX` is its output. Summarize only the prelocked seed. For `$WARM_GENERAL`, use the [general retention panel](#general-retention) on that export and its same-precision base. Pass `--approved-retention-caps` only with recorded owner approval.
 
-Reserve train, exploration and independent confirmation worlds by lineage before fitting. Freeze each dev panel's public rows and corresponding admitted manifest together. Use disjoint world-index ranges with `generate --split dev --start` and check for connected input lineages across independent panels. Gate sizes count total admitted pairs across families. A `*_GENERAL` input is the saved general dev summary for the two named checkpoints. Give each report and trajectory directory a fresh path.
+A `*_GENERAL` input is the saved general dev summary for the two named checkpoints. Give each report and trajectory directory a fresh path.
 
 Each `*_REVIEW` is a JSON object with `schema: "tread-gate-review/1"`, `track`, `subject` (absolute scored export path, or absolute run log for rollout), and `checks` keyed by name. Each check has `verdict: "pass" | "hold" | "block"` and an `evidence` string naming the receipt and observed result. For warm start record `tool_parity` and `frozen_sft_anchor`, including serve/load and exact no-update checkpoint hash.
 
@@ -268,8 +278,8 @@ Set `OSS_TRAIN_TRAJECTORIES` and `QWEN_TRAIN_TRAJECTORIES` to the track's struct
 ```bash
 python -m tread_quant.offline_rows --trajectories "${OSS_TRAIN_TRAJECTORIES[@]}" --manifest data/tread_quant/train.manifest.jsonl --producer "$HALO_SCRATCH/oss-sft-merged" --rights "$PRODUCER_RIGHTS" --out data/tread_quant/offline-gpt-oss.jsonl --report "$HALO_SCRATCH/oss-offline-1.receipt.json"
 python -m tread_quant.offline_rows --trajectories "${QWEN_TRAIN_TRAJECTORIES[@]}" --manifest data/tread_quant/train.manifest.jsonl --producer "$HALO_SCRATCH/qwen-sft-merged" --rights "$PRODUCER_RIGHTS" --out data/tread_quant/offline-qwen3.jsonl --report "$HALO_SCRATCH/qwen-offline-1.receipt.json"
-python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl data/tread_quant/offline-gpt-oss.jsonl --eval "$DEV_DATA" general:dev general:locked --report "$HALO_SCRATCH/oss-decontam-offline-1.json"
-python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl data/tread_quant/offline-qwen3.jsonl --eval "$DEV_DATA" general:dev general:locked --report "$HALO_SCRATCH/qwen-decontam-offline-1.json"
+python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl data/tread_quant/offline-gpt-oss.jsonl --eval "${ADMITTED_DEV_PANELS[@]}" general:dev general:locked --report "$HALO_SCRATCH/oss-decontam-offline-1.json"
+python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl data/tread_quant/offline-qwen3.jsonl --eval "${ADMITTED_DEV_PANELS[@]}" general:dev general:locked --report "$HALO_SCRATCH/qwen-decontam-offline-1.json"
 python -m tread_quant.row_audit --rows data/tread_quant/offline-gpt-oss.jsonl --manifest data/tread_quant/train.manifest.jsonl --trajectories "${OSS_TRAIN_TRAJECTORIES[@]}" --rights "$PRODUCER_RIGHTS" --seed 1729 --out "$HALO_SCRATCH/oss-offline-1.audit.json"
 python -m tread_quant.row_audit --rows data/tread_quant/offline-qwen3.jsonl --manifest data/tread_quant/train.manifest.jsonl --trajectories "${QWEN_TRAIN_TRAJECTORIES[@]}" --rights "$PRODUCER_RIGHTS" --seed 1729 --out "$HALO_SCRATCH/qwen-offline-1.audit.json"
 python scripts/training/grpo/offline.py tread_quant/configs/grpo-offline-gpt-oss-20b-lora.yaml --model_name_or_path="$HALO_SCRATCH/oss-sft-merged" --output_dir="$HALO_SCRATCH/oss-offline" --report_to=none --push_to_hub=false
@@ -293,7 +303,7 @@ python scripts/training/sft.py "$HALO_SCRATCH/qwen-refresh.yaml" --output_dir="$
 
 ### Reinforcement promotion decision
 
-Before viewing candidate results, lock a separate 24-pair `$CONFIRM_MANIFEST` with disjoint worlds and connected lineages. Exploration on `$PROMOTION_MANIFEST` uses sampling seeds 0, 1 and 2. Choose a **different nonnegative** `$CONFIRM_SEED` in advance (reserve 991 for the optional second round below). `eval_matrix` and `modal_app eval` schedule only 0, 1, 2; subsetting or renaming their files cannot provide confirmation. `$CANDIDATE_EXPORT` is the exact standalone candidate; keep the accepted `$SFT_EXPORT` unchanged. `$PROMOTE_RAW`, `$PROMOTE_SFT` and `$PROMOTE_CANDIDATE` are the matched raw arm and each export's `trained` arm from its exploration matrix.
+Use the [reserved `exploration` panel](#1-train-worlds-reference-traces-and-licensed-replay) in `$PROMOTION_DATA` for the 48-pair dev matrix (`$PROMOTION_ROWS` and `$PROMOTION_MANIFEST`), with sampling seeds 0, 1 and 2. Lock `dev.manifest.jsonl` from `$CONFIRM_DATA` as the independent 24-pair `$CONFIRM_MANIFEST` before scoring any candidate. Choose a **different nonnegative** `$CONFIRM_SEED` in advance (reserve 991 for round two). `eval_matrix` and `modal_app eval` schedule only 0, 1, 2; subsetting or renaming their files cannot provide confirmation. `$CANDIDATE_EXPORT` is the exact standalone candidate; keep the accepted `$SFT_EXPORT` unchanged. `$PROMOTE_RAW`, `$PROMOTE_SFT` and `$PROMOTE_CANDIDATE` are the matched raw arm and each export's `trained` arm from its exploration matrix.
 
 For confirmation, serve SFT and candidate **sequentially**, under their exact absolute export names rather than the shared matrix alias. Keep the track's recorded eval serving settings, parser and Harmony date. `$CONFIRM_ROWS` is the public JSONL for the locked manifest; `$CONFIRM_ENV` is the raw-arm environment JSON with its manifest path replaced. Use the base dev matrix's `eval-contract.yaml` and the track's `$SEED_EXTRA` from the teacher-screen instructions (no teacher or credentials required). Run the `eval_env.py` command once per unprompted arm: `$ARM_MODEL`, `$ARM_URL`, `$ARM_DIR` identify the current export, loopback endpoint and a fresh directory (`$CONFIRM_SFT` or `$CONFIRM_CANDIDATE`) outside any matrix receipt directory. Use those exact paths in `pair-summary`; both checkpoints must use the same locked seed. Review `oracle_invariants` against the calibrated controls; a new verified leakage witness blocks promotion. The two general dev summaries compare the candidate to the same-precision base and frozen SFT, respectively.
 
@@ -319,13 +329,13 @@ Use a new local endpoint with stage 3's track-specific serving options, serving 
 ```bash
 HF_HUB_OFFLINE=1 python scripts/environments/inference/eval_env.py --env_type tread_quant --dataset data/tread_quant/train.jsonl --split train --id_field item_id --context_fields item_id --env_kwargs '{"manifest":"data/tread_quant/train.manifest.jsonl","sandbox_backend":"bubblewrap","grader_backend":"bwrap","sandbox_options":{}}' --training_config "$ROUND_TWO_ROLLOUT_CFG" --model "$ROUND_ONE_EXPORT" --base_url "$TRAIN_URL" --api_key EMPTY --num_examples 0 --num_samples 8 --max_workers 4 --keep_reasoning --save_trajectories "$ROUND_TWO_TRAJECTORY"
 python -m tread_quant.offline_rows --round 2 --track "$TRACK" --producer "$ROUND_ONE_EXPORT" --round-one-promotion "$ROUND_ONE_DECISION" --envelope "$ROUND_TWO_ENVELOPE" --trajectories "$ROUND_TWO_TRAJECTORY" --manifest data/tread_quant/train.manifest.jsonl --rights "$PRODUCER_RIGHTS" --out "$ROUND_TWO_ROWS" --config-out "$ROUND_TWO_CFG" --report "$HALO_SCRATCH/$TRACK-offline-2.receipt.json"
-python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl "$ROUND_TWO_ROWS" --eval "$DEV_DATA" general:dev general:locked --report "$HALO_SCRATCH/$TRACK-decontam-offline-2.json"
+python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl "$ROUND_TWO_ROWS" --eval "${ADMITTED_DEV_PANELS[@]}" general:dev general:locked --report "$HALO_SCRATCH/$TRACK-decontam-offline-2.json"
 python -m tread_quant.row_audit --rows "$ROUND_TWO_ROWS" --manifest data/tread_quant/train.manifest.jsonl --trajectories "$ROUND_TWO_TRAJECTORY" --rights "$PRODUCER_RIGHTS" --seed 1729 --out "$HALO_SCRATCH/$TRACK-offline-2.audit.json"
 python scripts/training/grpo/offline.py "$ROUND_TWO_CFG" --output_dir="$ROUND_TWO_RUN" --report_to=none --push_to_hub=false
 HF_HUB_OFFLINE=1 python -m scripts.tread.export_checkpoint --track "$TRACK" --checkpoint "$ROUND_TWO_CHECKPOINT" --base "$ROUND_ONE_EXPORT" --base-revision "$TRACK_BASE_REV" --out "$ROUND_TWO_EXPORT"
 ```
 
-Prelock a fresh independent 24-pair confirmation at sampling seed 991 before reading round-two results; do not reuse round one's confirmation worlds or seed. `$ROUND_ONE_DEV` contains the original matched exploration seeds 0, 1, 2, not the first confirmation. Use the [direct dev-arm collection route](#reinforcement-promotion-decision) with the track's raw eval contract. `$PROMOTION_ROWS` and `$ROUND_TWO_CONFIRM_ROWS` match their manifests; `$PROMOTION_ENV` and `$ROUND_TWO_CONFIRM_ENV` point at those manifests. Serve the exports sequentially under their exact names (`$ROUND_TWO_URL` and `$SFT_URL`). Use fresh capture directories, a new review, a `round-one` comparison arm and general-panel comparisons with the same-precision base (`$RETENTION_BASE`) and original frozen SFT.
+Lock the [reserved `round-two-confirmation` panel](#1-train-worlds-reference-traces-and-licensed-replay) in `$ROUND_TWO_CONFIRM_DATA` at sampling seed 991 before scoring the round-two candidate. Use its `dev.jsonl` and `dev.manifest.jsonl` as `$ROUND_TWO_CONFIRM_ROWS` and `$ROUND_TWO_CONFIRM_MANIFEST`; do not reuse round one's confirmation worlds or seed. `$ROUND_ONE_DEV` contains the original matched exploration seeds 0, 1, 2, not the first confirmation. Use the [direct dev-arm collection route](#reinforcement-promotion-decision) with the track's raw eval contract. `$PROMOTION_ENV` and `$ROUND_TWO_CONFIRM_ENV` point at the matching manifests. Serve the exports sequentially under their exact names (`$ROUND_TWO_URL` and `$SFT_URL`). Use fresh capture directories, a new review, a `round-one` comparison arm and general-panel comparisons with the same-precision base (`$RETENTION_BASE`) and original frozen SFT.
 
 ```bash
 python -m tread_quant.gates lock-panel --manifest "$ROUND_TWO_CONFIRM_MANIFEST" --seed 991 --out "$ROUND_TWO_CONFIRM_LOCK"
@@ -388,6 +398,13 @@ HF_HUB_OFFLINE=1 python -m scripts.tread.weight_space_merge materialize --base "
 
 `$SOURCE_STAGE` is `warm-start` for an SFT export or `reinforcement` for any promoted reinforcement route.
 
+Use the [reserved `merge-screen` and `merge-confirmation` panels](#1-train-worlds-reference-traces-and-licensed-replay) from `$BLEND_DEV_DATA` and `$BLEND_CONFIRM_DATA`. Bind each evaluation to its `dev.jsonl` and `dev.manifest.jsonl`; the manifests are `$BLEND_DEV_MANIFEST` and `$BLEND_CONFIRM_MANIFEST`. Lock both manifests with the dev matrix seeds (0, 1, 2) before scoring any blend.
+
+```bash
+python -m tread_quant.gates lock-panel --manifest "$BLEND_DEV_MANIFEST" --seed 0 --seed 1 --seed 2 --out "$BLEND_DEV_LOCK"
+python -m tread_quant.gates lock-panel --manifest "$BLEND_CONFIRM_MANIFEST" --seed 0 --seed 1 --seed 2 --out "$BLEND_CONFIRM_LOCK"
+```
+
 Score the exact recorded blend paths in order 0.85, 0.7, 0.5 on a prelocked 24-pair dev panel against the matched base arms, and run the general dev panel. Run the following screen for each attempted alpha. If a screen holds, do not try to qualify a smaller alpha against that unresolved result. Confirm the largest passing alpha once on a disjoint prelocked 48-pair dev panel, including the frozen unblended `sft` arm, with the same generic checks. Every blend must beat the stronger matched base. A warm-start blend is not required to beat its own unblended source; a reinforcement blend must: repeat promotion for the exact repaired checkpoint and pass `--promotion "$BLEND_PROMOTION"` on confirmation (and keep the original promotion receipt), which also requires the confirmation to beat the frozen SFT. Give `--screens` only the attempted receipts in descending order through the first pass. On confirmation failure, withhold the blend; do not choose another alpha from confirmation or final data.
 
 ```bash
@@ -405,7 +422,7 @@ The fresh generation, admission and overlap checks below do not score a model. O
 ```bash
 python -m tread_quant.generate --split final --plan tread_quant/configs/final-split.yaml --out "$FINAL_DATA" --admit --jobs 8 --backend bwrap
 python -m tread_quant.generate --split fresh --pairs 1 --salt "${FRESH_SALT:?}" --out "$FRESH_DATA" --admit --jobs 8 --backend bwrap
-python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl "$RESEARCH_ROWS" "$TRACK_REPLAY_JSONL" ${EXTRA_TRAIN_ROWS[@]+"${EXTRA_TRAIN_ROWS[@]}"} --eval "$DEV_DATA" "$FINAL_DATA" "$FRESH_DATA" general:dev general:locked --report "$HALO_SCRATCH/$TRACK-decontam-final.json"
+python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl "$RESEARCH_ROWS" "$TRACK_REPLAY_JSONL" ${EXTRA_TRAIN_ROWS[@]+"${EXTRA_TRAIN_ROWS[@]}"} --eval "${ADMITTED_DEV_PANELS[@]}" "$FINAL_DATA" "$FRESH_DATA" general:dev general:locked --report "$HALO_SCRATCH/$TRACK-decontam-final.json"
 python -m scripts.tread.eval_matrix --family gpt-oss --base-model "$OSS_BASE" --trained-model "$OSS_SELECTED_EXPORT" --dataset "$FINAL_DATA/final.jsonl" --manifest "$FINAL_DATA/final.manifest.jsonl" --prompt "$METHODOLOGY" --split final --output "$HALO_SCRATCH/oss-final-matrix" --tp 1 --execute
 python -m scripts.tread.eval_matrix --family qwen --base-model "$QWEN_BASE" --trained-model "$QWEN_SELECTED_EXPORT" --dataset "$FINAL_DATA/final.jsonl" --manifest "$FINAL_DATA/final.manifest.jsonl" --prompt "$METHODOLOGY" --split final --output "$HALO_SCRATCH/qwen-final-matrix" --tp 1 --execute
 ```

@@ -1,0 +1,39 @@
+# Preregistration amendment 1, dated 2026-12-05, committed before any train, dev, final or fresh model outcome.
+# It fixes two choices the earlier preregistrations left open. primary-preregistration.yaml, final-split.yaml,
+# the calibration plan and the refresh, headroom and gates preregistrations are unchanged; nothing here may
+# alter the primary decision. Decision record: D-083 in tread/docs/18-decision-log.md.
+version: 1
+date: "2026-12-05"
+
+dev_panels: dev-panels.yaml
+dev_panels_sha256: 8fac4341dca450c7b6fa803237325206fdbbdf14eea7bc2ac66c23992162ff82
+dev_panel_rule: >-
+  Generate each panel once into a separate empty directory before scoring any candidate.
+  Never shift its start or raise its extra-world cap. If admission misses any target at the cap,
+  skip the affected gate route and record that decision before scoring any candidate.
+
+# The only cost claim the writeup may make about the final matrix.
+efficiency_claim:
+  metric: >-
+    In each scheduled Halo eval_env episode row, count the emitted call entries in
+    messages[*].tool_calls and messages[*].cut_tool_calls for messages with role=assistant
+    (an absent list contributes zero). Count each recorded entry regardless of whether its
+    arguments parsed or it executed. Do not count tool responses, use stats.tool_calls,
+    or infer unrecorded calls from message text.
+  comparator: raw-base              # the organizer measures base versus submitted model
+  contrast: >-
+    For each scheduled final eval-out trap item, subtract the raw-base count from the trained
+    count at each seed (0, 1, 2). Average those three differences per item and average over all
+    scheduled items, including incorrect but valid episodes.
+  interval: >-
+    Stratified cluster percentile bootstrap of the per-item differences, using the primary
+    preregistration's connected lineages, strata, fixed item-weighted family shares, alpha,
+    draws, seed and percentile calculation. No fallback interval for the efficiency claim.
+  claim_if: >-
+    Every scheduled episode in the final matrix has a valid messages array and is neither
+    missing, infrastructure-invalid under the primary analysis, nor invalid_or_error under
+    tread_quant.evalsum.episode_end_reason. The primary decision is superior, neither primary
+    item-weighted contrast used weighted_hoeffding, and the efficiency interval's upper bound
+    is strictly below zero.
+  otherwise: report every cost metric as descriptive only (generated tokens, p50/p95 episode latency,
+             calls and tokens per oracle-correct item), with no lower-cost claim
