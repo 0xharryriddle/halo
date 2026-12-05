@@ -40,8 +40,10 @@ _PROBE_PATH = "data/probe.txt"
 
 
 def first_mismatch(expected, served):
-    return next(({"index": i, "expected": a, "served": b}
-                 for i, (a, b) in enumerate(zip_longest(expected, served)) if a != b), None)
+    return next(
+        ({"index": i, "expected": a, "served": b} for i, (a, b) in enumerate(zip_longest(expected, served)) if a != b),
+        None,
+    )
 
 
 def inspect_tool_turn(choice, family):
@@ -59,26 +61,50 @@ def inspect_tool_turn(choice, family):
     except (ValueError, TypeError):
         args = None
     read = (
-        isinstance(call.get("id"), str) and bool(call["id"]) and call.get("type") == "function"
-        and function.get("name") == "read_file" and args == {"path": _PROBE_PATH}
+        isinstance(call.get("id"), str)
+        and bool(call["id"])
+        and call.get("type") == "function"
+        and function.get("name") == "read_file"
+        and args == {"path": _PROBE_PATH}
     )
     visible_thought = "<think>" in (message.get("content") or "")
     return {
-        "call_count": len(calls), "requested_file_read": read, "reasoning_present": reasoning,
-        "visible_think_tag": visible_thought, "finish_reason": choice.get("finish_reason"),
-        "pass": read and reasoning == (family == "gpt-oss") and not visible_thought
+        "call_count": len(calls),
+        "requested_file_read": read,
+        "reasoning_present": reasoning,
+        "visible_think_tag": visible_thought,
+        "finish_reason": choice.get("finish_reason"),
+        "pass": read
+        and reasoning == (family == "gpt-oss")
+        and not visible_thought
         and choice.get("finish_reason") in {"tool_calls", "stop"},
     }
 
 
 def _histories():
-    opening = [Message.system(SYSTEM_PROMPT), Message.user(f"Read {_PROBE_PATH} with read_file, then report its contents.")]
-    call = {"id": "call-0", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": _PROBE_PATH})}}
-    after = [*opening, Message.assistant("", tool_calls=[call], thinking="I need the file's contents."),
-             Message.tool("The test value is 17.", "call-0", "read_file")]
-    return {"opening": opening, "after-tool": after,
-            "after-final": [*after, Message.assistant("The test value is 17.", thinking="The file was read."),
-                            Message.user("Which tool read the file?")]}
+    opening = [
+        Message.system(SYSTEM_PROMPT),
+        Message.user(f"Read {_PROBE_PATH} with read_file, then report its contents."),
+    ]
+    call = {
+        "id": "call-0",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": json.dumps({"path": _PROBE_PATH})},
+    }
+    after = [
+        *opening,
+        Message.assistant("", tool_calls=[call], thinking="I need the file's contents."),
+        Message.tool("The test value is 17.", "call-0", "read_file"),
+    ]
+    return {
+        "opening": opening,
+        "after-tool": after,
+        "after-final": [
+            *after,
+            Message.assistant("The test value is 17.", thinking="The file was read."),
+            Message.user("Which tool read the file?"),
+        ],
+    }
 
 
 def _view(history, env):
@@ -93,13 +119,22 @@ def _wire_text(tokenizer, payload):
     kwargs = dict(payload.get("chat_template_kwargs") or {})
     if "reasoning_effort" in payload:
         kwargs["reasoning_effort"] = payload["reasoning_effort"]
-    return render_chat_template(tokenizer, payload["messages"], tools=payload["tools"], add_generation_prompt=True, **kwargs)
+    return render_chat_template(
+        tokenizer, payload["messages"], tools=payload["tools"], add_generation_prompt=True, **kwargs
+    )
 
 
 def local_base_url(value):
     url = urlsplit(value)
-    if (url.scheme != "http" or url.hostname not in {"127.0.0.1", "localhost", "::1"} or url.username is not None
-            or url.password is not None or url.path.rstrip("/") != "/v1" or url.query or url.fragment):
+    if (
+        url.scheme != "http"
+        or url.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or url.username is not None
+        or url.password is not None
+        or url.path.rstrip("/") != "/v1"
+        or url.query
+        or url.fragment
+    ):
         raise ValueError("--base-url must be a credential-free loopback HTTP /v1 endpoint")
     return value.rstrip("/")
 
@@ -110,7 +145,10 @@ def measure(args, report):
     cfg = yaml.safe_load(args.online_config.read_bytes())
     if cfg.get("environment_type") != "tread_quant" or cfg.get("rollout_backend") != "vllm":
         raise ValueError("use the Tread-Quant online vLLM training YAML")
-    if AutoConfig.from_pretrained(args.tokenizer, local_files_only=True, trust_remote_code=False).model_type != spec.model_type:
+    if (
+        AutoConfig.from_pretrained(args.tokenizer, local_files_only=True, trust_remote_code=False).model_type
+        != spec.model_type
+    ):
         raise ValueError("the tokenizer checkpoint's model type does not match --track")
     tokenizer = load_tokenizer(args.tokenizer)
     native_template = tokenizer.chat_template
@@ -127,27 +165,41 @@ def measure(args, report):
     config_keys = {field.name for field in fields(AsyncRolloutConfig)}
     online_cfg = AsyncRolloutConfig(**{k: v for k, v in cfg.items() if k in config_keys})
     stops = resolve_rollout_stop_token_ids(tokenizer, online_cfg.rollout_stop_tokens)
-    online = replace(online_cfg.get_rollout_config(stop_token_ids=stops, in_process_group=False),
-                     capture_token_ids=True, model_name=args.model)
+    online = replace(
+        online_cfg.get_rollout_config(stop_token_ids=stops, in_process_group=False),
+        capture_token_ids=True,
+        model_name=args.model,
+    )
     evaluation = AsyncRolloutConfig(**build_eval_contract(family)).get_rollout_config(in_process_group=False)
     online_env = cfg["environment_kwargs"]
     eval_env = eval_env_kwargs(family, Path(online_env["manifest"]), "bubblewrap")
     tools = tool_schemas()
-    report.update(model=args.model, online_config_sha256=file_sha256(args.online_config), harmony_date=effective,
-                  tool_schema_sha256=schema_sha256(tools),
-                  template_sha256={k: hashlib.sha256(v.encode()).hexdigest() for k, v in templates.items()}, turns={})
+    report.update(
+        model=args.model,
+        online_config_sha256=file_sha256(args.online_config),
+        harmony_date=effective,
+        tool_schema_sha256=schema_sha256(tools),
+        template_sha256={k: hashlib.sha256(v.encode()).hexdigest() for k, v in templates.items()},
+        turns={},
+    )
     with httpx.Client(trust_env=False, follow_redirects=False, timeout=online.request_timeout) as client:
         for name, history in _histories().items():
             payload = build_payload(_view(history, online_env), online, online_env.get("reasoning_effort"), tools)
-            keywords, nested = _written_body_fields(evaluation, eval_env.get("reasoning_effort"), _view(history, eval_env), tools)
+            keywords, nested = _written_body_fields(
+                evaluation, eval_env.get("reasoning_effort"), _view(history, eval_env), tools
+            )
             eval_payload = {**keywords, **nested}
-            sft_history = training_messages([m.to_dict(include_thinking=True) for m in history], drop_reasoning=not harmony)
+            sft_history = training_messages(
+                [m.to_dict(include_thinking=True) for m in history], drop_reasoning=not harmony
+            )
             row = {"messages": [*sft_history, {"role": "assistant", "content": ""}], "tools": tools}
             expected = {}
             for route, template in templates.items():
                 tokenizer.chat_template = template
                 if route == "sft":
-                    text = render_row_conversation(row, tokenizer, "messages", add_generation_prompt=True, tools_field="tools")
+                    text = render_row_conversation(
+                        row, tokenizer, "messages", add_generation_prompt=True, tools_field="tools"
+                    )
                 else:
                     text = _wire_text(tokenizer, payload if route == "online" else eval_payload)
                 expected[route] = tokenizer(text, add_special_tokens=False)["input_ids"]
@@ -161,20 +213,39 @@ def measure(args, report):
             if not isinstance(body, dict) or body.get("model") != args.model:
                 raise ValueError(f"{name}: the engine responded with a different model")
             choices = body.get("choices")
-            if (not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict)
-                    or not isinstance(choices[0].get("message"), dict)):
+            if (
+                not isinstance(choices, list)
+                or len(choices) != 1
+                or not isinstance(choices[0], dict)
+                or not isinstance(choices[0].get("message"), dict)
+            ):
                 raise ValueError(f"{name}: expected exactly one chat-completion message")
             choice = choices[0]
             _, _, served = capture_generation_tokens(choice, body, "vllm")
             if not isinstance(served, list) or not served or any(type(i) is not int or i < 0 for i in served):
                 raise ValueError(f"{name}: server returned no valid prompt_token_ids for return_token_ids")
-            report["turns"][name] = {"served": _token_summary(served), "renders": {
-                route: {**_token_summary(ids), "first_mismatch": first_mismatch(ids, served)} for route, ids in expected.items()}}
+            report["turns"][name] = {
+                "served": _token_summary(served),
+                "renders": {
+                    route: {**_token_summary(ids), "first_mismatch": first_mismatch(ids, served)}
+                    for route, ids in expected.items()
+                },
+            }
             if name == "opening":
-                report["tool_turn"] = inspect_tool_turn({**choice, "finish_reason": get_finish_reason(
-                    choice, completion_tokens=(body.get("usage") or {}).get("completion_tokens"), max_tokens=payload["max_tokens"])}, family)
+                report["tool_turn"] = inspect_tool_turn(
+                    {
+                        **choice,
+                        "finish_reason": get_finish_reason(
+                            choice,
+                            completion_tokens=(body.get("usage") or {}).get("completion_tokens"),
+                            max_tokens=payload["max_tokens"],
+                        ),
+                    },
+                    family,
+                )
     return report["tool_turn"]["pass"] and all(
-        render["first_mismatch"] is None for turn in report["turns"].values() for render in turn["renders"].values())
+        render["first_mismatch"] is None for turn in report["turns"].values() for render in turn["renders"].values()
+    )
 
 
 def main(argv=None):
@@ -184,7 +255,9 @@ def main(argv=None):
     parser.add_argument("--model", required=True, help="exact model name served on that endpoint")
     parser.add_argument("--tokenizer", type=Path, required=True, help="staged checkpoint directory")
     parser.add_argument("--online-config", type=Path, required=True, help="online GRPO YAML whose render is compared")
-    parser.add_argument("--harmony-date", default=HARMONY_DATE, help="effective server date, YYYY-MM-DD (GPT-OSS only)")
+    parser.add_argument(
+        "--harmony-date", default=HARMONY_DATE, help="effective server date, YYYY-MM-DD (GPT-OSS only)"
+    )
     parser.add_argument("--out", type=Path, required=True, help="new JSON parity receipt")
     args = parser.parse_args(argv)
     if args.out.exists():

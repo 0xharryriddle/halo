@@ -11,7 +11,12 @@ from datasets import load_from_disk
 from jinja2 import TemplateError
 
 from halo.checkpoint.reading import detect_model_type
-from halo.environments.episodes.episode_keys import EPISODE_ERROR_KEY, EPISODE_INVALID_KEY, SANDBOX_FAULT_INFRA, SANDBOX_FAULT_KEY
+from halo.environments.episodes.episode_keys import (
+    EPISODE_ERROR_KEY,
+    EPISODE_INVALID_KEY,
+    SANDBOX_FAULT_INFRA,
+    SANDBOX_FAULT_KEY,
+)
 from tread_quant.budgets import TRACK_FAMILIES, load_budget_preregistration
 from tread_quant.families import get_family
 from tread_quant.gate_policy import file_sha256, read_object, write_receipt
@@ -83,7 +88,9 @@ def _parts(row):
         return
     if set(row["rewards"]) != {0, 1}:
         raise ValueError("offline group is not mixed")
-    for evidence, completion, reward in zip(json.loads(row["provenance"]), row["completions"], row["rewards"], strict=True):
+    for evidence, completion, reward in zip(
+        json.loads(row["provenance"]), row["completions"], row["rewards"], strict=True
+    ):
         yield evidence, row["prompt"] + completion, reward
 
 
@@ -95,8 +102,12 @@ def _unpack(row, bundled):
     evidence = json.loads(row["provenance"])
     if not isinstance(evidence, dict) or evidence.keys() & (row.keys() - {"provenance"}):
         raise ValueError("bundle provenance conflicts with training columns")
-    return {**row, **evidence, "messages": json.loads(row["messages"]),
-            "attribution": json.loads(row["attribution"]) if row.get("attribution") else None}
+    return {
+        **row,
+        **evidence,
+        "messages": json.loads(row["messages"]),
+        "attribution": json.loads(row["attribution"]) if row.get("attribution") else None,
+    }
 
 
 def _licensed_replay(row, sources):
@@ -107,7 +118,11 @@ def _licensed_replay(row, sources):
         if origin.get(key) != source[key]:
             raise ValueError(f"licensed replay {key} differs from the approved source")
     mode = row["replay_mode"]
-    if not origin.get("upstream_id") or mode not in ("dataset", "generate") or bool(origin.get("generated_by")) != (mode == "generate"):
+    if (
+        not origin.get("upstream_id")
+        or mode not in ("dataset", "generate")
+        or bool(origin.get("generated_by")) != (mode == "generate")
+    ):
         raise ValueError("unattributed replay row or missing generation policy")
     prompt = [(m["role"], " ".join(m["content"].split())) for m in row["messages"] if m["role"] in ("system", "user")]
     prompt_sha = script_digest(json.dumps(prompt, ensure_ascii=False, allow_nan=False))
@@ -121,7 +136,12 @@ def _licensed_replay(row, sources):
         or row.get("trace_sha256") != json_digest(row["messages"])
     ):
         raise ValueError("invalid bundled replay provenance")
-    return {"disposition": "licensed_replay", "source": row["source"], "upstream_id": origin["upstream_id"], "license": origin["license"]}
+    return {
+        "disposition": "licensed_replay",
+        "source": row["source"],
+        "upstream_id": origin["upstream_id"],
+        "license": origin["license"],
+    }
 
 
 def _research(row, evidence, messages, reward, item, original, oracle_sha, rights, grader, target_track):
@@ -134,19 +154,31 @@ def _research(row, evidence, messages, reward, item, original, oracle_sha, right
     if origin != row.get("attribution") or not origin or not origin.get("license"):
         raise ValueError("missing or mismatched producer rights; supply the reviewed rights manifest")
     if producer not in rights and (
-        producer != REFERENCE_SOURCE or origin.get("code_sha256") != evidence.get("solution_sha256")
-        or script_digest(get_family(item.family).reference(item.variant).render(item)) != evidence.get("solution_sha256")
+        producer != REFERENCE_SOURCE
+        or origin.get("code_sha256") != evidence.get("solution_sha256")
+        or script_digest(get_family(item.family).reference(item.variant).render(item))
+        != evidence.get("solution_sha256")
     ):
         raise ValueError("research producer has no pinned reference program or reviewed rights entry")
     if (
-        meta.get("split", TRAIN) != TRAIN or record.get("id", item.item_id) != item.item_id
-        or info.get(ITEM_KEY, item.item_id) != item.item_id or record.get("done") is not True
-        or record.get("truncated") is not False or record.get("generation_error") or info.get(EPISODE_ERROR_KEY)
-        or info.get(EPISODE_INVALID_KEY) or info.get(SANDBOX_FAULT_KEY) == SANDBOX_FAULT_INFRA
+        meta.get("split", TRAIN) != TRAIN
+        or record.get("id", item.item_id) != item.item_id
+        or info.get(ITEM_KEY, item.item_id) != item.item_id
+        or record.get("done") is not True
+        or record.get("truncated") is not False
+        or record.get("generation_error")
+        or info.get(EPISODE_ERROR_KEY)
+        or info.get(EPISODE_INVALID_KEY)
+        or info.get(SANDBOX_FAULT_KEY) == SANDBOX_FAULT_INFRA
         or has_untrainable_turn(info, record["messages"])
     ):
         raise ValueError("original is not an eligible completed training episode")
-    if type(reward) not in (int, float) or reward not in (0, 1) or reward != evidence.get("reward") or reward != verdict.get("reward"):
+    if (
+        type(reward) not in (int, float)
+        or reward not in (0, 1)
+        or reward != evidence.get("reward")
+        or reward != verdict.get("reward")
+    ):
         raise ValueError("training and recorded oracle rewards disagree")
     if row["oracle_sha256"] != oracle_sha or verdict.get("oracle_sha256", oracle_sha) != oracle_sha:
         raise ValueError("oracle digest drift")
@@ -154,7 +186,10 @@ def _research(row, evidence, messages, reward, item, original, oracle_sha, right
     if "completions" in row:
         expected_messages = offline_messages(canonical)
         sha, expected_receipt = recorded_oracle(item, verdict, oracle_sha)
-        if sha != evidence["solution_sha256"] or {k: v for k, v in evidence["oracle_receipt"].items() if k != "script"} != expected_receipt:
+        if (
+            sha != evidence["solution_sha256"]
+            or {k: v for k, v in evidence["oracle_receipt"].items() if k != "script"} != expected_receipt
+        ):
             raise ValueError("offline receipt differs from its grading capture")
     else:
         written = written_solution(messages)
@@ -165,7 +200,8 @@ def _research(row, evidence, messages, reward, item, original, oracle_sha, right
         if target_track == "ft-hf" or (target_track is None and messages != full):
             expected_messages = supervised_messages(canonical, drop_reasoning=True)
         if "source_trace_sha256" in evidence and evidence["source_trace_sha256"] not in (
-            json_digest(full), json_digest(expected_messages),
+            json_digest(full),
+            json_digest(expected_messages),
         ):
             raise ValueError("bundle source trace digest mismatch")
     if messages != expected_messages or evidence["trace_sha256"] != json_digest(messages):
@@ -192,22 +228,51 @@ def _research(row, evidence, messages, reward, item, original, oracle_sha, right
     label = receipt["disposition"]
     if label == "graded":
         solution = submitted_solution(messages, verdict)
-        if (solution is None or options is None or sha != verdict.get("solution")
-                or ("script" in receipt and receipt["script"] != solution)):
+        if (
+            solution is None
+            or options is None
+            or sha != verdict.get("solution")
+            or ("script" in receipt and receipt["script"] != solution)
+        ):
             raise ValueError("no matching frozen program and stage for regrade")
-        replay = grade(grader, solution, item, get_family(item.family), message=final_message(messages),
-                       seed=receipt["seed"], **options)
+        replay = grade(
+            grader,
+            solution,
+            item,
+            get_family(item.family),
+            message=final_message(messages),
+            seed=receipt["seed"],
+            **options,
+        )
         probes = {name: probe.status for name, probe in replay.probes.items()}
-        if replay.infra_error or replay.reward != reward or probes != receipt["probes"] or probes != verdict.get("probes", probes):
-            raise ValueError(f"regrade differs: reward={replay.reward}, probes={probes}, infrastructure={bool(replay.infra_error)}")
+        if (
+            replay.infra_error
+            or replay.reward != reward
+            or probes != receipt["probes"]
+            or probes != verdict.get("probes", probes)
+        ):
+            raise ValueError(
+                f"regrade differs: reward={replay.reward}, probes={probes}, infrastructure={bool(replay.infra_error)}"
+            )
         regrade = {"reward": replay.reward, "probes": probes, "runs": replay.runs}
     else:
         # These valid misses never ran an executable grade; do not credit them with a replay that did not occur.
-        if "completions" not in row or reward != 0 or label not in ("missing_solution", "stage_rejected", "predict_error"):
+        if (
+            "completions" not in row
+            or reward != 0
+            or label not in ("missing_solution", "stage_rejected", "predict_error")
+        ):
             raise ValueError("unexpected non-executable disposition")
         regrade = {"reward": 0, "disposition": label, "probes": receipt["probes"], "runs": 0}
-    return {"producer": producer, "license": origin["license"], "trace_sha256": evidence["trace_sha256"],
-            "lineage": evidence["lineage"], "timing": evidence["timing"], "counts": evidence["counts"], "regrade": regrade}
+    return {
+        "producer": producer,
+        "license": origin["license"],
+        "trace_sha256": evidence["trace_sha256"],
+        "lineage": evidence["lineage"],
+        "timing": evidence["timing"],
+        "counts": evidence["counts"],
+        "regrade": regrade,
+    }
 
 
 def audit_rows(rows: Path, manifests, *, seed, grader, trajectories=(), rights=None, renderer=None, track=None):
@@ -216,13 +281,22 @@ def audit_rows(rows: Path, manifests, *, seed, grader, trajectories=(), rights=N
         "rows": _bundle_pins(rows) if bundled else file_sha256(rows),
         "manifests": sorted(file_sha256(Path(p)) for p in manifests),
         "trajectories": sorted(file_sha256(Path(p)) for p in trajectories),
-        "oracle_sha256": oracle_digest(), "rights": file_sha256(rights) if rights else None,
-        "replay_sources": file_sha256(SOURCES_PATH), "track": track,
+        "oracle_sha256": oracle_digest(),
+        "rights": file_sha256(rights) if rights else None,
+        "replay_sources": file_sha256(SOURCES_PATH),
+        "track": track,
     }
     if renderer is not None:
         budget = load_budget_preregistration().families[TRACK_FAMILIES[track]]
-        pins["renderer"] = json_digest([renderer.tokenizer.backend_tokenizer.to_str(), renderer.tokenizer.chat_template,
-                                        renderer.marker, renderer.packing, sorted(renderer.eos)])
+        pins["renderer"] = json_digest(
+            [
+                renderer.tokenizer.backend_tokenizer.to_str(),
+                renderer.tokenizer.chat_template,
+                renderer.marker,
+                renderer.packing,
+                sorted(renderer.eos),
+            ]
+        )
     corpus = load_from_disk(str(rows))["train"] if bundled else read_jsonl(rows)
     if bundled:
         count = len(corpus)
@@ -253,7 +327,9 @@ def audit_rows(rows: Path, manifests, *, seed, grader, trajectories=(), rights=N
                 item = manifest.item(row["item_id"])
                 identity = manifest.record(item.item_id)
                 if (
-                    item.split != TRAIN or get_family(item.family).protected or item.pair_id != identity["pair_id"]
+                    item.split != TRAIN
+                    or get_family(item.family).protected
+                    or item.pair_id != identity["pair_id"]
                     or any(row[key] != identity[key] for key in IDENTITY_FIELDS)
                 ):
                     raise ValueError("row differs from its trusted train identity")
@@ -263,21 +339,49 @@ def audit_rows(rows: Path, manifests, *, seed, grader, trajectories=(), rights=N
                     key = evidence["lineage"]["file"], evidence["lineage"]["episode_sha256"], row["producer"]
                     if key not in captured:
                         raise ValueError("no matching original trajectory for this producer and episode digest")
-                    entry["checks"].append(_research(
-                        row, evidence, messages, reward, item, captured[key], pins["oracle_sha256"], origins, grader,
-                        track if bundled else None,
-                    ))
+                    entry["checks"].append(
+                        _research(
+                            row,
+                            evidence,
+                            messages,
+                            reward,
+                            item,
+                            captured[key],
+                            pins["oracle_sha256"],
+                            origins,
+                            grader,
+                            track if bundled else None,
+                        )
+                    )
             if renderer is not None and "completions" not in row:
-                checked = render_check([row], renderer.model, renderer.chat_template, renderer.marker, renderer.packing,
-                                       renderer=renderer, budget=budget)
-                entry["native_render"] = {k: checked[k] for k in ("tokens", "served_prefix", "problems", "budget_drops")}
+                checked = render_check(
+                    [row],
+                    renderer.model,
+                    renderer.chat_template,
+                    renderer.marker,
+                    renderer.packing,
+                    renderer=renderer,
+                    budget=budget,
+                )
+                entry["native_render"] = {
+                    k: checked[k] for k in ("tokens", "served_prefix", "problems", "budget_drops")
+                }
                 if checked["problems"] or checked["budget_dropped"] or checked["tokens"]["max"] > MAX_SFT_TOKENS:
                     raise ValueError("native render or target budget failed")
         except (AttributeError, KeyError, IndexError, TypeError, ValueError, TemplateError) as exc:
             entry["errors"].append(str(exc))
-    return {"schema": SCHEMA, "verdict": "pass" if sample and not any(r["errors"] for r in sample) else "block",
-            "seed": seed, "population": count, "sample_size": len(sample), "shorter_census": count < SAMPLE_SIZE,
-            "human_review": "pending", "pins": pins, "strata": dict(sorted(strata.items())), "sample": sample}
+    return {
+        "schema": SCHEMA,
+        "verdict": "pass" if sample and not any(r["errors"] for r in sample) else "block",
+        "seed": seed,
+        "population": count,
+        "sample_size": len(sample),
+        "shorter_census": count < SAMPLE_SIZE,
+        "human_review": "pending",
+        "pins": pins,
+        "strata": dict(sorted(strata.items())),
+        "sample": sample,
+    }
 
 
 def main(argv=None):
@@ -289,7 +393,9 @@ def main(argv=None):
     parser.add_argument("--rights", type=Path)
     parser.add_argument("--track", choices=TRACKS)
     parser.add_argument("--tokenizer", type=Path, help="Local native tokenizer for the SFT track")
-    parser.add_argument("--expect-receipt", type=Path, help="Require the same inputs, seed and sample as the early audit")
+    parser.add_argument(
+        "--expect-receipt", type=Path, help="Require the same inputs, seed and sample as the early audit"
+    )
     parser.add_argument("--out", type=Path, required=True, help="New JSON receipt for human review")
     args = parser.parse_args(argv)
     try:
@@ -304,11 +410,21 @@ def main(argv=None):
             if detect_model_type(tokenizer) != spec.model_type:
                 raise ValueError("tokenizer snapshot does not match the audit track")
             renderer = TraceRenderer(tokenizer, spec.chat_template, spec.marker, spec.packing, local_only=True)
-        report = audit_rows(args.rows, args.manifest, seed=args.seed, grader=build_executor("bwrap"),
-                            trajectories=args.trajectories, rights=args.rights, renderer=renderer, track=args.track)
+        report = audit_rows(
+            args.rows,
+            args.manifest,
+            seed=args.seed,
+            grader=build_executor("bwrap"),
+            trajectories=args.trajectories,
+            rights=args.rights,
+            renderer=renderer,
+            track=args.track,
+        )
         if args.expect_receipt:
             prior = read_object(args.expect_receipt, SCHEMA)
-            if prior["verdict"] != "pass" or any(prior[k] != report[k] for k in ("pins", "seed", "population", "sample")):
+            if prior["verdict"] != "pass" or any(
+                prior[k] != report[k] for k in ("pins", "seed", "population", "sample")
+            ):
                 report.update(verdict="block", mismatch="does not reproduce the pinned early audit")
         write_receipt(args.out, report)
     except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:

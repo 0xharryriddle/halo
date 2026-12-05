@@ -48,7 +48,11 @@ def offline_messages(messages: list[dict]) -> list[dict]:
 
 
 def build(
-    trajectories: list[str | Path], manifests: list[str | Path], *, producer: str | None = None, rights: Path | None = None
+    trajectories: list[str | Path],
+    manifests: list[str | Path],
+    *,
+    producer: str | None = None,
+    rights: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Group by manifest item ID; reject protected families and inconsistent prompt context within an item.
 
@@ -148,8 +152,10 @@ def group_floor(rows: list[dict]) -> dict:
     by_family = Counter(row["family"] for row in rows)
     return {
         "verdict": "train" if len(rows) >= 64 and len(by_family) >= 5 else "skip",
-        "mixed_groups": len(rows), "by_family": dict(sorted(by_family.items())),
-        "minimum_mixed_groups": 64, "minimum_train_families": 5,
+        "mixed_groups": len(rows),
+        "by_family": dict(sorted(by_family.items())),
+        "minimum_mixed_groups": 64,
+        "minimum_train_families": 5,
     }
 
 
@@ -176,9 +182,12 @@ def round_two_eligibility(prior: Path, envelope: Path, track: str, producer: str
     if (deadline - now).total_seconds() < budget["required_seconds"]:
         reasons.append("round two cannot finish before the promotion deadline")
     return {
-        "verdict": "skip" if reasons else "eligible", "reasons": reasons,
-        "round_one_promotion_sha256": file_sha256(prior), "envelope_sha256": file_sha256(envelope),
-        "deadline_utc": deadline.astimezone(UTC).isoformat(), "envelope": budget,
+        "verdict": "skip" if reasons else "eligible",
+        "reasons": reasons,
+        "round_one_promotion_sha256": file_sha256(prior),
+        "envelope_sha256": file_sha256(envelope),
+        "deadline_utc": deadline.astimezone(UTC).isoformat(),
+        "envelope": budget,
     }
 
 
@@ -203,7 +212,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config-out", type=Path, help="New round-specific Halo offline recipe")
     args = parser.parse_args(argv)
     try:
-        paths = [*(args.trajectories or []), *(args.manifest or []), args.round_one_promotion, args.envelope, args.rights]
+        paths = [
+            *(args.trajectories or []),
+            *(args.manifest or []),
+            args.round_one_promotion,
+            args.envelope,
+            args.rights,
+        ]
         sources = {p.resolve(strict=True) for p in paths if p is not None}
         outputs = [p.resolve() for p in (args.report, args.out, args.config_out) if p is not None]
         if set(outputs) & sources or len(set(outputs)) != len(outputs):
@@ -212,8 +227,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.round == 2:
             if not (args.track and args.round_one_promotion and args.envelope):
                 raise ValueError("round 2 requires --track, --round-one-promotion and --envelope")
-            report.update(round_two_eligibility(args.round_one_promotion, args.envelope, args.track, args.producer,
-                                                datetime.now(UTC)))
+            report.update(
+                round_two_eligibility(
+                    args.round_one_promotion, args.envelope, args.track, args.producer, datetime.now(UTC)
+                )
+            )
             if args.check_only or report["verdict"] == "skip":
                 write_receipt(args.report, report)
                 if report["verdict"] == "skip":
@@ -230,12 +248,16 @@ def main(argv: list[str] | None = None) -> int:
         report["inputs"] = {str(p): file_sha256(p) for p in sorted(sources)}
         if report["verdict"] == "skip":
             write_receipt(args.report, report)
-            raise ValueError(f"offline round: skip; require 64 mixed train groups across 5 families; see {args.report}")
+            raise ValueError(
+                f"offline round: skip; require 64 mixed train groups across 5 families; see {args.report}"
+            )
         count = write_jsonl(args.out, rows, exclusive=True)
         report["rows_sha256"] = file_sha256(args.out)
         if args.config_out:
             stem = "gpt-oss-20b" if args.track == "ft-gpt-oss" else "qwen3-4b"
-            recipe = yaml.safe_load((Path(__file__).with_name("configs") / f"grpo-offline-{stem}-lora.yaml").read_bytes())
+            recipe = yaml.safe_load(
+                (Path(__file__).with_name("configs") / f"grpo-offline-{stem}-lora.yaml").read_bytes()
+            )
             recipe.update(dataset=str(args.out.resolve()), model_name_or_path=args.producer)
             with args.config_out.open("x", encoding="utf-8") as stream:
                 yaml.safe_dump(recipe, stream)

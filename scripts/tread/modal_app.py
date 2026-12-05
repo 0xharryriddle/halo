@@ -1,7 +1,7 @@
-"""Preview eval, SFT or offline GRPO without Modal; --execute requires scoped pricing and a gross USD cap.
-Use Modal Image Builder 2025.06+; authenticate with MODAL_TOKEN_ID/MODAL_TOKEN_SECRET or `modal setup`.
-Eval takes named Modal secrets containing MODAL_TOKEN_ID/MODAL_TOKEN_SECRET (agent sandbox) and VLLM_API_KEY
-(private eval requests); optionally attach an HF_TOKEN secret. Use existing volumes.
+"""Preview Modal eval, training or weight staging; --execute requires scoped pricing and a gross USD cap.
+Use Modal Image Builder 2025.06+ and existing volumes. Authenticate locally with the Modal CLI or SDK.
+Eval uses its container identity for grading sandboxes and a named VLLM_API_KEY secret for the engine.
+Optional private Hub access uses a separate HF_TOKEN secret.
 """
 
 import argparse
@@ -44,10 +44,13 @@ from tread_quant.gate_policy import file_sha256, write_receipt
 
 GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
-KINDS = ("eval", *TRAIN_SCRIPTS)
+KINDS = ("stage-weights", "eval", *TRAIN_SCRIPTS)
 CACHE = "/hf-cache"
+HUB_CACHE = f"{CACHE}/hub"
 OUTPUTS = "/outputs"
 ARM_SCHEMA = "tread-modal-eval-arm/1"
+DEFAULT_EVAL_WORKERS = 16
+LOCKED_PANEL = "tread_quant/general/data/locked*.jsonl"
 
 
 def declared_model_revision(model: str) -> str | None:
@@ -69,10 +72,10 @@ def declared_model_revision(model: str) -> str | None:
 def build_spec(
     kind: str,
     *,
-    gpu: str,
-    gpus: int,
+    gpu: str | None = None,
+    gpus: int = 1,
     commit: str,
-    output_name: str,
+    output_name: str | None = None,
     config: str | None = None,
     model: str | None = None,
     family: str | None = None,
@@ -80,21 +83,37 @@ def build_spec(
     manifest: str | None = None,
     prompt: str | None = None,
     split: str = "dev",
-    max_workers: int = 4,
+    max_workers: int = DEFAULT_EVAL_WORKERS,
     keep_reasoning: bool = False,
     timeout: int = 14400,
     startup_timeout: int = 900,
     hf_secret: str | None = None,
-    sandbox_secret: str | None = None,
     vllm_secret: str | None = None,
     dirty: bool = False,
 ) -> dict:
     require_commit(commit)
-    require_run_name(output_name)
-    if kind not in KINDS or gpu not in GPUS or gpus not in (1, 2, 4, 8):
-        raise ValueError("select eval/sft/offline-grpo, a supported GPU and 1, 2, 4 or 8 GPUs")
+    if kind not in KINDS:
+        raise ValueError("unknown Modal launch route")
     if timeout < 1 or startup_timeout < 1:
         raise ValueError("timeouts must be positive")
+    if kind == "stage-weights":
+        if model not in BASE_REVISIONS:
+            raise ValueError("stage-weights needs --model for a pinned public Hub base")
+        if gpu is not None or gpus != 1 or hf_secret or vllm_secret:
+            raise ValueError("stage-weights uses CPU only and does not accept secrets")
+        return {
+            "kind": kind,
+            "commit": commit,
+            "dirty": dirty,
+            "model": model,
+            "revision": BASE_REVISIONS[model],
+            "timeout": timeout,
+        }
+    if gpu not in GPUS or gpus not in (1, 2, 4, 8):
+        raise ValueError("eval and training need --gpu and 1, 2, 4 or 8 GPUs")
+    if output_name is None:
+        raise ValueError("eval and training need --output-name")
+    require_run_name(output_name)
     output = Path(OUTPUTS) / output_name
     architecture = "blackwell" if gpu == "B200" else "hopper"
     job: dict = {
@@ -114,7 +133,7 @@ def build_spec(
             "HALO_DATA_ROOT": OUTPUTS,
             "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
         },
-        "secret_names": [name for name in (hf_secret, sandbox_secret, vllm_secret) if name],
+        "secret_names": [name for name in (hf_secret, vllm_secret) if name],
     }
     if kind != "eval":
         if not config or Path(config).suffix not in (".yaml", ".yml"):
@@ -128,16 +147,17 @@ def build_spec(
     declared_model_revision(model)
     if split not in ("dev", "final") or max_workers < 1:
         raise ValueError("eval needs split dev/final and a positive max-workers")
-    if not sandbox_secret or not vllm_secret or len(set(job["secret_names"])) != len(job["secret_names"]):
-        raise ValueError(
-            "eval needs distinct --sandbox-secret and --vllm-secret names and a separate optional --hf-secret"
-        )
+    if not vllm_secret or vllm_secret == hf_secret:
+        raise ValueError("eval needs --vllm-secret and a distinct optional --hf-secret")
     job.update(
         server_image=VLLM_IMAGE,
         server_argv=build_vllm_command(model, family, port=8000, host="0.0.0.0", tp=gpus),
-        server_env={"HF_HOME": CACHE, "VLLM_SERVER_DEV_MODE": "0"},
+        server_env={
+            "HF_HOME": CACHE,
+            "VLLM_SERVER_DEV_MODE": "0",
+            **({"HF_HUB_OFFLINE": "1"} if Path(model).is_absolute() else {}),
+        },
         startup_timeout=startup_timeout,
-        sandbox_secret=sandbox_secret,
         hf_secret=hf_secret,
         vllm_secret=vllm_secret,
         model=model,
@@ -164,9 +184,10 @@ def get_checkout_pin(root: Path, requested_commit: str | None, *, allow_dirty: b
     return commit, dirty
 
 
-def stage_checkout(root: Path, destination: Path, *, commit: str, dirty: bool) -> str:
-    """Copy tracked files only and hash their relative names and contents (even when a dirty tree is allowed)."""
-    out = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=root)
+def stage_checkout(root: Path, destination: Path, *, commit: str, dirty: bool, exclude: tuple[str, ...] = ()) -> str:
+    """Copy and hash tracked files, excluding sealed panel data before touching checkout paths."""
+    pathspec = [f":(exclude,glob){pattern}" for pattern in (LOCKED_PANEL, *exclude)]
+    out = subprocess.check_output(["git", "ls-files", "--cached", "-z", "--", *pathspec], cwd=root)
     digest = hashlib.sha256()
     for name in sorted(set(out.split(b"\0")) - {b""}):
         source = root / os.fsdecode(name)
@@ -293,7 +314,6 @@ def _spend_admission(
     cache_volume: str,
     output_volume: str,
     workspace: str | None,
-    sandbox_workspace: str | None,
     hub_account: str | None,
     max_usd: str | None,
     pricing: Path | None,
@@ -303,31 +323,33 @@ def _spend_admission(
     kind = job["kind"]
     if kind not in KINDS:
         raise ValueError("unknown Modal launch route")
-    gpu, separator, count = job["gpu"].partition(":")
-    if gpu not in GPUS or (separator and count not in ("2", "4", "8")):
-        raise ValueError("expected a supported Modal GPU allocation")
-    devices = int(count or 1)
     timeout = job.get("timeout")
     if type(timeout) is not int or timeout < 1:
         raise ValueError("Modal function timeout must be positive")
 
     scopes = defaultdict(set)
-    scopes[primary].update(("app-overhead", f"volume:{cache_volume}", f"volume:{output_volume}"))
-    if kind == "eval":
-        startup = job.get("startup_timeout")
-        if type(startup) is not int or startup < 1:
-            raise ValueError("Modal server startup timeout must be positive")
-        allocations = {
-            "server": Allocation(gpu, devices, timeout + startup),
-            "evaluator": Allocation("CPU", 1, timeout),
-        }
-        scopes["modal", require_account(sandbox_workspace, "--sandbox-workspace")].add(
-            f"eval-sandboxes:{job['sandbox_secret']}"
-        )
+    scopes[primary].update(("app-overhead", f"volume:{cache_volume}"))
+    if kind == "stage-weights":
+        allocations = {"stager": Allocation("CPU", 1, timeout)}
     else:
-        allocations = {"trainer": Allocation(gpu, devices, timeout)}
-        if set(job["secret_names"]) - {job.get("hf_secret")}:
-            raise ValueError("capped Modal training only accepts the optional --hf-secret")
+        scopes[primary].add(f"volume:{output_volume}")
+        gpu, separator, count = job["gpu"].partition(":")
+        if gpu not in GPUS or (separator and count not in ("2", "4", "8")):
+            raise ValueError("expected a supported Modal GPU allocation")
+        devices = int(count or 1)
+        if kind == "eval":
+            startup = job.get("startup_timeout")
+            if type(startup) is not int or startup < 1:
+                raise ValueError("Modal server startup timeout must be positive")
+            allocations = {
+                "server": Allocation(gpu, devices, timeout + startup),
+                "evaluator": Allocation("CPU", 1, timeout),
+            }
+            scopes[primary].add("eval-sandboxes")
+        else:
+            allocations = {"trainer": Allocation(gpu, devices, timeout)}
+            if set(job["secret_names"]) - {job.get("hf_secret")}:
+                raise ValueError("capped Modal training only accepts the optional --hf-secret")
     if hf_secret := job.get("hf_secret"):
         scopes["hf", require_account(hub_account, "--hub-account")].add(f"private-hub:{hf_secret}")
     return require_launch_spend(
@@ -342,7 +364,6 @@ def run_modal(
     output_volume: str,
     root: Path,
     workspace: str | None = None,
-    sandbox_workspace: str | None = None,
     hub_account: str | None = None,
     max_usd: str | None = None,
     pricing: Path | None = None,
@@ -352,7 +373,6 @@ def run_modal(
         cache_volume=cache_volume,
         output_volume=output_volume,
         workspace=workspace,
-        sandbox_workspace=sandbox_workspace,
         hub_account=hub_account,
         max_usd=max_usd,
         pricing=pricing,
@@ -365,10 +385,40 @@ def run_modal(
 
     import modal  # noqa: PLC0415 - optional SDK; importing it can load credential configuration
 
+    app = modal.App(f"tread-{job['kind']}")
+    cache = modal.Volume.from_name(cache_volume, create_if_missing=False, version=2)
+    if job["kind"] == "stage-weights":
+
+        @app.function(
+            image=modal.Image.debian_slim(python_version="3.12").pip_install("huggingface-hub==1.33.0"),
+            cpu=(1, 2),
+            memory=(1024, 4096),
+            nonpreemptible=True,
+            timeout=job["timeout"],
+            retries=0,
+            volumes={CACHE: cache},
+            serialized=True,
+            include_source=False,
+        )
+        def stage_weights(spec: dict) -> str:
+            from huggingface_hub import snapshot_download  # noqa: PLC0415 - installed in the CPU download image
+
+            snapshot = snapshot_download(
+                spec["model"],
+                revision=spec["revision"],
+                cache_dir=HUB_CACHE,
+                token=False,
+                ignore_patterns=["original/*", "metal/*"],
+            )
+            cache.commit()
+            return snapshot
+
+        with modal.enable_output(), app.run():
+            print(stage_weights.remote(job))
+        return
+
     with tempfile.TemporaryDirectory(prefix="tread-modal-") as stage:
         snapshot = stage_checkout(root, Path(stage), commit=job["commit"], dirty=job["dirty"])
-        app = modal.App(f"tread-{job['kind']}")
-        cache = modal.Volume.from_name(cache_volume, create_if_missing=False, version=2)
         outputs = modal.Volume.from_name(output_volume, create_if_missing=False, version=2)
         volumes = {CACHE: cache, OUTPUTS: outputs}
         image = (
@@ -378,20 +428,19 @@ def run_modal(
             .env(job["env"])
             .add_local_dir(stage, remote_path=job["cwd"], copy=True)
         )
-        secrets = [modal.Secret.from_name(name) for name in job["secret_names"]]
         if is_eval:
-            required = {
-                job["vllm_secret"]: ["VLLM_API_KEY"],
-                job["sandbox_secret"]: ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"],
-            }
+            secrets = [modal.Secret.from_name(job["vllm_secret"], required_keys=["VLLM_API_KEY"])]
             if job["hf_secret"]:
-                required[job["hf_secret"]] = ["HF_TOKEN"]
-            secrets = [modal.Secret.from_name(name, required_keys=keys) for name, keys in required.items()]
+                secrets.append(modal.Secret.from_name(job["hf_secret"], required_keys=["HF_TOKEN"]))
+        else:
+            secrets = [modal.Secret.from_name(name) for name in job["secret_names"]]
 
         @app.function(
             image=image,
             gpu=None if is_eval else job["gpu"],
             timeout=job["timeout"],
+            nonpreemptible=is_eval,
+            **({"cpu": (2, 4), "memory": (4096, 8192)} if is_eval else {}),
             retries=0,
             volumes=volumes,
             secrets=secrets,
@@ -415,9 +464,6 @@ def run_modal(
                 execute.remote(job, snapshot)
                 return
             engine_image = modal.Image.from_registry(job["server_image"]).entrypoint([]).env(job["server_env"])
-            auth = [modal.Secret.from_name(job["vllm_secret"], required_keys=["VLLM_API_KEY"])]
-            if job["hf_secret"]:
-                auth.append(modal.Secret.from_name(job["hf_secret"], required_keys=["HF_TOKEN"]))
             server = modal.Sandbox.create(
                 "bash",
                 "-c",
@@ -425,8 +471,10 @@ def run_modal(
                 image=engine_image,
                 app=app,
                 gpu=job["gpu"],
+                cpu=(2, 8),
+                memory=(8192, 65536),
                 volumes={CACHE: cache, OUTPUTS: outputs},
-                secrets=auth,
+                secrets=secrets,
                 timeout=job["timeout"] + job["startup_timeout"],
                 encrypted_ports=[8000],
             )
@@ -441,31 +489,29 @@ def run_modal(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("kind", choices=KINDS, help="Job to run")
-    parser.add_argument("--gpu", choices=GPUS, required=True, help="Modal GPU type")
+    parser.add_argument("--gpu", choices=GPUS, help="Modal GPU type for eval or training")
     parser.add_argument("--gpus", type=int, default=1, help="GPUs on the one node")
     parser.add_argument("--commit", help="Expected full git SHA; defaults to the current checkout's HEAD")
     parser.add_argument(
         "--allow-dirty", action="store_true", help="Allow modified tracked files; never upload untracked files"
     )
-    parser.add_argument("--output-name", required=True, help="New run directory name below /outputs")
+    parser.add_argument("--output-name", help="New eval or training directory name below /outputs")
     parser.add_argument("--timeout", type=int, default=14400, help="Modal function timeout (seconds)")
     parser.add_argument("--startup-timeout", type=int, default=900, help="Maximum seconds to wait for vLLM")
     parser.add_argument("--config", help="Training config in the checkout or on the outputs volume")
-    parser.add_argument("--model", help="Pinned track Hub ID or an absolute staged checkpoint path for eval")
+    parser.add_argument("--model", help="Pinned public Hub ID for staging; Hub ID or staged checkpoint path for eval")
     parser.add_argument("--family", choices=FAMILIES, help="Eval model family; picks the serving recipe")
     parser.add_argument("--dataset", help="Eval rows on the outputs volume or in the checkout")
     parser.add_argument("--manifest", help="Trusted item manifest on the outputs volume or in the checkout")
     parser.add_argument("--prompt", help="Optional methodology prompt in the checkout or on the outputs volume")
     parser.add_argument("--split", choices=("dev", "final"), default="dev", help="Eval split")
-    parser.add_argument("--max-workers", type=int, default=4, help="Concurrent eval episodes")
+    parser.add_argument("--max-workers", type=int, default=DEFAULT_EVAL_WORKERS, help="Concurrent eval episodes")
     parser.add_argument("--keep-reasoning", action="store_true", help="Keep reasoning in saved eval trajectories")
     parser.add_argument("--cache-volume", default="tread-hf-cache", help="Modal volume for the HF cache")
     parser.add_argument("--output-volume", default="tread-runs", help="Modal volume for run outputs")
     parser.add_argument("--hf-secret", help="Optional Modal secret holding HF_TOKEN")
-    parser.add_argument("--sandbox-secret", help="Eval Modal secret holding MODAL_TOKEN_ID and MODAL_TOKEN_SECRET")
     parser.add_argument("--vllm-secret", help="Eval Modal secret holding VLLM_API_KEY for the engine and its client")
     parser.add_argument("--workspace", help="Approved Modal workspace for the current SDK credentials")
-    parser.add_argument("--sandbox-workspace", help="Approved Modal workspace for the eval sandbox secret")
     parser.add_argument("--hub-account", help="Approved HF account for the optional private Hub access")
     add_spend_args(parser)
     parser.add_argument("--execute", action="store_true", help="Run on Modal instead of printing the job spec")
@@ -477,7 +523,6 @@ def main() -> None:
             "cache_volume",
             "output_volume",
             "workspace",
-            "sandbox_workspace",
             "hub_account",
             "max_usd",
             "pricing",
@@ -494,9 +539,10 @@ def main() -> None:
         job.pop("spend_admission")
         run_modal(job, root=ROOT, **spend)
         return
-    print(
-        json.dumps({**job, "cache_volume": spend["cache_volume"], "output_volume": spend["output_volume"]}, indent=2)
-    )
+    volumes = {"cache_volume": spend["cache_volume"]}
+    if job["kind"] != "stage-weights":
+        volumes["output_volume"] = spend["output_volume"]
+    print(json.dumps({**job, **volumes}, indent=2))
 
 
 if __name__ == "__main__":

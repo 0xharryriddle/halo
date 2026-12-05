@@ -129,11 +129,13 @@ def test_a_trace_that_does_not_show_the_graded_program_is_dropped(episodes, tmp_
 def test_row_audit_replays_short_census_and_reports_tampering(episodes, tmp_path):
     path, manifests = episodes
     rights = tmp_path / "rights.json"
-    rights.write_text(json.dumps({"scripted-reference": {"license": "fixture", "revision": "test", "evidence": "test"}}))
+    rights.write_text(
+        json.dumps({"scripted-reference": {"license": "fixture", "revision": "test", "evidence": "test"}})
+    )
     rows, _ = build([path], manifests, rights=rights, grader_backend="local", allow_unconfined_grader=True)
     data = tmp_path / "research.jsonl"
     write_jsonl(data, rows)
-    args = dict(seed=17, grader=build_executor("local"), trajectories=[path], rights=rights)
+    args = {"seed": 17, "grader": build_executor("local"), "trajectories": [path], "rights": rights}
     good = audit_rows(data, manifests, **args)
     assert good["verdict"] == "pass" and good["shorter_census"] and good["sample_size"] == 2
     assert good["pins"]["rows"] == file_sha256(data)
@@ -154,11 +156,15 @@ def test_audit_draws_100_distinct_real_rows_without_assigning_replay_rewards(tmp
     for i in range(137):
         question = f"Explain integer {i}"
         prompt_digest = script_digest(json.dumps([("user", question)]))
-        examples.append({
-            "item_id": f"{tag}:{prompt_digest}", "source": tag, "replay_mode": "dataset",
-            "attribution": {**source, "upstream_id": str(i), "generated_by": None},
-            "messages": [{"role": "user", "content": question}, {"role": "assistant", "content": str(i)}],
-        })
+        examples.append(
+            {
+                "item_id": f"{tag}:{prompt_digest}",
+                "source": tag,
+                "replay_mode": "dataset",
+                "attribution": {**source, "upstream_id": str(i), "generated_by": None},
+                "messages": [{"role": "user", "content": question}, {"role": "assistant", "content": str(i)}],
+            }
+        )
     write_jsonl(rows, examples)
     first = audit_rows(rows, [], seed=3, grader=None)
     assert first["verdict"] == "pass" and not first["shorter_census"]

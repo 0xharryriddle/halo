@@ -41,8 +41,12 @@ def attribution(record: dict, producer: str, rights: dict | None) -> dict | None
     if rights is None:
         return captured or None
     if producer not in rights:
-        if (producer == "first-party-reference" and captured.get("license") == "LicenseRef-Halo"
-                and captured.get("code_sha256") and captured.get("producer") == producer):
+        if (
+            producer == "first-party-reference"
+            and captured.get("license") == "LicenseRef-Halo"
+            and captured.get("code_sha256")
+            and captured.get("producer") == producer
+        ):
             return captured
         raise ValueError(f"{producer}: no reviewed publication rights entry")
     entry = rights[producer]
@@ -57,12 +61,20 @@ def replay_arguments(item, stage: dict | None, solution_sha: str | None) -> dict
         if stage is not None:
             raise ValueError("unexpected stage receipt on a single-stage item")
         return {}
-    if not isinstance(stage, dict) or type(stage.get("committed")) is not bool or not isinstance(stage.get("denied"), list):
+    if (
+        not isinstance(stage, dict)
+        or type(stage.get("committed")) is not bool
+        or not isinstance(stage.get("denied"), list)
+    ):
         raise ValueError("missing or malformed committed-stage receipt")
     if not stage["committed"] or stage["denied"]:
         return None
     fit = stage.get("fit")
-    if not isinstance(fit, str) or script_digest(fit) != stage.get("fit_sha256") or stage.get("script_sha256") != solution_sha:
+    if (
+        not isinstance(fit, str)
+        or script_digest(fit) != stage.get("fit_sha256")
+        or stage.get("script_sha256") != solution_sha
+    ):
         raise ValueError("committed fit or script digest does not match the staged bytes")
     return None if stage.get("predict_error") else {"committed_fit": fit}
 
@@ -85,14 +97,19 @@ def recorded_oracle(item, verdict: dict, digest: str) -> tuple[str | None, dict]
     stage = verdict.get("stage")
     options = replay_arguments(item, stage, solution_sha)
     probes = verdict.get("probes", {})
-    if not isinstance(probes, dict) or probes.keys() - set(PROBES) or any(
-        status not in (PASS, FAIL, INCONCLUSIVE, NOT_APPLICABLE) for status in probes.values()
+    if (
+        not isinstance(probes, dict)
+        or probes.keys() - set(PROBES)
+        or any(status not in (PASS, FAIL, INCONCLUSIVE, NOT_APPLICABLE) for status in probes.values())
     ):
         raise ValueError("invalid oracle probe verdicts")
     if options is None and stage["committed"] and not stage["denied"]:
         disposition = "predict_error"
-        consistent = (reward == 0 and probes == {"contract": FAIL}
-                      and verdict.get("failed", {}).get("contract") == stage["predict_error"])
+        consistent = (
+            reward == 0
+            and probes == {"contract": FAIL}
+            and verdict.get("failed", {}).get("contract") == stage["predict_error"]
+        )
     elif options is None:
         disposition = "stage_rejected"
         consistent = reward == 0 and probes == {stage_refusal_probe(stage): FAIL}
@@ -104,7 +121,12 @@ def recorded_oracle(item, verdict: dict, digest: str) -> tuple[str | None, dict]
         consistent = "contract" in probes and int(passed) == reward
     if not consistent:
         raise ValueError("recorded reward, probe verdicts and protocol disposition disagree")
-    return solution_sha, {"disposition": disposition, "seed": grade_seed(item.item_id), "probes": probes, "stage": stage}
+    return solution_sha, {
+        "disposition": disposition,
+        "seed": grade_seed(item.item_id),
+        "probes": probes,
+        "stage": stage,
+    }
 
 
 def episode_evidence(path, record, messages, *, receipt, reward, solution_sha, regrade_seconds=None) -> dict:

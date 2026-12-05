@@ -484,21 +484,37 @@ def _reference_fit_trace(messages: list[dict], item: Item, program: str, stage: 
     outputs = {f"out/{name}" for name in item.output.collect()}
     declared = stage.get("predict_output_sha256")
     # The trace lists output names, not their bytes; the digest values are declarations, not proof.
-    if not isinstance(declared, dict) or declared.keys() != outputs or any(
-        not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in declared.values()
+    if (
+        not isinstance(declared, dict)
+        or declared.keys() != outputs
+        or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in declared.values())
     ):
         return False
     exchanges = (
-        ("write_file", {"path": SCRIPT_NAME, "content": program}, f"Successfully wrote {len(program)} bytes to {SCRIPT_NAME}"),
-        ("run_solution", {"stage": "fit"}, "Fit ready. Call predict to commit these bytes.\nout/ now holds: out/fit.json"),
-        ("run_solution", {"stage": "predict"}, f"Prediction used the sealed fit.\nout/ now holds: {', '.join(sorted(outputs))}"),
+        (
+            "write_file",
+            {"path": SCRIPT_NAME, "content": program},
+            f"Successfully wrote {len(program)} bytes to {SCRIPT_NAME}",
+        ),
+        (
+            "run_solution",
+            {"stage": "fit"},
+            "Fit ready. Call predict to commit these bytes.\nout/ now holds: out/fit.json",
+        ),
+        (
+            "run_solution",
+            {"stage": "predict"},
+            f"Prediction used the sealed fit.\nout/ now holds: {', '.join(sorted(outputs))}",
+        ),
         ("read_file", {"path": FIT_STATE}, stage["fit"]),
     )
     start = int(bool(messages) and messages[0].get("role") == "system")
     if (
         len(messages) != start + 2 + 2 * len(exchanges)
-        or messages[start].get("role") != "user" or messages[start].get("content") != item.prompt
-        or messages[-1].get("role") != "assistant" or messages[-1].get("tool_calls")
+        or messages[start].get("role") != "user"
+        or messages[start].get("content") != item.prompt
+        or messages[-1].get("role") != "assistant"
+        or messages[-1].get("tool_calls")
         or messages[-1].get("content") != render_claim(item.truth.status, item.truth.claims, item.truth.missing_fields)
         or any(m.get("tool_calls") for m in messages if m.get("role") != "assistant")
     ):
@@ -509,15 +525,26 @@ def _reference_fit_trace(messages: list[dict], item: Item, program: str, stage: 
         reply = messages[start + 2 + 2 * i]
         match request:
             case {
-                "role": "assistant", "content": "",
-                "tool_calls": [{"type": "function", "id": str(call_id), "function": {"name": called, "arguments": str(raw)}}],
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"type": "function", "id": str(call_id), "function": {"name": called, "arguments": str(raw)}}
+                ],
             }:
-                if not call_id.strip() or call_id in ids or called != name or parse_json_object(raw, "tool arguments") != arguments:
+                if (
+                    not call_id.strip()
+                    or call_id in ids
+                    or called != name
+                    or parse_json_object(raw, "tool arguments") != arguments
+                ):
                     return False
             case _:
                 return False
         if (reply.get("role"), reply.get("tool_call_id"), reply.get("name"), reply.get("content")) != (
-            "tool", call_id, name, observation,
+            "tool",
+            call_id,
+            name,
+            observation,
         ):
             return False
         ids.add(call_id)
@@ -530,25 +557,47 @@ def _verified_fit_copy(row: dict, own: View, text: str, oracle_sha: str) -> bool
     timing = row.get("timing")
     elapsed = timing.get("regrade_seconds") if isinstance(timing, dict) else None
     if (
-        item is None or not item.output.staged or item.predict_files is None
+        item is None
+        or not item.output.staged
+        or item.predict_files is None
         or (row.get("split"), row.get("family"), row.get("variant")) != (TRAIN, item.family, item.variant)
-        or row.get("public_sha256") != own.public_digest or row.get("pair_id") != item.pair_id
-        or producer != "first-party-reference" or row.get("source") != producer
-        or not isinstance(origin, dict) or origin.get("producer") != producer or origin.get("license") != "LicenseRef-Halo"
-        or type(row.get("reward")) is not int or row["reward"] != 1 or row.get("oracle_sha256") != oracle_sha
-        or type(elapsed) not in (int, float) or not 0 <= elapsed < math.inf
-        or not isinstance(receipt, dict) or not isinstance(messages, list)
+        or row.get("public_sha256") != own.public_digest
+        or row.get("pair_id") != item.pair_id
+        or producer != "first-party-reference"
+        or row.get("source") != producer
+        or not isinstance(origin, dict)
+        or origin.get("producer") != producer
+        or origin.get("license") != "LicenseRef-Halo"
+        or type(row.get("reward")) is not int
+        or row["reward"] != 1
+        or row.get("oracle_sha256") != oracle_sha
+        or type(elapsed) not in (int, float)
+        or not 0 <= elapsed < math.inf
+        or not isinstance(receipt, dict)
+        or not isinstance(messages, list)
     ):
         return False
     stage = receipt.get("stage")
     if (
-        not isinstance(stage, dict) or stage.get("fit") != text or stage.get("split") != TRAIN
-        or "commit_rejected" in stage or "predict_error" in stage or stage.get("cuts") != list(item.cuts)
+        not isinstance(stage, dict)
+        or stage.get("fit") != text
+        or stage.get("split") != TRAIN
+        or "commit_rejected" in stage
+        or "predict_error" in stage
+        or stage.get("cuts") != list(item.cuts)
         or type(receipt.get("seed")) is not int
-        or receipt != {"disposition": "graded", "seed": grade_seed(item.item_id), "probes": dict.fromkeys(PROBES, PASS), "stage": stage}
+        or receipt
+        != {
+            "disposition": "graded",
+            "seed": grade_seed(item.item_id),
+            "probes": dict.fromkeys(PROBES, PASS),
+            "stage": stage,
+        }
         or stage.get("fit_files_sha256") != {name: own.inputs[name].raw for name in item.files}
-        or stage.get("predict_files_sha256") != {name: own.inputs[f"predict:{name}"].raw for name in item.predict_files}
-        or stage.get("canaries") != dict.fromkeys(FIT_CANARIES | (item.predict_files.keys() - item.files.keys()), "absent")
+        or stage.get("predict_files_sha256")
+        != {name: own.inputs[f"predict:{name}"].raw for name in item.predict_files}
+        or stage.get("canaries")
+        != dict.fromkeys(FIT_CANARIES | (item.predict_files.keys() - item.files.keys()), "absent")
     ):
         return False
     # Row hashes are declarations. Compare the actual write and linked read to the reference and the rebuilt world.
@@ -626,12 +675,17 @@ def _row_findings(
             continue
         tokens = _tokens(text)
         private = _private(text, tokens, index)
-        if private and item is not None and str(item.seed) not in tokens and (
-            _structured_answer(item, role, text)
-            or (
-                path == ("oracle_receipt", "stage", "fit")
-                and oracle_sha is not None
-                and _verified_fit_copy(row, own, text, oracle_sha)
+        if (
+            private
+            and item is not None
+            and str(item.seed) not in tokens
+            and (
+                _structured_answer(item, role, text)
+                or (
+                    path == ("oracle_receipt", "stage", "fit")
+                    and oracle_sha is not None
+                    and _verified_fit_copy(row, own, text, oracle_sha)
+                )
             )
         ):
             private.difference_update(siblings)

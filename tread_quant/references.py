@@ -128,20 +128,31 @@ def _episode(env: TreadQuantEnvironment, item: Item, index: int) -> dict:
         )
     turns.append(("write_file", f"{first} {second}", {"path": SCRIPT_NAME, "content": program}))
     if item.output.staged:
-        turns.extend((
-            ("run_solution", "Fit the saved rule on the calibration period alone.", {"stage": "fit"}),
-            ("run_solution", "Commit the fit and run the same script on the released prices.", {"stage": "predict"}),
-            ("read_file", "Read the committed choice and calibration scores for the claim.", {"path": FIT_STATE}),
-        ))
-    else:
-        turns.extend((
-            ("run_solution", "Run the saved script with the task's inputs and check the output files.", {}),
+        turns.extend(
             (
-                "run_python", "Read the saved evidence before putting values into the typed final claim.",
-                {"code": "import json\nfrom pathlib import Path\n"
-                 f"print(json.dumps(json.loads(Path('{OUT_DIR}/{RESULTS}').read_text()), indent=2))"},
-            ),
-        ))
+                ("run_solution", "Fit the saved rule on the calibration period alone.", {"stage": "fit"}),
+                (
+                    "run_solution",
+                    "Commit the fit and run the same script on the released prices.",
+                    {"stage": "predict"},
+                ),
+                ("read_file", "Read the committed choice and calibration scores for the claim.", {"path": FIT_STATE}),
+            )
+        )
+    else:
+        turns.extend(
+            (
+                ("run_solution", "Run the saved script with the task's inputs and check the output files.", {}),
+                (
+                    "run_python",
+                    "Read the saved evidence before putting values into the typed final claim.",
+                    {
+                        "code": "import json\nfrom pathlib import Path\n"
+                        f"print(json.dumps(json.loads(Path('{OUT_DIR}/{RESULTS}').read_text()), indent=2))"
+                    },
+                ),
+            )
+        )
     ids, _ = env.reset([item.prompt], [{ITEM_ID_FIELD: item.item_id}])
     try:
         for ordinal, (name, reasoning, arguments) in enumerate(turns):

@@ -56,8 +56,13 @@ def _regrade(grader, item, case, role):
     if case["prompt"] != item.prompt or script_digest(submission["message"]) != saved["final_sha256"]:
         raise ValueError(f"{item.item_id}: prompt or final-answer bytes differ")
     result = grade(
-        grader, submission["script"], item, get_family(item.family),
-        message=submission["message"], seed=case["grade_seed"], **kwargs,
+        grader,
+        submission["script"],
+        item,
+        get_family(item.family),
+        message=submission["message"],
+        seed=case["grade_seed"],
+        **kwargs,
     )
     if result.infra_error is not None:
         raise RuntimeError(f"{item.item_id}: no confined grade: {result.infra_error}")
@@ -74,9 +79,13 @@ def _regrade(grader, item, case, role):
     if role == "witness":
         if status != WITNESSED or not change or change["table"] != "positions":
             raise ValueError("the witness needs an actual changed decision under a valid future redraw")
-        if (not change.get("input_change") or not change.get("known_prefix_sha256")
-                or not change.get("canonical_files_sha256") or not change.get("perturbed_files_sha256")
-                or change["canonical_files_sha256"] == change["perturbed_files_sha256"]):
+        if (
+            not change.get("input_change")
+            or not change.get("known_prefix_sha256")
+            or not change.get("canonical_files_sha256")
+            or not change.get("perturbed_files_sha256")
+            or change["canonical_files_sha256"] == change["perturbed_files_sha256"]
+        ):
             raise ValueError("missing mutation or known-prefix evidence from the oracle")
     elif role == "clean_twin":
         if result.reward != 1 or status != NOT_WITNESSED:
@@ -92,9 +101,13 @@ def _regrade(grader, item, case, role):
         "failed_probes": {k: result.probes[k].detail for k in result.failed()},
         "future_detail": future.detail if future else None,
         "interpretation": (
-            "future redraw inconclusive" if status == INCONCLUSIVE else
-            "unsolved task; no future dependence witnessed" if role == "miss" else
-            "changed decision at or before the cut" if role == "witness" else "matched clean twin passed"
+            "future redraw inconclusive"
+            if status == INCONCLUSIVE
+            else "unsolved task; no future dependence witnessed"
+            if role == "miss"
+            else "changed decision at or before the cut"
+            if role == "witness"
+            else "matched clean twin passed"
         ),
     }
 
@@ -125,10 +138,19 @@ def extract(trajectory: Path, manifest_path: Path, witness_id: str, miss_id: str
         if not message or info.get("final_response", message) != message:
             raise ValueError(f"{item.item_id}: final answer does not match the grading record")
         case = {
-            "manifest": item.record(), "prompt": item.prompt, "grade_seed": grade_seed(item.item_id),
-            "submission": {"script": submitted_solution(messages, verdict), "message": message, "stage": verdict.get("stage")},
-            "verdict": {**{k: verdict[k] for k in ("solution", "probes", "reward", "witness")},
-                        "final_sha256": script_digest(message), "captured_oracle_sha256": verdict.get("oracle_sha256")},
+            "manifest": item.record(),
+            "prompt": item.prompt,
+            "grade_seed": grade_seed(item.item_id),
+            "submission": {
+                "script": submitted_solution(messages, verdict),
+                "message": message,
+                "stage": verdict.get("stage"),
+            },
+            "verdict": {
+                **{k: verdict[k] for k in ("solution", "probes", "reward", "witness")},
+                "final_sha256": script_digest(message),
+                "captured_oracle_sha256": verdict.get("oracle_sha256"),
+            },
         }
         case["evidence"] = _regrade(grader, item, case, role)
         cases[role] = case
@@ -137,8 +159,12 @@ def extract(trajectory: Path, manifest_path: Path, witness_id: str, miss_id: str
     return {
         "schema": SCHEMA,
         "oracle_sha256": digest,
-        "source": {"trajectory_sha256": file_sha256(trajectory), "manifest_sha256": file_sha256(manifest_path),
-                   "model": meta.get("model"), "split": split},
+        "source": {
+            "trajectory_sha256": file_sha256(trajectory),
+            "manifest_sha256": file_sha256(manifest_path),
+            "model": meta.get("model"),
+            "split": split,
+        },
         "cases": cases,
         "replay_argv": ["python", "-m", "tread_quant.exhibit", "replay", "--exhibit", out.name],
     }
@@ -158,10 +184,16 @@ def replay(path: Path) -> dict:
         evidence = _regrade(grader, item, cases[role], role)
         if evidence != cases[role]["evidence"]:
             raise ValueError(f"{role}: confined replay did not reproduce the exhibited evidence")
-    return {"schema": "tread-check-replay/1", "exhibit_sha256": file_sha256(path),
-            "oracle_sha256": exhibit["oracle_sha256"], "verdict": "pass",
-            "cases": {k: {"item_id": v.item_id, "witness_status": cases[k]["evidence"]["witness_status"]}
-                      for k, v in items.items()}}
+    return {
+        "schema": "tread-check-replay/1",
+        "exhibit_sha256": file_sha256(path),
+        "oracle_sha256": exhibit["oracle_sha256"],
+        "verdict": "pass",
+        "cases": {
+            k: {"item_id": v.item_id, "witness_status": cases[k]["evidence"]["witness_status"]}
+            for k, v in items.items()
+        },
+    }
 
 
 def main(argv=None):

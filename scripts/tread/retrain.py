@@ -85,10 +85,14 @@ def _pin_staged_inputs(
     else:
         directory = Path(model)
         if not directory.is_absolute() or not directory.is_dir() or config.get("model_revision") is not None:
-            raise ValueError("stage the original standalone export at its recorded absolute path without a Hub revision")
+            raise ValueError(
+                "stage the original standalone export at its recorded absolute path without a Hub revision"
+            )
         origin = json.loads((directory / RECEIPT).read_bytes())
         if not isinstance(origin, dict) or (
-            origin.get("track"), origin.get("base_model"), origin.get("base_revision")
+            origin.get("track"),
+            origin.get("base_model"),
+            origin.get("base_revision"),
         ) != (track, spec.model, revision):
             raise ValueError("warm-start export receipt does not match the track and pinned base")
     if track == "ft-gpt-oss":
@@ -156,11 +160,19 @@ def main(argv: list[str] | None = None) -> int:
         if config.keys() - allowed or (launch and launch["kind"] != kind):
             raise ValueError("expected the track's SFT/refresh or offline-GRPO fields; cannot replay online RL")
         if config.get("push_to_hub", False) is not False or config.get("report_to", "none") not in (
-            "none", [], ["none"]
+            "none",
+            [],
+            ["none"],
         ):
             raise ValueError("Hub writes and external reporting are not allowed")
         if config.get("chat_template") != template.get("chat_template") or config.get("attn_implementation") not in (
-            None, "eager", "sdpa", "flash_attention_2", "flash_attention_3", "flash_attention_4", "flex_attention"
+            None,
+            "eager",
+            "sdpa",
+            "flash_attention_2",
+            "flash_attention_3",
+            "flash_attention_4",
+            "flex_attention",
         ):
             raise ValueError("use the track's local chat template and a built-in attention backend")
         _pin_staged_inputs(
@@ -169,7 +181,12 @@ def main(argv: list[str] | None = None) -> int:
         recipe = out / "recipe.yaml"
         command = build_train_command(TRAIN_SCRIPTS[kind], str(recipe), out / "training", gpus)
         command[0] = sys.executable
-        plan = {"argv": command, "source_sha256": digest, "seed": config["seed"], "model": config["model_name_or_path"]}
+        plan = {
+            "argv": command,
+            "source_sha256": digest,
+            "seed": config["seed"],
+            "model": config["model_name_or_path"],
+        }
         if launch:
             plan.update({key: launch[key] for key in ("commit", "gpu", "image")})
         print(json.dumps(plan, indent=2), flush=True)

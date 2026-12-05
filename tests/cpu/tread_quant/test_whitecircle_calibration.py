@@ -52,10 +52,15 @@ def calibration_service(monkeypatch):
         assert event["role"] == "assistant"
         requests.append(body["external_session_id"])
         flags = observations[event["content"]]
-        verdicts = {} if flags is None else {p.id: {"flagged": p.name in flags, "name": p.name} for p in policies.values()}
+        verdicts = (
+            {} if flags is None else {p.id: {"flagged": p.name in flags, "name": p.name} for p in policies.values()}
+        )
         result = {
-            "event_id": event["event_id"], "type": "message", "status": "completed",
-            "flagged": bool(flags), "policies": verdicts,
+            "event_id": event["event_id"],
+            "type": "message",
+            "status": "completed",
+            "flagged": bool(flags),
+            "policies": verdicts,
         }
         payload = {kind: [] for kind in ("artifacts", "tools", "functions", "agents", "reasoning")}
         return httpx.Response(200, json={**payload, "flagged": bool(flags), "run_id": "control", "messages": [result]})
