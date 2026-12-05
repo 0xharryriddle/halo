@@ -336,6 +336,10 @@ def _hf_args(config, family="qwen"):
 def _modal_args(kind):
     if kind == "stage-weights":
         return [kind, "--model", "Qwen/Qwen3-4B-Instruct-2507", "--workspace", "research", "--timeout", "3600"]
+    if kind == "export":
+        checkpoint = "/outputs/sft/training/checkpoint-3"
+        run = ["--output-name", "test", "--workspace", "research", "--timeout", "3600"]
+        return [kind, "--track", "ft-hf", "--checkpoint", checkpoint, *run]
     common = [kind, "--gpu", "B200", "--gpus", "2", "--output-name", "test", "--timeout", "3600"]
     if kind != "eval":
         return [*common, "--config", "/outputs/train.yaml", "--workspace", "research"]
@@ -390,6 +394,9 @@ def _pricing(route):
     elif route == "modal-stage-weights":
         rates = [_rate("modal", "research", "CPU", 2)]
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache")]
+    elif route == "modal-export":
+        rates = [_rate("modal", "research", "CPU", 2)]
+        ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs")]
     else:
         rates = [_rate("modal", "research", "B200", 6)]
         ceilings = [
@@ -618,7 +625,9 @@ def test_hf_refuses_other_external_rewards_before_submission(source, offline_lau
     assert "external reward" in capsys.readouterr().err.splitlines()[-1]
 
 
-@pytest.mark.parametrize("kind,cap", [("sft", "12"), ("offline-grpo", "12"), ("eval", "16"), ("stage-weights", "2")])
+@pytest.mark.parametrize(
+    "kind,cap", [("sft", "12"), ("offline-grpo", "12"), ("eval", "16"), ("stage-weights", "2"), ("export", "2")]
+)
 def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
     kind, cap, offline_launcher, monkeypatch, capsys
 ):
@@ -687,8 +696,13 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
             "/hf-cache/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554"
         )
         return
-    assert observations["function"]["gpu"] == (None if kind == "eval" else "B200:2")
+    assert observations["function"]["gpu"] == (None if kind in ("eval", "export") else "B200:2")
     assert observations["volumes"] == ["tread-hf-cache", "tread-runs"]
+    assert observations["function"]["nonpreemptible"] is (kind in ("eval", "export"))
+    assert {key: observations["function"][key] for key in ("cpu", "memory")} == {
+        "eval": {"cpu": (2, 4), "memory": (4096, 8192)},
+        "export": {"cpu": (2, 4), "memory": (8192, 32768)},
+    }.get(kind, {"cpu": (2, 16), "memory": (8192, 131072)})
     if kind == "eval":
         assert observations["sandbox"]["timeout"] == 4200
         assert observations["sandbox"]["gpu"] == "B200:2"
@@ -702,6 +716,32 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
             "server": 14,
             "evaluator": 2,
         }
+
+
+def test_modal_export_runs_the_pinned_offline_export_on_cpu():
+    options = {
+        "commit": PIN,
+        "output_name": "exp",
+        "track": "ft-hf",
+        "checkpoint": "/outputs/sft/training/checkpoint-3",
+    }
+    job = modal_app.build_spec("export", **options)
+    assert job["gpu"] is None and job["image"].endswith(":hopper-1.3.0") and job["env"]["HF_HUB_OFFLINE"] == "1"
+    assert job["argv"] == [
+        *("python", "-m", "scripts.tread.export_checkpoint", "--track", "ft-hf"),
+        *("--checkpoint", "/outputs/sft/training/checkpoint-3"),
+        *("--base", "Qwen/Qwen3-4B-Instruct-2507", "--base-revision", "cdbee75f17c01a7cc42f958dc650907174af0554"),
+        *("--out", "/outputs/exp/model"),
+    ]
+    for fault in (
+        {"track": "other"},
+        {"checkpoint": "/tmp/checkpoint-3"},
+        {"checkpoint": "/outputs/../tmp/checkpoint-3"},
+        {"gpu": "H100"},
+        {"hf_secret": "tread-hub"},
+    ):
+        with pytest.raises(ValueError):
+            modal_app.build_spec("export", **{**options, **fault})
 
 
 def test_direct_modal_launch_is_also_guarded(offline_launcher):

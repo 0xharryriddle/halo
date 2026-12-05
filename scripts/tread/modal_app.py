@@ -1,4 +1,4 @@
-"""Preview Modal eval, training or weight staging; --execute requires scoped pricing and a gross USD cap.
+"""Preview Modal eval, training, checkpoint export or weight staging; --execute requires pricing and a gross USD cap.
 Use Modal Image Builder 2025.06+ and existing volumes. Authenticate locally with the Modal CLI or SDK.
 Eval uses its container identity for grading sandboxes and a named VLLM_API_KEY secret for the engine.
 Optional private Hub access uses a separate HF_TOKEN secret.
@@ -44,7 +44,8 @@ from tread_quant.gate_policy import file_sha256, write_receipt
 
 GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
-KINDS = ("stage-weights", "eval", *TRAIN_SCRIPTS)
+KINDS = ("stage-weights", "eval", "export", *TRAIN_SCRIPTS)
+EXPORT_TRACKS = {"ft-gpt-oss": "openai/gpt-oss-20b", "ft-hf": "Qwen/Qwen3-4B-Instruct-2507"}
 CACHE = "/hf-cache"
 HUB_CACHE = f"{CACHE}/hub"
 OUTPUTS = "/outputs"
@@ -79,6 +80,8 @@ def build_spec(
     config: str | None = None,
     model: str | None = None,
     family: str | None = None,
+    track: str | None = None,
+    checkpoint: str | None = None,
     dataset: str | None = None,
     manifest: str | None = None,
     prompt: str | None = None,
@@ -109,10 +112,14 @@ def build_spec(
             "revision": BASE_REVISIONS[model],
             "timeout": timeout,
         }
-    if gpu not in GPUS or gpus not in (1, 2, 4, 8):
+    exporting = kind == "export"
+    if exporting:
+        if gpu is not None or gpus != 1 or hf_secret or vllm_secret:
+            raise ValueError("export uses CPU only and does not accept secrets")
+    elif gpu not in GPUS or gpus not in (1, 2, 4, 8):
         raise ValueError("eval and training need --gpu and 1, 2, 4 or 8 GPUs")
     if output_name is None:
-        raise ValueError("eval and training need --output-name")
+        raise ValueError("eval, training and export need --output-name")
     require_run_name(output_name)
     output = Path(OUTPUTS) / output_name
     architecture = "blackwell" if gpu == "B200" else "hopper"
@@ -121,7 +128,7 @@ def build_spec(
         "image": f"public.ecr.aws/whitecircle/halo:{architecture}-1.3.0",
         "commit": commit,
         "dirty": dirty,
-        "gpu": f"{gpu}:{gpus}" if gpus > 1 else gpu,
+        "gpu": None if exporting else f"{gpu}:{gpus}" if gpus > 1 else gpu,
         "cwd": str(WORKSPACE),
         "timeout": timeout,
         "output": str(output),
@@ -135,6 +142,17 @@ def build_spec(
         },
         "secret_names": [name for name in (hf_secret, vllm_secret) if name],
     }
+    if exporting:
+        path = Path(checkpoint or "")
+        if track not in EXPORT_TRACKS or not path.is_relative_to(OUTPUTS) or ".." in path.parts:
+            raise ValueError("export needs --track and a --checkpoint directory on the outputs volume")
+        base = EXPORT_TRACKS[track]
+        job["env"]["HF_HUB_OFFLINE"] = "1"
+        job["argv"] = [
+            *("python", "-m", "scripts.tread.export_checkpoint", "--track", track, "--checkpoint", checkpoint),
+            *("--base", base, "--base-revision", BASE_REVISIONS[base], "--out", str(output / "model")),
+        ]
+        return job
     if kind != "eval":
         if not config or Path(config).suffix not in (".yaml", ".yml"):
             raise ValueError("training needs a checkout-relative or volume-mounted --config YAML file")
@@ -331,6 +349,9 @@ def _spend_admission(
     scopes[primary].update(("app-overhead", f"volume:{cache_volume}"))
     if kind == "stage-weights":
         allocations = {"stager": Allocation("CPU", 1, timeout)}
+    elif kind == "export":
+        scopes[primary].add(f"volume:{output_volume}")
+        allocations = {"exporter": Allocation("CPU", 1, timeout)}
     else:
         scopes[primary].add(f"volume:{output_volume}")
         gpu, separator, count = job["gpu"].partition(":")
@@ -355,6 +376,16 @@ def _spend_admission(
     return require_launch_spend(
         cap, pricing, route=f"modal-{kind}", primary=primary, allocations=allocations, scopes=scopes
     )
+
+
+def _limits(job: dict) -> dict:
+    """CPU and memory limits (MiB) that the all-in rates assume; Modal bills usage above a bare request."""
+    if job["kind"] == "eval":
+        return {"cpu": (2, 4), "memory": (4096, 8192)}
+    if job["kind"] == "export":
+        return {"cpu": (2, 4), "memory": (8192, 32768)}
+    devices = int(job["gpu"].partition(":")[2] or 1)
+    return {"cpu": (2, 8 * devices), "memory": (8192, 65536 * devices)}
 
 
 def run_modal(
@@ -439,8 +470,8 @@ def run_modal(
             image=image,
             gpu=None if is_eval else job["gpu"],
             timeout=job["timeout"],
-            nonpreemptible=is_eval,
-            **({"cpu": (2, 4), "memory": (4096, 8192)} if is_eval else {}),
+            nonpreemptible=is_eval or job["gpu"] is None,
+            **_limits(job),
             retries=0,
             volumes=volumes,
             secrets=secrets,
@@ -499,6 +530,8 @@ def main() -> None:
     parser.add_argument("--timeout", type=int, default=14400, help="Modal function timeout (seconds)")
     parser.add_argument("--startup-timeout", type=int, default=900, help="Maximum seconds to wait for vLLM")
     parser.add_argument("--config", help="Training config in the checkout or on the outputs volume")
+    parser.add_argument("--track", choices=sorted(EXPORT_TRACKS), help="Export track; picks the official base")
+    parser.add_argument("--checkpoint", help="Export: completed training checkpoint directory on the outputs volume")
     parser.add_argument("--model", help="Pinned public Hub ID for staging; Hub ID or staged checkpoint path for eval")
     parser.add_argument("--family", choices=FAMILIES, help="Eval model family; picks the serving recipe")
     parser.add_argument("--dataset", help="Eval rows on the outputs volume or in the checkout")
