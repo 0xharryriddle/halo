@@ -79,6 +79,16 @@ INFERENCE_TOOL_LOADERS = (
     ("halo/checkpoint/tools/bf16_conversion.py", "_load_verified"),
 )
 
+# Swept from modules scripts/tread/fit_export_smoke.py imports. The smoke calls only ``load_distributed_model``, whose
+# dispatched paths test_every_dispatched_load_path_reaches_the_seam holds to the seam; resolve_trainer_model is
+# the trainer constructor's loader and finalizes directly.
+DISPATCHED_TOOL_LOADERS = (
+    ("halo/model_loading/parallel/whole_model.py", "resolve_trainer_model"),
+    ("halo/model_loading/parallel/whole_model.py", "load_whole_model"),
+    ("halo/model_loading/parallel/tp.py", "load_tp_model"),
+    ("halo/model_loading/parallel/tp.py", "_tp_load_from_keyed_draw"),
+)
+
 # No forward exists in these files, and ``state_dict`` omits non-persistent buffers, so an unrepaired one reaches
 # neither a number nor the checkpoint.
 CONVERSION_TOOL_LOADERS = (
@@ -247,7 +257,7 @@ def _tool_loaders() -> dict[tuple[str, str], frozenset[str]]:
 def test_tool_load_surface_is_pinned():
     """The split judges what each tool does with the model, so a new loader must be classified deliberately."""
     discovered = set(_tool_loaders())
-    pinned = set(INFERENCE_TOOL_LOADERS) | set(CONVERSION_TOOL_LOADERS)
+    pinned = set(INFERENCE_TOOL_LOADERS) | set(CONVERSION_TOOL_LOADERS) | set(DISPATCHED_TOOL_LOADERS)
     assert discovered == pinned, (
         f"the scripts/ load surface changed: {sorted(discovered ^ pinned)}. Classify each new loader "
         f"— INFERENCE_TOOL_LOADERS if anything runs the model, CONVERSION_TOOL_LOADERS if it is only "
