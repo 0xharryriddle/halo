@@ -206,12 +206,24 @@ def _episode(item, reward=1):
             ITEM_KEY: item.item_id,
             "producer": "frozen-sft",
             VERDICT_KEY: {
-                "family": item.family, "variant": item.variant, "reward": reward,
-                "solution": script_digest(script), "oracle_sha256": oracle_digest(),
-                **({"stage": {
-                    "committed": True, "denied": [], "script_sha256": script_digest(script),
-                    "fit": json.dumps(item.truth.fit), "fit_sha256": script_digest(json.dumps(item.truth.fit)),
-                }} if item.output.staged else {}),
+                "family": item.family,
+                "variant": item.variant,
+                "reward": reward,
+                "solution": script_digest(script),
+                "oracle_sha256": oracle_digest(),
+                **(
+                    {
+                        "stage": {
+                            "committed": True,
+                            "denied": [],
+                            "script_sha256": script_digest(script),
+                            "fit": json.dumps(item.truth.fit),
+                            "fit_sha256": script_digest(json.dumps(item.truth.fit)),
+                        }
+                    }
+                    if item.output.staged
+                    else {}
+                ),
                 "probes": {"contract": "pass", "claim": "pass" if reward else "fail"},
             },
         },
@@ -394,8 +406,18 @@ def test_rollout_capture_and_offline_group_cli_are_train_only(tmp_path, capsys):
     assert meta["split"] == "train" and [e["id"] for e in episodes] == [train.item_id] * 2
     assert episodes[0]["messages"][-1]["thinking"] == "Retain valid reasoning."
     report = tmp_path / "offline.report.json"
-    args = ["--trajectories", str(captured), "--manifest", str(path), "--producer", "frozen-sft",
-            "--report", str(report), "--out", str(out)]
+    args = [
+        "--trajectories",
+        str(captured),
+        "--manifest",
+        str(path),
+        "--producer",
+        "frozen-sft",
+        "--report",
+        str(report),
+        "--out",
+        str(out),
+    ]
     (group,) = offline_rows.build([captured], [path])
     assert group["rewards"] == [1, 0]
     with pytest.raises(SystemExit, match="2"):

@@ -68,9 +68,13 @@ def run_refresh(tmp_path, monkeypatch, train_worlds, qwen_tokenizer_dir):  # noq
     manifest, worlds = train_worlds
     out, report = tmp_path / "sft.jsonl", tmp_path / "report.json"
     monkeypatch.setattr(traces, "build_executor", lambda *a: SimpleNamespace(confined=True))
-    monkeypatch.setattr(traces, "grade", lambda grader, script, item, family, **kwargs: Grade(
-        item.item_id, script_digest(script), {"contract": Probe("pass"), "claim": Probe("pass")}
-    ))
+    monkeypatch.setattr(
+        traces,
+        "grade",
+        lambda grader, script, item, family, **kwargs: Grade(
+            item.item_id, script_digest(script), {"contract": Probe("pass"), "claim": Probe("pass")}
+        ),
+    )
 
     def run(episodes, *, expected_exit=0, manifest_path=manifest, extra=()):
         path = tmp_path / "rollouts.jsonl"

@@ -235,13 +235,33 @@ def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp
             kwargs["system_prompt"] = system
         seed = json.loads(env[eval_matrix.EXTRA_BODY_VARIABLE])["seed"]
         alias = option(argv, "--model")
-        rows = [{"type": "meta", "env_type": "tread_quant", "split": option(argv, "--split"), "num_samples": 1,
-                 "max_turns": 6, "model": alias, "rollout": {"model_name": alias}, "env_kwargs": kwargs,
-                 "system_prompt": system, "tools": [], "dataset": option(argv, "--dataset")}]
+        rows = [
+            {
+                "type": "meta",
+                "env_type": "tread_quant",
+                "split": option(argv, "--split"),
+                "num_samples": 1,
+                "max_turns": 6,
+                "model": alias,
+                "rollout": {"model_name": alias},
+                "env_kwargs": kwargs,
+                "system_prompt": system,
+                "tools": [],
+                "dataset": option(argv, "--dataset"),
+            }
+        ]
         for line in Path(kwargs["manifest"]).read_text().splitlines():
             item = json.loads(line)
-            rows.append({"type": "episode", "sample_index": 0, "id": item["item_id"], "success": False,
-                         "info": {"tread_quant_item_id": item["item_id"]}, "index": seed})
+            rows.append(
+                {
+                    "type": "episode",
+                    "sample_index": 0,
+                    "id": item["item_id"],
+                    "success": False,
+                    "info": {"tread_quant_item_id": item["item_id"]},
+                    "index": seed,
+                }
+            )
         path = Path(option(argv, "--save_trajectories"))
         assert not (path.parent / "arm.json").exists()
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -249,9 +269,20 @@ def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp
     monkeypatch.setattr(modal_app.subprocess, "run", evaluate)
     arms = []
     for role, prompt in (("raw-base", None), ("prompted-base", str(method))):
-        job = modal_app.build_spec("eval", gpu="H100", gpus=1, commit="a" * 40, output_name=role,
-                                   model=model, family="qwen", dataset=str(dataset), manifest=str(manifest),
-                                   prompt=prompt, sandbox_secret="sandbox", vllm_secret="server")
+        job = modal_app.build_spec(
+            "eval",
+            gpu="H100",
+            gpus=1,
+            commit="a" * 40,
+            output_name=role,
+            model=model,
+            family="qwen",
+            dataset=str(dataset),
+            manifest=str(manifest),
+            prompt=prompt,
+            sandbox_secret="sandbox",
+            vllm_secret="server",
+        )
         output = remote / role
         output.mkdir()
         job["output"] = str(output)
@@ -263,7 +294,8 @@ def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp
     result = tmp_path / "paired.json"
     pair_summary(local, [0], arms, result)
     assert [(a["model"], a["prompt_sha256"]) for a in json.loads(result.read_text())["arms"]] == [
-        (model, None), (model, eval_matrix.METHODOLOGY_SHA256)
+        (model, None),
+        (model, eval_matrix.METHODOLOGY_SHA256),
     ]
 
     target = Path(arms[1][2])
@@ -273,15 +305,27 @@ def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp
     assert arm["model_revision"] == eval_matrix.BASE_REVISIONS[model]
     launch_file = target / "launch.json"
     launch = json.loads(launch_file.read_bytes())
-    for key, other in (("commit", "c" * 40), ("snapshot_sha256", "d" * 64), ("gpu", "H200"),
-                       ("server_image", "different-engine"), ("image", "different-evaluator"), ("max_workers", 1)):
+    for key, other in (
+        ("commit", "c" * 40),
+        ("snapshot_sha256", "d" * 64),
+        ("gpu", "H200"),
+        ("server_image", "different-engine"),
+        ("image", "different-evaluator"),
+        ("max_workers", 1),
+    ):
         _json(launch_file, {**launch, key: other})
         _json(arm_file, {**arm, "launch_sha256": file_sha256(launch_file)})
         with pytest.raises(ValueError, match=key):
             pair_summary(local, [0], arms, result)
     snapshot = str(remote / "models--Qwen--base" / "snapshots" / ("e" * 40))
-    _json(launch_file, {**launch, "model": snapshot, "server_argv": eval_matrix.build_vllm_command(
-        snapshot, "qwen", port=8000, host="0.0.0.0")})
+    _json(
+        launch_file,
+        {
+            **launch,
+            "model": snapshot,
+            "server_argv": eval_matrix.build_vllm_command(snapshot, "qwen", port=8000, host="0.0.0.0"),
+        },
+    )
     staged = {**arm, "model": snapshot, "model_revision": None, "launch_sha256": file_sha256(launch_file)}
     for pin in (None, "f" * 40):
         _json(arm_file, {**staged, "checkpoint_pin": pin})
@@ -456,7 +500,9 @@ def test_promotion_needs_independent_confirmation_and_no_new_witness(tmp_path, c
 
 
 @pytest.mark.parametrize("prior_model,prior_sft,expected", [("r1", "sft", 0), ("other", "sft", 2), ("r1", "other", 2)])
-def test_round_two_compares_to_its_promoted_predecessor(tmp_path, capsys, monkeypatch, prior_model, prior_sft, expected):
+def test_round_two_compares_to_its_promoted_predecessor(
+    tmp_path, capsys, monkeypatch, prior_model, prior_sft, expected
+):
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -469,20 +515,57 @@ def test_round_two_compares_to_its_promoted_predecessor(tmp_path, capsys, monkey
     hits = {arm: {"trap": n, "clean_twin": n} for arm, _, n, _ in arms}
     _trajectories(explore, manifest, 0, hits)
     _trajectories(confirm, cm, 19, hits)
-    anchor = _json(tmp_path / "anchor", {"schema": "tread-gate-decision/1", "gate": "warm-start", "track": TRACK,
-                                         "verdict": "pass", "metrics": {"candidate": "sft"}})
-    predecessor = _json(tmp_path / "r1", {
-        "schema": "tread-gate-decision/1", "gate": "promotion", "track": TRACK, "verdict": "pass",
-        "created_utc": "2026-12-07T12:00:00Z", "preregistration_sha256": load_policy()[1],
-        "metrics": {"round": 1, "candidate": prior_model, "frozen_sft": prior_sft},
-        "evidence": {str(anchor.resolve()): file_sha256(anchor)},
-    })
-    lock = _json(tmp_path / "lock", {"schema": "tread-dev-panel-lock/1", "seeds": [19], "manifest_sha256": file_sha256(cm)})
-    flags = ["--round", "2", "--round-one-promotion", predecessor, "--eval", explore, "--manifest", manifest,
-             "--anchor", anchor, "--confirmation", confirm, "--confirmation-manifest", cm, "--confirmation-lock", lock,
-             "--retention", _retention(tmp_path / "base-ret", "Qwen/base", "r2"), "--approved-retention-caps",
-             "--retention-sft", _retention(tmp_path / "sft-ret", "sft", "r2"),
-             "--review", _review(tmp_path / "review", "r2", "oracle_invariants")]
+    anchor = _json(
+        tmp_path / "anchor",
+        {
+            "schema": "tread-gate-decision/1",
+            "gate": "warm-start",
+            "track": TRACK,
+            "verdict": "pass",
+            "metrics": {"candidate": "sft"},
+        },
+    )
+    predecessor = _json(
+        tmp_path / "r1",
+        {
+            "schema": "tread-gate-decision/1",
+            "gate": "promotion",
+            "track": TRACK,
+            "verdict": "pass",
+            "created_utc": "2026-12-07T12:00:00Z",
+            "preregistration_sha256": load_policy()[1],
+            "metrics": {"round": 1, "candidate": prior_model, "frozen_sft": prior_sft},
+            "evidence": {str(anchor.resolve()): file_sha256(anchor)},
+        },
+    )
+    lock = _json(
+        tmp_path / "lock", {"schema": "tread-dev-panel-lock/1", "seeds": [19], "manifest_sha256": file_sha256(cm)}
+    )
+    flags = [
+        "--round",
+        "2",
+        "--round-one-promotion",
+        predecessor,
+        "--eval",
+        explore,
+        "--manifest",
+        manifest,
+        "--anchor",
+        anchor,
+        "--confirmation",
+        confirm,
+        "--confirmation-manifest",
+        cm,
+        "--confirmation-lock",
+        lock,
+        "--retention",
+        _retention(tmp_path / "base-ret", "Qwen/base", "r2"),
+        "--approved-retention-caps",
+        "--retention-sft",
+        _retention(tmp_path / "sft-ret", "sft", "r2"),
+        "--review",
+        _review(tmp_path / "review", "r2", "oracle_invariants"),
+    ]
     rc, report = _gate("promotion", tmp_path, capsys, flags)
     assert rc == expected
     if expected == 0:

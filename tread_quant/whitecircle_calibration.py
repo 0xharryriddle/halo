@@ -214,7 +214,12 @@ def main(argv=None) -> int:
     mode = score.add_mutually_exclusive_group(required=True)
     mode.add_argument("--live", action="store_true", help="send the approved metered batch through Halo")
     mode.add_argument(
-        "--dry-run", "--replay", nargs="?", type=Path, const=DATA / "replay-control.json", metavar="OBSERVATIONS",
+        "--dry-run",
+        "--replay",
+        nargs="?",
+        type=Path,
+        const=DATA / "replay-control.json",
+        metavar="OBSERVATIONS",
         help="replay a receipt or the bundled synthetic control without a client",
     )
     render = sub.add_parser("render", help="write a mixed-train config bound to a passing live receipt")

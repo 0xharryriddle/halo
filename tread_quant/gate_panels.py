@@ -178,17 +178,31 @@ def _modal_arm(source: Path, model: str, seeds: list[int], manifest_digest: str,
     ):
         raise ValueError(f"{source}: missing or inconsistent checkpoint pin")
     if (
-        not isinstance(scheduled, list) or require_seeds(launch["seeds"]) != scheduled
+        not isinstance(scheduled, list)
+        or require_seeds(launch["seeds"]) != scheduled
         or not set(seeds) <= set(scheduled)
-        or not isinstance(arm["trajectories"], dict) or arm["trajectories"].keys() != {str(seed) for seed in scheduled}
+        or not isinstance(arm["trajectories"], dict)
+        or arm["trajectories"].keys() != {str(seed) for seed in scheduled}
         or {p.name for p in source.glob("seed-*.jsonl")} != {f"seed-{seed}.jsonl" for seed in scheduled}
         or (launch["prompt"] is None) != (arm["prompt_sha256"] is None)
-        or not isinstance(arm["manifest"], str) or not arm["manifest"] or arm["manifest_sha256"] != manifest_digest
+        or not isinstance(arm["manifest"], str)
+        or not arm["manifest"]
+        or arm["manifest_sha256"] != manifest_digest
     ):
         raise ValueError(f"{source}: checkpoint, manifest, prompt or seeds disagree with the completed Modal run")
     for key in (
-        "commit", "snapshot_sha256", "dirty", "image", "server_image", "gpu", "cwd", "env", "server_env",
-        "seeds", "max_workers", "keep_reasoning",
+        "commit",
+        "snapshot_sha256",
+        "dirty",
+        "image",
+        "server_image",
+        "gpu",
+        "cwd",
+        "env",
+        "server_env",
+        "seeds",
+        "max_workers",
+        "keep_reasoning",
     ):
         if context.setdefault(key, launch[key]) != launch[key]:
             raise ValueError(f"{source}: Modal execution contexts differ at {key}")
@@ -237,13 +251,17 @@ def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output
             raise ValueError(f"{source}: only the frozen prompted base may carry a methodology prompt")
         descriptors.append({"name": name, "model": model, "prompt_sha256": prompt})
         evidence[name] = {}
-        for seed in (receipt["seeds"] if receipt else seeds):
+        for seed in receipt["seeds"] if receipt else seeds:
             path = (source / f"seed-{seed}.jsonl").resolve(strict=True)
             digest = file_sha256(path)
             with path.open(encoding="utf-8") as stream:
                 meta = parse_json_object(next((line for line in stream if line.strip()), None), str(path))
             env, rollout = meta["env_kwargs"], meta["rollout"]
-            if not isinstance(env, dict) or not isinstance(rollout, dict) or not isinstance(meta["system_prompt"], str):
+            if (
+                not isinstance(env, dict)
+                or not isinstance(rollout, dict)
+                or not isinstance(meta["system_prompt"], str)
+            ):
                 raise ValueError(f"{path}: expected Halo environment, rollout and system prompt metadata")
             remote_manifest = env.pop("manifest")
             rollout_model = rollout.pop("model_name", None if alias == SERVED_MODEL else alias)
@@ -254,7 +272,10 @@ def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output
                 if digest != receipt["trajectories"][str(seed)] or remote_manifest != receipt["manifest"]:
                     raise ValueError(f"{path}: trajectory bytes or recorded manifest disagree with the Modal receipt")
                 if (meta["type"], meta["env_type"], meta["split"], meta["num_samples"]) != (
-                    "meta", "tread_quant", receipt["split"], 1
+                    "meta",
+                    "tread_quant",
+                    receipt["split"],
+                    1,
                 ) or type(meta["num_samples"]) is not int:
                     raise ValueError(f"{path}: unexpected Modal evaluation header")
             elif file_sha256(Path(remote_manifest)) != manifest_digest:
@@ -266,7 +287,7 @@ def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output
             if name == PROMPTED:
                 prefix = SYSTEM_PROMPT + "\n\n"
                 if not effective.startswith(prefix) or (
-                    hashlib.sha256(effective[len(prefix):].encode()).hexdigest() != METHODOLOGY_SHA256
+                    hashlib.sha256(effective[len(prefix) :].encode()).hexdigest() != METHODOLOGY_SHA256
                 ):
                     raise ValueError(f"{path}: system prompt does not append the frozen methodology")
                 effective = SYSTEM_PROMPT

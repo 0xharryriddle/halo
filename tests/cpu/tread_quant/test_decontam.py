@@ -324,50 +324,104 @@ def staged_fit_evidence(tmp_path, monkeypatch):
     fit = {"calibration_scores": scores, "chosen": "fast"}
     truth = {**fit, "calibration_scores": {**scores, "slow": math.nextafter(scores["slow"], math.inf)}}
     item = Item(
-        "synthetic-fit", TRAP, "train", 5623145678912345, "Synthetic training prompt", {"data/x": "fit input"},
-        OutputSpec(None, None, {"other_stat": "number"}, {}, ("completed",), {"calibration_scores": "number_map", "chosen": "string"}),
+        "synthetic-fit",
+        TRAP,
+        "train",
+        5623145678912345,
+        "Synthetic training prompt",
+        {"data/x": "fit input"},
+        OutputSpec(
+            None,
+            None,
+            {"other_stat": "number"},
+            {},
+            ("completed",),
+            {"calibration_scores": "number_map", "chosen": "string"},
+        ),
         Truth({"other_stat": scores["fast"]}, "completed", {}, fit=truth),
         predict_files={"data/x": "prediction input", "data/predict-only": "released on commit"},
     )
     text = json.dumps(fit)
-    script = ('import json\nfrom pathlib import Path\n'
-              'scores = {"fast": 1 / 7, "slow": 1 / 13}\n'
-              'Path("out/fit.json").write_text(json.dumps({"calibration_scores": scores, "chosen": "fast"}))')
+    script = (
+        "import json\nfrom pathlib import Path\n"
+        'scores = {"fast": 1 / 7, "slow": 1 / 13}\n'
+        'Path("out/fit.json").write_text(json.dumps({"calibration_scores": scores, "chosen": "fast"}))'
+    )
     # Resolve only this synthetic program; no family factory or panel loader may run.
     reference = SimpleNamespace(reference=lambda variant: SimpleNamespace(render=lambda own: script), build=forbidden)
     monkeypatch.setattr(decontam, "get_family", lambda name: reference if name == item.family else forbidden())
     monkeypatch.setattr(decontam, "_templates", lambda *args: ((), frozenset()))
     messages = [{"role": "system", "content": "Synthetic instructions"}, {"role": "user", "content": item.prompt}]
-    for i, (tool, args, reply) in enumerate((
-        ("write_file", {"path": "solution.py", "content": script}, f"Successfully wrote {len(script)} bytes to solution.py"),
-        ("run_solution", {"stage": "fit"}, "Fit ready. Call predict to commit these bytes.\nout/ now holds: out/fit.json"),
-        ("run_solution", {"stage": "predict"}, "Prediction used the sealed fit.\nout/ now holds: out/results.json"),
-        ("read_file", {"path": FIT_STATE}, text),
-    )):
+    for i, (tool, args, reply) in enumerate(
+        (
+            (
+                "write_file",
+                {"path": "solution.py", "content": script},
+                f"Successfully wrote {len(script)} bytes to solution.py",
+            ),
+            (
+                "run_solution",
+                {"stage": "fit"},
+                "Fit ready. Call predict to commit these bytes.\nout/ now holds: out/fit.json",
+            ),
+            (
+                "run_solution",
+                {"stage": "predict"},
+                "Prediction used the sealed fit.\nout/ now holds: out/results.json",
+            ),
+            ("read_file", {"path": FIT_STATE}, text),
+        )
+    ):
         call = {"type": "function", "id": f"call_{i}", "function": {"name": tool, "arguments": json.dumps(args)}}
-        messages.extend(({"role": "assistant", "content": "", "tool_calls": [call]},
-                         {"role": "tool", "tool_call_id": call["id"], "name": tool, "content": reply}))
+        messages.extend(
+            (
+                {"role": "assistant", "content": "", "tool_calls": [call]},
+                {"role": "tool", "tool_call_id": call["id"], "name": tool, "content": reply},
+            )
+        )
     messages.append({"role": "assistant", "content": json.dumps({"status": "completed", "claims": {}})})
     sha = script_digest(script)
-    stage = {"committed": True, "denied": [], "split": "train", "fit": text,
-             "fit_sha256": script_digest(text), "script_sha256": sha, "cuts": [],
-             "fit_files_sha256": {"data/x": script_digest(item.files["data/x"])},
-             "predict_files_sha256": {path: script_digest(text) for path, text in item.predict_files.items()},
-             "predict_output_sha256": {"out/results.json": script_digest(json.dumps(item.truth.results))},
-             "canaries": dict.fromkeys((*_WITHHELD, FIT_STATE, "data/predict-only"), "absent")}
-    receipt = {"disposition": "graded", "seed": grade_seed(item.item_id), "probes": dict.fromkeys(PROBES, PASS), "stage": stage}
+    stage = {
+        "committed": True,
+        "denied": [],
+        "split": "train",
+        "fit": text,
+        "fit_sha256": script_digest(text),
+        "script_sha256": sha,
+        "cuts": [],
+        "fit_files_sha256": {"data/x": script_digest(item.files["data/x"])},
+        "predict_files_sha256": {path: script_digest(text) for path, text in item.predict_files.items()},
+        "predict_output_sha256": {"out/results.json": script_digest(json.dumps(item.truth.results))},
+        "canaries": dict.fromkeys((*_WITHHELD, FIT_STATE, "data/predict-only"), "absent"),
+    }
+    receipt = {
+        "disposition": "graded",
+        "seed": grade_seed(item.item_id),
+        "probes": dict.fromkeys(PROBES, PASS),
+        "stage": stage,
+    }
     record = item.record()
     producer = "first-party-reference"
-    row = {**{k: record[k] for k in IDENTITY_FIELDS}, "messages": messages, "oracle_sha256": oracle_digest(),
-           "source": producer, "producer": producer, "attribution": {"producer": producer, "license": "LicenseRef-Halo", "code_sha256": sha},
-           **episode_evidence("synthetic.jsonl", {"info": {}}, messages, receipt=receipt, reward=1, solution_sha=sha, regrade_seconds=0)}
+    row = {
+        **{k: record[k] for k in IDENTITY_FIELDS},
+        "messages": messages,
+        "oracle_sha256": oracle_digest(),
+        "source": producer,
+        "producer": producer,
+        "attribution": {"producer": producer, "license": "LicenseRef-Halo", "code_sha256": sha},
+        **episode_evidence(
+            "synthetic.jsonl", {"info": {}}, messages, receipt=receipt, reward=1, solution_sha=sha, regrade_seconds=0
+        ),
+    }
 
     def audit(rows, *others):
         worlds = [decontam._view(i) for i in (item, *others)]
 
         def sources(paths, *, train, findings):
             if train:
-                return {v.item_id: v for v in worlds if v.split == "train"}, [(tmp_path / name, 1, r) for name, r in rows.items()]
+                return {v.item_id: v for v in worlds if v.split == "train"}, [
+                    (tmp_path / name, 1, r) for name, r in rows.items()
+                ]
             evaluation = {v.item_id: v for v in worlds if v.split != "train"}
             return evaluation or {"synthetic": decontam.View("synthetic", "dev", "", prompt_exact="synthetic")}, []
 
@@ -413,7 +467,8 @@ def test_committed_fit_receipt_allows_only_its_own_artifact(staged_fit_evidence)
     modified_messages[3]["content"] = f"Successfully wrote {len(modified)} bytes to solution.py"
     modified_sha = script_digest(modified)
     rewritten = restage(script_sha256=modified_sha) | {
-        "solution_sha256": modified_sha, "attribution": row["attribution"] | {"code_sha256": modified_sha},
+        "solution_sha256": modified_sha,
+        "attribution": row["attribution"] | {"code_sha256": modified_sha},
     }
 
     extra = json.dumps(json.loads(fit) | {"extra": 0})
@@ -427,8 +482,10 @@ def test_committed_fit_receipt_allows_only_its_own_artifact(staged_fit_evidence)
         "wrong-identity": row | {"public_sha256": "0" * 64},
         "wrong-trace": row | {"trace_sha256": "0" * 64},
         "failed-probe": row | {"oracle_receipt": receipt | {"probes": receipt["probes"] | {"fit": "fail"}}},
-        "uncommitted": restage(committed=False), "denied": restage(denied=["refit"]),
-        "other-producer": row | {"source": "other", "producer": "other", "attribution": row["attribution"] | {"producer": "other"}},
+        "uncommitted": restage(committed=False),
+        "denied": restage(denied=["refit"]),
+        "other-producer": row
+        | {"source": "other", "producer": "other", "attribution": row["attribution"] | {"producer": "other"}},
         "wrong-attribution": row | {"attribution": row["attribution"] | {"code_sha256": modified_sha}},
         "not-regraded": row | {"timing": {}},
         "wrong-prompt": with_messages([messages[0], messages[1] | {"content": "different prompt"}, *messages[2:]]),
@@ -436,10 +493,15 @@ def test_committed_fit_receipt_allows_only_its_own_artifact(staged_fit_evidence)
         "coherent-other-script": with_messages(modified_messages, rewritten),
         "foreign-fit-input": restage(fit_files_sha256=stage["predict_files_sha256"]),
         "foreign-prediction-input": restage(predict_files_sha256=stage["fit_files_sha256"]),
-        "other-prediction-output": restage(predict_output_sha256={"out/extra.json": stage["predict_output_sha256"]["out/results.json"]}),
-        "no-canaries": row | {"oracle_receipt": receipt | {"stage": {k: v for k, v in stage.items() if k != "canaries"}}},
-        **{f"missing-canary-{i}": restage(canaries={k: v for k, v in stage["canaries"].items() if k != path})
-           for i, path in enumerate(stage["canaries"])},
+        "other-prediction-output": restage(
+            predict_output_sha256={"out/extra.json": stage["predict_output_sha256"]["out/results.json"]}
+        ),
+        "no-canaries": row
+        | {"oracle_receipt": receipt | {"stage": {k: v for k, v in stage.items() if k != "canaries"}}},
+        **{
+            f"missing-canary-{i}": restage(canaries={k: v for k, v in stage["canaries"].items() if k != path})
+            for i, path in enumerate(stage["canaries"])
+        },
         "extra-canary": restage(canaries=stage["canaries"] | {"data/x": "absent"}),
         "present-canary": restage(canaries=stage["canaries"] | {FIT_STATE: "present"}),
         "malformed-canaries": restage(canaries=list(stage["canaries"])),
@@ -448,21 +510,33 @@ def test_committed_fit_receipt_allows_only_its_own_artifact(staged_fit_evidence)
         "wrong-read": with_messages(changed_call(8, args={"path": "out/fit.json"})),
         "wrong-tool": with_messages(changed_call(8, name="list_files")),
         "read-before-commit": with_messages([*messages[:6], *messages[8:10], *messages[6:8], messages[10]]),
-        "predict-error": with_messages([*messages[:7], messages[7] | {"content": "Error: prediction failed"}, *messages[8:]]),
-        **{f"inapplicable-{p}": row | {"oracle_receipt": receipt | {"probes": receipt["probes"] | {p: "not_applicable"}}}
-           for p in ("results", "claim", "future_perturbation", "data_sensitivity")},
-        "wrong-fit-digest": restage(fit_sha256="0" * 64), "wrong-script": restage(script_sha256="0" * 64),
+        "predict-error": with_messages(
+            [*messages[:7], messages[7] | {"content": "Error: prediction failed"}, *messages[8:]]
+        ),
+        **{
+            f"inapplicable-{p}": row
+            | {"oracle_receipt": receipt | {"probes": receipt["probes"] | {p: "not_applicable"}}}
+            for p in ("results", "claim", "future_perturbation", "data_sensitivity")
+        },
+        "wrong-fit-digest": restage(fit_sha256="0" * 64),
+        "wrong-script": restage(script_sha256="0" * 64),
         "unobserved": row | {"messages": no_read, "trace_sha256": json_digest(no_read)},
-        "extra-field": observed(extra), "duplicate-key": observed(duplicate),
+        "extra-field": observed(extra),
+        "duplicate-key": observed(duplicate),
         "other-artifact": observed(json.dumps(item.truth.results)),
         "different-bytes": restage(fit=reformatted, fit_sha256=script_digest(reformatted)),
-        "extra-stage-copy": restage(copy=fit), "role-shaped-metadata": row | {"note": {"role": "tool", "content": fit}},
+        "extra-stage-copy": restage(copy=fit),
+        "role-shaped-metadata": row | {"note": {"role": "tool", "content": fit}},
         "contaminated-user": with_messages([*messages, {"role": "user", "content": fit}]),
         "contaminated-message": with_messages(dirty),
     }
 
     def own_findings(rows):
-        return {f["row"] for f in audit(rows)["findings"] if f["kind"] == "private_truth" and f["truth_item"] == item.item_id}
+        return {
+            f["row"]
+            for f in audit(rows)["findings"]
+            if f["kind"] == "private_truth" and f["truth_item"] == item.item_id
+        }
 
     assert own_findings(bad) == {f"{name}:1" for name in bad}
     # Without the receipt leaf, only the other contaminated fields should still trigger findings.
@@ -472,14 +546,21 @@ def test_committed_fit_receipt_allows_only_its_own_artifact(staged_fit_evidence)
         del candidate["oracle_receipt"]["stage"]["fit"]
         without_fit[name] = candidate
     assert own_findings(without_fit) == {
-        "extra-field:1", "extra-stage-copy:1", "role-shaped-metadata:1", "contaminated-user:1", "contaminated-message:1",
+        "extra-field:1",
+        "extra-stage-copy:1",
+        "role-shaped-metadata:1",
+        "contaminated-user:1",
+        "contaminated-message:1",
     }
 
 
 def test_committed_fit_receipt_retains_foreign_truth_owners(staged_fit_evidence, monkeypatch):
     item, row, audit = staged_fit_evidence
     shared = Truth({"other_stat": item.truth.fit["calibration_scores"]["fast"]}, "completed", {})
-    others = [replace(item, seed=item.seed + i, split=split, prompt=split, truth=shared) for i, split in enumerate(("train", "dev"), 1)]
+    others = [
+        replace(item, seed=item.seed + i, split=split, prompt=split, truth=shared)
+        for i, split in enumerate(("train", "dev"), 1)
+    ]
     twin = replace(item, variant=CLEAN_TWIN)
     # Keep the full trace for validation but exclude the tool reply as an alternate source of these findings.
     parts = decontam._row_parts
@@ -490,7 +571,9 @@ def test_committed_fit_receipt_retains_foreign_truth_owners(staged_fit_evidence,
     monkeypatch.setattr(decontam, "_row_parts", receipt_parts)
     report = audit({"verified": row}, twin, *others)
     owners = {
-        (f["truth_item"], f["eval"]) for f in report["findings"] if f["kind"] == "private_truth" and f.get("row") == "verified:1"
+        (f["truth_item"], f["eval"])
+        for f in report["findings"]
+        if f["kind"] == "private_truth" and f.get("row") == "verified:1"
     }
     assert owners == {(others[0].item_id, None), (others[1].item_id, others[1].item_id)}
 
