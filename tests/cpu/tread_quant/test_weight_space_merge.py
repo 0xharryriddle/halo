@@ -11,8 +11,6 @@ from halo.checkpoint.reading import iter_checkpoint_tensors
 from scripts.tread.weight_space_merge import materialize, select_alpha
 from tests.common.models import TINY_GPTOSS_CONFIG, TINY_QWEN3_CONFIG
 
-pytestmark = pytest.mark.cpu
-
 
 @pytest.fixture(scope="module", params=["gpt_oss", "qwen3"])
 def materialized(tmp_path_factory, request):
@@ -129,4 +127,4 @@ def test_reinforcement_blend_cannot_skip_promotion(materialized, tmp_path):
 
 
 if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__]))
+    raise SystemExit(pytest.main([__file__, "-v"]))

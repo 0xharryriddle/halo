@@ -19,7 +19,6 @@ from halo.model_loading.lazy_safetensors.conversion import Mxfp4Decode
 from scripts.tread import convert_gpt_oss_bf16 as converter
 from tests.common.native_mxfp4 import MXFP4_QUANTIZATION_CONFIG
 
-pytestmark = pytest.mark.cpu
 _REVISION = "6cee5e81ee83917806bbde320786a8fb61efebee"
 
 

@@ -12,8 +12,6 @@ from tread_quant.oracles import INCONCLUSIVE, NOT_APPLICABLE, PASS, PROBES, Grad
 from tread_quant.runner import LocalExecutor
 from tread_quant.selfcheck import _reference_check, admit, canonical_message
 
-pytestmark = pytest.mark.cpu
-
 
 @pytest.mark.parametrize(
     ("name", "variant"), [(name, variant) for name, family in FAMILIES.items() for variant in family.variants]

@@ -8,8 +8,6 @@ import pytest
 from tread_quant.coverage import main
 from tread_quant.items import CLEAN_TWIN, TRAP
 
-pytestmark = pytest.mark.cpu
-
 
 def test_coverage_reports_scoped_boundaries_and_benign_replays(tmp_path, monkeypatch):
     output = tmp_path / "coverage.json"

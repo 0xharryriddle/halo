@@ -179,13 +179,13 @@ def measure(args, report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--track", choices=TRACKS, required=True)
+    parser.add_argument("--track", choices=TRACKS, required=True, help="competition track of the served checkpoint")
     parser.add_argument("--base-url", required=True, help="already-running approved loopback vLLM /v1 endpoint")
     parser.add_argument("--model", required=True, help="exact model name served on that endpoint")
     parser.add_argument("--tokenizer", type=Path, required=True, help="staged checkpoint directory")
-    parser.add_argument("--online-config", type=Path, required=True)
+    parser.add_argument("--online-config", type=Path, required=True, help="online GRPO YAML whose render is compared")
     parser.add_argument("--harmony-date", default=HARMONY_DATE, help="effective server date, YYYY-MM-DD (GPT-OSS only)")
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True, help="new JSON parity receipt")
     args = parser.parse_args(argv)
     if args.out.exists():
         parser.error("--out must be a new receipt")

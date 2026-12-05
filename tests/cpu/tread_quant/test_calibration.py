@@ -19,8 +19,6 @@ from tread_quant.runner import LocalExecutor
 from tread_quant.selfcheck import admit
 from tread_quant.store import allowed, build_item, world_seed
 
-pytestmark = pytest.mark.cpu
-
 CHEAP = ("no-edge", "return-algebra")
 
 

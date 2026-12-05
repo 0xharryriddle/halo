@@ -15,8 +15,6 @@ from tread_quant.runner import LocalExecutor
 from tread_quant.selfcheck import canonical_message
 from tread_quant.store import build_item
 
-pytestmark = pytest.mark.cpu
-
 
 @pytest.mark.parametrize("name", ("missing-required-data", "survivorship"))
 @pytest.mark.parametrize("variant", (TRAP, CLEAN_TWIN))
