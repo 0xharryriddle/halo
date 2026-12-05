@@ -131,8 +131,4 @@ def test_lints_real_checkout_with_offline_template(template, capsys):
 
 
 if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__]))
-
-
-if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

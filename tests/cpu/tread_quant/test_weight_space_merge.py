@@ -127,8 +127,4 @@ def test_reinforcement_blend_cannot_skip_promotion(materialized, tmp_path):
 
 
 if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__]))
-
-
-if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

@@ -548,8 +548,4 @@ def test_warm_start_blend_confirms_against_the_stronger_base_not_its_own_source(
 
 
 if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__]))
-
-
-if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
