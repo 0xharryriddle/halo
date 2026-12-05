@@ -237,15 +237,27 @@ def select_alpha(ledger: Path, screens: list[Path], confirmation: Path | None) -
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    merge = commands.add_parser("materialize")
-    for name in ("base", "candidate", "out", "retention"):
-        merge.add_argument(f"--{name}", type=Path, required=True)
-    merge.add_argument("--approved-retention-caps", action="store_true", required=True)
-    merge.add_argument("--source-stage", required=True, choices=("warm-start", "reinforcement"))
-    select = commands.add_parser("select")
-    select.add_argument("--run", type=Path, required=True)
-    select.add_argument("--screens", type=Path, nargs="+", required=True)
-    select.add_argument("--confirmation", type=Path)
+    merge = commands.add_parser("materialize", help="stage verified base-delta blends after a dev retention breach")
+    for name, text in (
+        ("base", "same-precision base checkpoint directory"),
+        ("candidate", "fine-tuned candidate checkpoint directory"),
+        ("out", "new output directory outside both checkpoints"),
+        ("retention", "dev tread-general-summary/1 receipt showing the numeric breach"),
+    ):
+        merge.add_argument(f"--{name}", type=Path, required=True, help=text)
+    merge.add_argument(
+        "--approved-retention-caps", action="store_true", required=True, help="confirm the retention caps are approved"
+    )
+    merge.add_argument(
+        "--source-stage",
+        required=True,
+        choices=("warm-start", "reinforcement"),
+        help="stage that produced the candidate",
+    )
+    select = commands.add_parser("select", help="record the dev-only alpha selection")
+    select.add_argument("--run", type=Path, required=True, help="merge ledger written by materialize")
+    select.add_argument("--screens", type=Path, nargs="+", required=True, help="dev screen receipts in alpha order")
+    select.add_argument("--confirmation", type=Path, help="optional dev confirmation receipt")
     args = parser.parse_args(argv)
     try:
         if args.command == "materialize":

@@ -1,5 +1,6 @@
 """Query the pinned fundamentals source in a Python process with site-packages disabled."""
 
+import argparse
 import io
 import json
 import sys
@@ -7,8 +8,11 @@ from datetime import datetime
 from importlib import import_module
 from pathlib import Path
 
-if __name__ == "__main__":
-    source = Path(sys.argv[1])
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, help="pinned VietQuant Git checkout; tape, cutoffs and assets on stdin")
+    source = parser.parse_args().source
     sys.path.insert(0, str(source))
     fundamentals = import_module("vietquant.data.fundamentals")
     for name in ("vietquant.data.fundamentals", "vietquant.core.identity"):
@@ -23,3 +27,7 @@ if __name__ == "__main__":
         for asset in assets
     ]
     print(json.dumps(list(zip(*columns, strict=True)), allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()
