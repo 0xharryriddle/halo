@@ -1,7 +1,7 @@
 """Build train-only offline GRPO groups from Halo eval trajectory JSONL."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 
 import datasets
@@ -141,17 +141,28 @@ def test_offline_round_needs_both_coverage_floors(count, width, verdict):
 
 def test_round_two_requires_exact_promoted_policy_and_remaining_envelope(tmp_path):
     prior, plan = tmp_path / "promotion.json", tmp_path / "envelope.json"
-    prior.write_text(json.dumps({
-        "schema": DECISION_SCHEMA, "gate": "promotion", "track": "ft-hf", "verdict": "pass",
-        "created_utc": "2026-12-07T00:00:00+00:00", "metrics": {"candidate": "round-1"},
-        "preregistration_sha256": load_policy()[1],
-    }))
+    prior.write_text(
+        json.dumps(
+            {
+                "schema": DECISION_SCHEMA,
+                "gate": "promotion",
+                "track": "ft-hf",
+                "verdict": "pass",
+                "created_utc": "2026-12-07T00:00:00+00:00",
+                "metrics": {"candidate": "round-1"},
+                "preregistration_sha256": load_policy()[1],
+            }
+        )
+    )
     envelope = {"required_seconds": 120, "remaining_seconds": 180, "required_usd": 3, "remaining_usd": 4}
     plan.write_text(json.dumps(envelope))
-    now = datetime(2026, 12, 8, 8, tzinfo=UTC)
+    deadline = datetime.fromisoformat(load_policy()[0]["promotion"]["deadline"]).astimezone(UTC)
+    now = deadline.replace(minute=0) - timedelta(hours=1)
     assert round_two_eligibility(prior, plan, "ft-hf", "round-1", now)["verdict"] == "eligible"
     assert round_two_eligibility(prior, plan, "ft-hf", "other", now)["verdict"] == "skip"
-    assert round_two_eligibility(prior, plan, "ft-hf", "round-1", now.replace(minute=59))["verdict"] == "skip"
+    assert (
+        round_two_eligibility(prior, plan, "ft-hf", "round-1", deadline - timedelta(seconds=60))["verdict"] == "skip"
+    )
     plan.write_text(json.dumps(envelope | {"required_usd": 5}))
     assert round_two_eligibility(prior, plan, "ft-hf", "round-1", now)["verdict"] == "skip"
 

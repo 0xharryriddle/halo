@@ -1,0 +1,9 @@
+# Preregistration amendment 2, dated 2026-12-05, committed before any model outcome (no model has been scored).
+# The organizer's Discord FAQ (updated 2026-12-05) confirms the submission deadline of Dec 13, 11:59 PM Pacific
+# (Dec 14, 08:59 CET). The internal schedule moves accordingly (D-086 in tread/docs/18-decision-log.md).
+# Only the promotion deadline in gates-preregistration.yaml changes; every threshold, panel and analysis rule is unchanged.
+version: 1
+date: "2026-12-05"
+promotion_deadline:
+  from: "2026-12-08T10:00:00+01:00"
+  to: "2026-12-10T10:00:00+01:00"
