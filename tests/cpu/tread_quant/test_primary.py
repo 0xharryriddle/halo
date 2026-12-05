@@ -11,8 +11,6 @@ from scripts.tread.eval_matrix import METHODOLOGY_SHA256
 from tread_quant import primary
 from tread_quant.store import write_jsonl
 
-pytestmark = pytest.mark.cpu
-
 CONFIGS = Path(__file__).resolve().parents[3] / "tread_quant" / "configs"
 COUNTS = YAML(typ="safe").load(CONFIGS / "final-split.yaml")
 OUT = COUNTS["eval-out"]

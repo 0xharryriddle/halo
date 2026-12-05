@@ -94,3 +94,7 @@ def test_staged_exhibit_replays_only_committed_fit_bytes():
     stage["fit"] = "{}"
     with pytest.raises(ValueError, match="fit"):
         verify_submission(item, submission, sha)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

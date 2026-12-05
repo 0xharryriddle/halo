@@ -13,8 +13,6 @@ from tread_quant.items import DEV, TRAP, Item, OutputSpec, Truth, ledger_spec
 from tread_quant.oracles import grade
 from tread_quant.runner import LocalExecutor
 
-pytestmark = pytest.mark.cpu
-
 REFERENCE = """import csv
 import json
 from pathlib import Path

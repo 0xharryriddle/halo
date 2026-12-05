@@ -7,8 +7,6 @@ import pytest
 
 from scripts.tread import vietquant_clock as clock
 
-pytestmark = pytest.mark.cpu
-
 
 @pytest.fixture
 def source():
@@ -72,3 +70,7 @@ def test_usable_source_cannot_substitute_head_for_unavailable_pin(source, monkey
     monkeypatch.setattr(clock, "VIETQUANT_COMMIT", "0" * 40)
     assert clock.main(source) == 2
     assert clock.VIETQUANT_COMMIT in capsys.readouterr().err
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

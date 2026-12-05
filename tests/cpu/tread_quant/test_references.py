@@ -18,8 +18,6 @@ from tread_quant.sandbox import BwrapExecutor
 from tread_quant.selfcheck import canonical_message
 from tread_quant.store import Manifest, build_item, read_episodes, write_jsonl
 
-pytestmark = pytest.mark.cpu
-
 
 @pytest.fixture(scope="module")
 def corpus(tmp_path_factory):

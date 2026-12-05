@@ -60,7 +60,8 @@ def _tread_rows():
 
 
 def _vietquant_rows(repo: Path):
-    members = ("__init__.py", "data/__init__.py", "data/fundamentals.py", "core/__init__.py", "core/identity.py")
+    modules = ("data/fundamentals.py", "core/identity.py")
+    members = ("__init__.py", *modules, *(str(Path(m).parent / "__init__.py") for m in modules))
     git = ["git", "--no-replace-objects", "--no-lazy-fetch", "-C", repo]
     git_env = {"PATH": os.environ["PATH"], "GIT_ALLOW_PROTOCOL": ""}
     commit = subprocess.check_output(
