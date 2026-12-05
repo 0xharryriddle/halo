@@ -1,10 +1,15 @@
 """Collect observed Halo metrics and optional dashboard summaries from one run directory."""
 
+import hashlib
 import json
 import math
 import re
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
+
+from scripts.tread.eval_matrix import METHODOLOGY_SHA256, RECEIPT_FILE, SEEDS
+from scripts.tread.score_model import BASE_TRACKS, TRACKS
 
 _CHECKPOINT = re.compile(r"checkpoint-([0-9]+)")
 _COMPLETION_SET = re.compile(r"completions_([0-9]+)(_eval)?")
@@ -15,7 +20,9 @@ _LOG_WINDOW = 2**20
 _COMPLETION_LIMIT = 100
 _COMPLETION_COLUMNS = ("completion", "environment_reward", "advantage", "reward_components", "reward_details")
 
-_EVAL_SCHEMA = {
+_CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+_PRIMARY_ARMS = ("raw-base", "prompted-base", "trained")
+_LEGACY_EVAL_SCHEMA = {
     "schema": str,
     "created_utc": str,
     "split": str,
@@ -43,6 +50,18 @@ _EVAL_SCHEMA = {
             "ci_lo": (float, None),
             "ci_hi": (float, None),
             "n_pairs": int,
+        }
+    ],
+}
+_EVAL_SCHEMA = _LEGACY_EVAL_SCHEMA | {
+    "end_reasons": [
+        {
+            "arm": str,
+            "seed": int,
+            "final_answer": int,
+            "output_budget_exhausted": int,
+            "turn_cap": int,
+            "invalid_or_error": int,
         }
     ],
 }
@@ -108,12 +127,15 @@ def _within(root, path):
         return False
 
 
-def _read_json(root, path, notices):
+def _read_json(root, path, notices, digests=None):
     if not _within(root, path) or not path.is_file():
         return None
     label = path.relative_to(root)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        if digests is not None:
+            digests[path.name] = hashlib.sha256(raw).hexdigest()
+        data = json.loads(raw)
     except (OSError, UnicodeError, ValueError, RecursionError):
         notices.append(f"{label}: could not read JSON; the file may still be writing.")
         return None
@@ -123,17 +145,217 @@ def _read_json(root, path, notices):
     return data
 
 
-def _read_summary(root, filename, version, schema, notices):
-    data = _read_json(root, root / filename, notices)
+def _validated_summary(data, filename, version, schema, notices):
     if data is None:
         return None
     if data.get("schema") != version:
         notices.append(f"{filename}: Unsupported schema {data.get('schema')!r}; expected {version}. File refused.")
         return None
     if not _matches(data, schema):
-        notices.append(f"{filename}: fields do not match {version}. File refused.")
+        notices.append(
+            f"{filename}: fields do not match the {version} dashboard summary. Descriptive panel unavailable."
+        )
         return None
-    return _clean_json(data)
+    return data
+
+
+def _primary_track(root, report, summary, digests, notices):
+    tracks = {BASE_TRACKS[a["model"]] for a in report["arms"] if a["model"] in BASE_TRACKS}
+    refs = report["inputs"]["matrix_receipts"]
+    schemas = {RECEIPT_FILE: "tread-eval-run/1", "eval_summary.json": "tread-eval-summary/1"}
+    if not isinstance(refs, dict) or not refs or not refs.keys() <= schemas.keys():
+        raise ValueError
+    for name, schema in schemas.items():
+        bound = name in refs
+        if bound and (not isinstance(refs[name], str) or not re.fullmatch(r"[0-9a-f]{64}", refs[name])):
+            raise ValueError
+        path = root / name
+        if not path.exists() and not path.is_symlink():
+            if bound:
+                notices.append(f"{name}: recorded by primary_analysis.json but not present here.")
+            continue
+        receipt = _read_json(root, path, notices, digests if bound else None) if name == RECEIPT_FILE else summary
+        if (
+            path.is_symlink()
+            or receipt is None
+            or receipt.get("schema") != schema
+            or (bound and digests.get(name) != refs[name])
+            or not _matches(receipt.get("seeds"), [int])
+            or any(receipt.get(key) != report[key] for key in ("arms", "split", "seeds"))
+        ):
+            notices.append(f"{name}: conflicts with this run's primary report. Primary result withheld.")
+            raise ValueError
+        if name == RECEIPT_FILE:
+            track = receipt.get("track")
+            if "family" in receipt:
+                family_track = next((key for key, family in TRACKS.items() if family == receipt["family"]), None)
+                if family_track is None or (track is not None and track != family_track):
+                    raise ValueError
+                track = family_track
+            if track is not None:
+                if track not in TRACKS or (tracks and tracks != {track}):
+                    raise ValueError
+                # An unbound receipt can contradict this run, but cannot identify it.
+                if bound:
+                    tracks.add(track)
+    if len(tracks) > 1:
+        raise ValueError
+    return next(iter(tracks), None)
+
+
+@lru_cache(maxsize=1)
+def _registered_design(registration, split):
+    from ruamel.yaml import YAML, YAMLError  # noqa: PLC0415 — only primary reports need the project's YAML reader
+
+    yaml = YAML(typ="safe")
+    try:
+        rule, weights = yaml.load(registration), yaml.load(split)
+    except YAMLError as exc:
+        raise ValueError("Invalid public primary design") from exc
+    split_hash = hashlib.sha256(split).hexdigest()
+    if rule["version"] != 1 or rule["final_split_sha256"] != split_hash or rule["primary"]["cohort"] != "eval-out":
+        raise ValueError
+    held_out, seen = weights["eval-out"], weights["eval-in"]
+    if not isinstance(held_out, dict) or not isinstance(seen, dict):
+        raise ValueError
+    # One held-out trap per world; the pooled schedule includes the trap and its twin in both cohorts.
+    return (
+        hashlib.sha256(registration).hexdigest(),
+        split_hash,
+        sum(held_out.values()),
+        2 * sum((seen | held_out).values()),
+    )
+
+
+def _coverage(endpoint, registered_items):
+    items, present, arms = (endpoint[key] for key in ("scheduled_items", "manifest_items", "arms"))
+    if type(items) is not int or items != registered_items or type(present) is not int or not 0 <= present <= items:
+        raise ValueError
+    if set(arms) != set(_PRIMARY_ARMS):
+        raise ValueError
+    scheduled = items * len(SEEDS)
+    eligible = {}
+    for name in _PRIMARY_ARMS:
+        arm = arms[name]
+        n, count, passed, missed, missing, invalid = (
+            arm[k] for k in ("scheduled", "eligible", "passes", "misses", "missing", "infra_invalid")
+        )
+        if (
+            any(type(v) is not int or v < 0 for v in (n, count, passed, missed, missing, invalid))
+            or n != scheduled
+            or count + missing + invalid != n
+            or passed + missed != count
+            or count + invalid > present * len(SEEDS)
+        ):
+            raise ValueError
+        eligible[name] = count
+    return scheduled, eligible
+
+
+def _primary_snapshot(root, report, summary, digests, notices):
+    primary, arms, decision = (report[key] for key in ("primary", "arms", "decision"))
+    if (
+        (report["schema"], report["endpoint"], report["split"])
+        != ("tread-primary-analysis/1", "research_correct", "final")
+        or not _matches(report["seeds"], [int])
+        or tuple(report["seeds"]) != SEEDS
+        or not _matches(arms, _EVAL_SCHEMA["arms"])
+        or tuple(a["name"] for a in arms) != _PRIMARY_ARMS
+        or not all(a["model"].strip() for a in arms)
+        or arms[0]["model"] != arms[1]["model"]
+        or [a["prompt_sha256"] for a in arms] != [None, METHODOLOGY_SHA256, None]
+        or (primary["cohort"], primary["variant"], primary["decision_weighting"])
+        != ("eval-out", "trap", "item_weighted")
+        or _number(primary["superiority_boundary_pp"]) != 0
+        or set(primary["contrasts"]) != set(_PRIMARY_ARMS[:2])
+    ):
+        raise ValueError
+    registration_hash, split_hash, primary_items, pooled_items = _registered_design(
+        (_CONFIGS / "primary-preregistration.yaml").read_bytes(), (_CONFIGS / "final-split.yaml").read_bytes()
+    )
+    if (report.get("preregistration_sha256"), report.get("final_split_sha256")) != (registration_hash, split_hash):
+        notices.append("primary_analysis.json: missing or stale hashes for this checkout's registered final design.")
+        raise ValueError
+    scheduled, eligible = _coverage(primary, primary_items)
+    total, pooled = _coverage(report["secondary"]["pooled"], pooled_items)
+    if any(not 0 <= pooled[a] - eligible[a] <= total - scheduled for a in _PRIMARY_ARMS):
+        raise ValueError
+    complete = all(n == total for n in pooled.values())
+    contrasts = {}
+    positive = True
+    for name in _PRIMARY_ARMS[:2]:
+        contrast = primary["contrasts"][name]
+        matched = contrast["eligible_item_seeds"]
+        items = contrast["eligible_items"]
+        # A fully paired item has all its seeds; every other present item can contribute at most one fewer.
+        if (
+            type(matched) is not int
+            or type(items) is not int
+            or not 0 <= items <= primary["manifest_items"]
+            or not items * len(SEEDS) <= matched <= items + primary["manifest_items"] * (len(SEEDS) - 1)
+            or not max(0, eligible[name] + eligible["trained"] - scheduled)
+            <= matched
+            <= min(eligible[name], eligible["trained"])
+        ):
+            raise ValueError
+        effect, ci = (contrast["item_weighted"][key] for key in ("effect_pp", "ci95_pp"))
+        if matched == scheduled:
+            if (
+                contrast["status"] != "complete"
+                or not isinstance(ci, list)
+                or len(ci) != 2
+                or any(_number(n) is None or not -100 <= n <= 100 for n in (effect, *ci))
+                or ci[0] >= ci[1]
+            ):
+                raise ValueError
+            interpretation = "positive" if ci[0] > 0 else "adverse" if ci[1] < 0 else "inconclusive"
+        else:
+            if contrast["status"] != "incomplete" or effect is not None or ci is not None:
+                raise ValueError
+            interpretation = "incomplete"
+        if contrast["interpretation"] != interpretation:
+            raise ValueError
+        positive = positive and interpretation == "positive"
+        contrasts[name] = {"effect_pp": effect, "ci95_pp": ci}
+    # The producer requires the entire final matrix, not just the two primary contrasts, to be complete.
+    expected = "incomplete" if not complete else "superior" if positive else "not_shown"
+    if decision != expected:
+        raise ValueError
+    return {
+        "decision": decision,
+        "track": _primary_track(root, report, summary, digests, notices),
+        "trained": arms[2]["model"],
+        "base": arms[0]["model"],
+        "contrasts": contrasts,
+    }
+
+
+def _read_evaluation(root, notices):
+    path = root / "primary_analysis.json"
+    report = None if path.is_symlink() else _read_json(root, path, notices)
+    digests = {} if report is not None else None
+    summary = _read_json(root, root / "eval_summary.json", notices, digests)
+    if report is None:
+        primary = {"decision": "invalid" if path.exists() or path.is_symlink() else "missing"}
+    else:
+        try:
+            primary = _primary_snapshot(root, report, summary, digests, notices)
+        except (KeyError, OSError, TypeError, ValueError):
+            primary = {"decision": "invalid"}
+        except ImportError:
+            notices.append("Cannot verify the registered final design without the project's ruamel.yaml dependency.")
+            primary = {"decision": "invalid"}
+    summary = _validated_summary(
+        summary, "eval_summary.json", "tread-eval-summary/1", (_EVAL_SCHEMA, _LEGACY_EVAL_SCHEMA), notices
+    )
+    if summary is not None:
+        del summary["schema"]
+        summary.pop("end_reasons", None)
+        for arm in summary["arms"]:
+            del arm["prompt_sha256"]
+        for cell in summary["cells"]:
+            del cell["n_pass"]
+    return primary, _clean_json(summary)
 
 
 def _read_states(root, notices):
@@ -324,6 +546,8 @@ def collect_run(directory):
         method = method or logged_method
         if "train_runtime" not in last:
             runtime = logged_runtime
+    primary, evaluation = _read_evaluation(root, notices)
+    teacher = _read_json(root, root / "teacher_funnel.json", notices)
     return {
         "name": root.name or str(root),
         "model": model,
@@ -333,8 +557,11 @@ def collect_run(directory):
         "wall_time_s": runtime,
         "metrics": metrics,
         "last": last,
-        "eval": _read_summary(root, "eval_summary.json", "tread-eval-summary/1", _EVAL_SCHEMA, notices),
-        "teacher": _read_summary(root, "teacher_funnel.json", "tread-teacher-funnel/1", _TEACHER_SCHEMA, notices),
+        "primary": primary,
+        "eval": evaluation,
+        "teacher": _clean_json(
+            _validated_summary(teacher, "teacher_funnel.json", "tread-teacher-funnel/1", _TEACHER_SCHEMA, notices)
+        ),
         "completions": _read_completions(root, notices),
         "notices": notices,
     }

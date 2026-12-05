@@ -8,7 +8,14 @@ from tread_quant.dashboard.server import build_server, export_dashboard
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", nargs="+", type=Path, required=True, metavar="DIR", help="Halo output directories")
+    parser.add_argument(
+        "--runs",
+        nargs="+",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help="Final matrix or Halo training directories, in display order",
+    )
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="HTTP port (default: 8765; 0 picks an available port)")
     parser.add_argument(

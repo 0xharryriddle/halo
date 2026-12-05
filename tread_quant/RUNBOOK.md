@@ -340,7 +340,7 @@ Use the export commands only for a completed fit. `$OSS_TUNED_CKPT` or `$QWEN_TU
 
 Set `$DEV_ROWS` and `$DEV_MANIFEST` to the public JSONL and trusted manifest for this comparison (`$DEV_DATA/dev.jsonl` and `$DEV_DATA/dev.manifest.jsonl` for the baseline). Select a new `$DEV_MATRIX` path under scratch for every track, panel and checkpoint. Save that path as `$BASE_DEV_MATRIX`, `$WARM_MATRIX` or the relevant exploration matrix; do not overwrite earlier arms.
 
-Omit `--execute` to inspect the plan without launching. Keep `eval-plan.json` (checkout, serving and generation settings, prompt digest and provenance), `eval_summary.json`, per-arm logs and seed trajectories. The dashboard reads the paired summary. Inspect valid matched cells, trap/twin deltas and `end_reasons` per arm/seed: final answer, token exhaustion, turn cap or invalid/error. Missing cells or unresolved infrastructure errors block selection. Run `dev_budget` only on a completed dev matrix: it reports the [preregistered decision](configs/budget-preregistration.yaml) without changing the contract. Incomplete trajectories cannot establish headroom. An approved cap change needs separate review before opening final; never apply this rule to final or fresh scores.
+Omit `--execute` to inspect the plan without launching. Keep `eval-plan.json` (checkout, serving and generation settings, prompt digest and provenance), `eval_summary.json`, per-arm logs and seed trajectories. The dashboard shows this paired summary as descriptive evidence only. Inspect valid matched cells, trap/twin deltas and `end_reasons` per arm/seed: final answer, token exhaustion, turn cap or invalid/error. Missing cells or unresolved infrastructure errors block selection. Run `dev_budget` only on a completed dev matrix: it reports the [preregistered decision](configs/budget-preregistration.yaml) without changing the contract. Incomplete trajectories cannot establish headroom. An approved cap change needs separate review before opening final; never apply this rule to final or fresh scores.
 
 ```bash
 HF_HUB_OFFLINE=1 python -m scripts.tread.export_checkpoint --track ft-gpt-oss --checkpoint "$OSS_TUNED_CKPT" --base "$FIT_BASE" --base-revision "$OSS_REV" --out "$HALO_SCRATCH/oss-export"
@@ -456,7 +456,12 @@ hf upload "$QWEN_REPO" "$QWEN_SELECTED_EXPORT" . --repo-type model
 hf upload "$EVAL_REPO" "$FINAL_PUBLIC" . --repo-type dataset
 hf upload "$OSS_TRAIN_REPO" "$OSS_TRAIN_PUBLIC" . --repo-type dataset
 hf upload "$QWEN_TRAIN_REPO" "$QWEN_TRAIN_PUBLIC" . --repo-type dataset
-python -m tread_quant.dashboard --runs "$HALO_SCRATCH/teacher" "$HALO_SCRATCH/oss-sft" "$HALO_SCRATCH/qwen-sft" "$OSS_SELECTED_RUN" "$QWEN_SELECTED_RUN" "$HALO_SCRATCH/oss-final-matrix" "$HALO_SCRATCH/qwen-final-matrix" --export "$HALO_SCRATCH/dashboard.html"
+```
+
+For a local snapshot, pass each track's final matrix directory, with its own `primary_analysis.json`. Select a directory to see its trained checkpoint versus both matched bases. The report must match the checkout's preregistration, scheduled item counts and any co-located matrix receipts. Incomplete observations never establish superiority. The curve baseline never changes this comparison. Omit `--export` to serve on loopback; add training run directories there to inspect their curves and saved completions without including those samples in the matrix-only snapshot.
+
+```bash
+python -m tread_quant.dashboard --runs "$HALO_SCRATCH/oss-final-matrix" "$HALO_SCRATCH/qwen-final-matrix" --export "$HALO_SCRATCH/dashboard.html"
 ```
 
 ### Offline manifest check
