@@ -18,7 +18,7 @@ rollout:
 promotion:
   minimum_gain: 0.05
   confirmation_pairs: 24
-  deadline: "2026-12-08T10:00:00+01:00"  # status.json: reinforcement-promotion-gate.date (10:00 CET).
+  deadline: "2026-12-10T10:00:00+01:00"  # status.json: reinforcement-promotion-gate.date (10:00 CET); amendment 2.
 retention:
   max_stratum_loss_pp: 5.0
   max_macro_loss_pp: 3.0
