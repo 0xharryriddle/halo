@@ -486,13 +486,14 @@ def main() -> None:
     try:
         commit, dirty = get_checkout_pin(ROOT, kwargs.pop("commit"), allow_dirty=kwargs.pop("allow_dirty"))
         job = build_spec(commit=commit, dirty=dirty, **kwargs)
-        if execute:
-            run_modal(job, root=ROOT, **spend)
-            return
-        if spend["pricing"] is not None or spend["max_usd"] is not None:
+        if execute or spend["pricing"] is not None or spend["max_usd"] is not None:
             job["spend_admission"] = _spend_admission(job, **spend)
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         parser.error(str(exc))
+    if execute:
+        job.pop("spend_admission")
+        run_modal(job, root=ROOT, **spend)
+        return
     print(
         json.dumps({**job, "cache_volume": spend["cache_volume"], "output_volume": spend["output_volume"]}, indent=2)
     )
