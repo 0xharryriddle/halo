@@ -5,8 +5,11 @@
 version: 1
 date: "2026-12-05"
 
-# RUNBOOK section 1 $DEV_PAIRS: worlds per eligible family, generated once, indices 0-23, no backfill. Covers the 48+24 warm-start/promotion and 24+48 merge blocks (144) with margin for drops.
-dev_pairs_per_family: 24
+dev_panels: dev-panels.yaml
+dev_panel_rule: >-
+  Generate each panel once into a separate empty directory before scoring any candidate.
+  Never shift its start or raise its extra-world cap. If admission misses any target at the cap,
+  skip the affected gate route and record that decision before scoring any candidate.
 
 # The only cost claim the writeup may make about the final matrix.
 efficiency_claim:

@@ -28,7 +28,7 @@ from scripts.tread.eval_matrix import option
 from tests.common.repo import REPO_ROOT
 from tests.cpu.config.test_examples_parse import parser_for
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
-from tread_quant import offline_rows, traces
+from tread_quant import generate, offline_rows, traces
 from tread_quant.budgets import load_budget_preregistration
 from tread_quant.families import FAMILIES
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, TreadQuantEnvironment
@@ -529,6 +529,8 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
     commands = list(_runbook_commands())
     assert len(commands) >= 61, "runbook command scan cannot be empty or skip major stages"
     trained, modules, tool_calls = set(), set(), set()
+    dev_plan = Path("tread_quant/configs/dev-panels.yaml")
+    dev_outputs = []
     for line, argv in commands:
         try:
             if argv[:3] == ["python", "-m", "torch.distributed.run"]:
@@ -555,7 +557,6 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                     assert Path(argv[1]).is_file()
                     module_name, args = ".".join(Path(argv[1]).with_suffix("").parts), argv[2:]
                 numeric = {
-                    "DEV_PAIRS": "2",
                     "TEACHER_ITEMS": "2",
                     "TEACHER_USD": "1",
                     "INPUT_PRICE": "2",
@@ -574,8 +575,13 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                 parsed = _parse_module(module, [numeric.get(arg.removeprefix("$"), arg) for arg in args], monkeypatch)
                 if module_name == "tread_quant.generate" and parsed.split == "final":
                     assert parsed.plan == Path("tread_quant/configs/final-split.yaml")
-                    assert parsed.admit and parsed.backend == "bwrap" and parsed.start == 0 and parsed.family is None
+                    assert parsed.admit and parsed.backend == "bwrap" and parsed.start in (None, 0)
+                    assert parsed.family is None and parsed.panel is None
                     module.load_final_split(parsed.plan)
+                elif module_name == "tread_quant.generate" and parsed.split == "dev":
+                    assert parsed.plan == dev_plan and parsed.admit and parsed.backend == "bwrap"
+                    assert parsed.start is None and parsed.family is None and not parsed.salt
+                    dev_outputs.append((parsed.panel, parsed.out))
                 modules.add(module_name)
             elif argv[0] == "bash":
                 assert Path(argv[1]).is_file()
@@ -598,6 +604,8 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                 pytest.fail(f"unrecognized command: {line}")
         except (AssertionError, SystemExit, ValueError) as exc:
             pytest.fail(f"{line}\n{exc}")
+    assert [panel for panel, _ in dev_outputs] == list(generate.load_dev_panels(dev_plan))
+    assert len({out for _, out in dev_outputs}) == len(dev_outputs)
     assert trained == {"sft.py", "grpo/environmental.py", "grpo/offline.py"}
     assert {"scripts.tread.export_checkpoint", "tread_quant.traces", "tread_quant.general.summary"} <= modules
     assert "scripts.tread.dev_budget" in modules

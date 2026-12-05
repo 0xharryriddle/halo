@@ -1,7 +1,7 @@
 """Generate public rows, the trusted manifest, and a summary of attempted and dropped worlds.
 
 With ``--admit``, a pair is kept only if both variants pass admission; all item checks go to
-``<split>.admission.jsonl``. For the locked final split, ``--plan`` specifies admitted-pair targets.
+``<split>.admission.jsonl``. Dev and final plans specify exact admitted-pair targets.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from typing import Any
 from ruamel.yaml import YAML, YAMLError
 
 from tread_quant.families import FAMILIES, get_family
-from tread_quant.items import CLEAN_TWIN, CONTRACT_VERSION, FINAL, SPLITS, TRAP, Item
+from tread_quant.items import CLEAN_TWIN, CONTRACT_VERSION, DEV, FINAL, SPLITS, TRAP, Item
 from tread_quant.sandbox import build_executor
 from tread_quant.selfcheck import admit
 from tread_quant.store import allowed, build_item, read_jsonl, write_jsonl
@@ -33,6 +33,13 @@ class FinalSplit:
     max_extra_worlds_per_family: int
 
 
+@dataclass(frozen=True)
+class DevPanel:
+    start: int
+    targets: dict[str, int]
+    max_extra_worlds_per_family: int
+
+
 def _require_keys(value: Any, expected: set[str], field: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"{field} must be a mapping")
@@ -42,22 +49,61 @@ def _require_keys(value: Any, expected: set[str], field: str) -> dict:
     return value
 
 
-def load_final_split(path: str | Path) -> FinalSplit:
-    """Load exact pair targets for the registry's protected and unprotected families."""
+def _load_plan_yaml(path: str | Path, label: str) -> Any:
     try:
-        raw = YAML(typ="safe").load(Path(path))
+        return YAML(typ="safe").load(Path(path))
     except YAMLError as exc:
-        raise ValueError(f"invalid final split YAML: {exc}") from exc
-    _require_keys(raw, {"eval-in", "eval-out", "max_extra_worlds_per_family"}, "final split plan")
-    extra = raw["max_extra_worlds_per_family"]
+        raise ValueError(f"invalid {label} YAML: {exc}") from exc
+
+
+def _require_extra_worlds(extra: Any) -> int:
     if type(extra) is not int or extra < 0:
         raise ValueError("max_extra_worlds_per_family must be a nonnegative integer")
-    for group, protected in (("eval-in", False), ("eval-out", True)):
-        expected = {name for name, family in FAMILIES.items() if family.protected == protected}
-        for name, target in _require_keys(raw[group], expected, group).items():
-            if type(target) is not int or target <= 0:
-                raise ValueError(f"{group}/{name} pair target must be a positive integer")
-    return FinalSplit(raw["eval-in"], raw["eval-out"], extra)
+    return extra
+
+
+def _require_targets(value: Any, field: str, *, protected: bool) -> dict[str, int]:
+    expected = {name for name, family in FAMILIES.items() if family.protected == protected}
+    targets = _require_keys(value, expected, field)
+    for name, target in targets.items():
+        if type(target) is not int or target <= 0:
+            raise ValueError(f"{field}/{name} pair target must be a positive integer")
+    return targets
+
+
+def load_final_split(path: str | Path) -> FinalSplit:
+    """Load exact pair targets for the registry's protected and unprotected families."""
+    raw = _require_keys(
+        _load_plan_yaml(path, "final split"), {"eval-in", "eval-out", "max_extra_worlds_per_family"}, "final split plan"
+    )
+    extra = _require_extra_worlds(raw["max_extra_worlds_per_family"])
+    eval_in = _require_targets(raw["eval-in"], "eval-in", protected=False)
+    eval_out = _require_targets(raw["eval-out"], "eval-out", protected=True)
+    return FinalSplit(eval_in, eval_out, extra)
+
+
+def load_dev_panels(path: str | Path) -> dict[str, DevPanel]:
+    """Load unprotected family targets and reject overlapping reservations, including backfill."""
+    raw = _load_plan_yaml(path, "dev panels")
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError("dev panel plan must be a nonempty mapping of panel names")
+    panels = {}
+    reserved_end = 0
+    for name, spec in raw.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError("dev panel names must be nonempty strings")
+        field = f"dev panel {name!r}"
+        spec = _require_keys(spec, {"start", "targets", "max_extra_worlds_per_family"}, field)
+        start = spec["start"]
+        if type(start) is not int or start < 0:
+            raise ValueError(f"{field}: start must be a nonnegative integer")
+        if start < reserved_end:
+            raise ValueError(f"{field}: start {start} overlaps a preceding reservation ending at {reserved_end}")
+        targets = _require_targets(spec["targets"], f"{field}/targets", protected=False)
+        extra = _require_extra_worlds(spec["max_extra_worlds_per_family"])
+        panels[name] = DevPanel(start, targets, extra)
+        reserved_end = start + max(targets.values()) + extra
+    return panels
 
 
 def _admit(args: tuple[str, str, int, str, str, str]) -> dict[str, Any]:
@@ -73,22 +119,44 @@ def generate(
     families: list[str] | None = None,
     *,
     plan: str | Path | None = None,
+    panel: str | None = None,
     salt: str = "",
-    start: int = 0,
+    start: int | None = None,
     run_admission: bool = False,
     jobs: int = 1,
     backend: str = "local",
 ) -> dict[str, Any]:
     if split not in SPLITS:
         raise ValueError(f"unknown split {split!r}; expected one of {SPLITS}")
+    if panel is not None and (split != DEV or plan is None):
+        raise ValueError("--panel requires --split dev --plan")
     composition = None
+    extra = 0
     if plan is not None:
-        if split != FINAL or not run_admission or pairs is not None or families is not None or salt or start < 0:
+        if split not in (DEV, FINAL) or not run_admission or pairs is not None or families is not None or salt or (
+            start is not None and start < 0
+        ):
+            required_split = FINAL if split == FINAL else "dev or final"
             raise ValueError(
-                "--plan requires --split final --admit and a nonnegative --start; no pairs, family or salt override"
+                f"--plan requires --split {required_split} --admit and a nonnegative --start; "
+                "no pairs, family or salt override"
             )
-        composition = load_final_split(plan)
-        targets = composition.eval_in | composition.eval_out
+        if split == FINAL:
+            final = load_final_split(plan)
+            targets = final.eval_in | final.eval_out
+            extra = final.max_extra_worlds_per_family
+            composition = {"eval-in": final.eval_in, "eval-out": final.eval_out, "max_extra_worlds_per_family": extra}
+        else:
+            if panel is None:
+                raise ValueError("--split dev --plan requires --panel")
+            panels = load_dev_panels(plan)
+            if panel not in panels:
+                raise ValueError(f"unknown dev panel {panel!r}; expected one of {list(panels)}")
+            dev = panels[panel]
+            if start is not None and start != dev.start:
+                raise ValueError(f"--start must match the reserved index {dev.start} for dev panel {panel!r}")
+            start, targets, extra = dev.start, dev.targets, dev.max_extra_worlds_per_family
+            composition = {"panel": panel, "targets": targets, "max_extra_worlds_per_family": extra}
     else:
         if pairs is None:
             raise ValueError("specify --pairs or --plan")
@@ -99,8 +167,8 @@ def generate(
                 f"{refused} are held out: they are built for the final and fresh splits only, not {split}"
             )
         targets = dict.fromkeys(names, pairs)
+    start = 0 if start is None else start
     next_index = dict.fromkeys(targets, start)
-    extra = composition.max_extra_worlds_per_family if composition else 0
     stop_index = {name: start + target + extra for name, target in targets.items()}
     counts: Counter[str] = Counter()
     kept_items: list[Item] = []
@@ -146,7 +214,7 @@ def generate(
                 else:
                     counts[name] += 1
                     kept_items.extend(items[key] for key in keys)
-            if composition is None:
+            if plan is None:
                 break
             for name, target in targets.items():
                 attempted = next_index[name] - start
@@ -179,11 +247,7 @@ def generate(
         "twin_duplicates_trap": sorted(duplicated),
     }
     if composition is not None:
-        summary["composition"] = {
-            "eval-in": composition.eval_in,
-            "eval-out": composition.eval_out,
-            "max_extra_worlds_per_family": extra,
-        }
+        summary["composition"] = composition
     (out / f"{split}.summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
     return summary
 
@@ -214,10 +278,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--split", required=True, choices=SPLITS)
     sizing = parser.add_mutually_exclusive_group(required=True)
     sizing.add_argument("--pairs", type=int, help="worlds per family; each gives a trap and a twin")
-    sizing.add_argument("--plan", type=Path, help="final split YAML with exact admitted-pair targets")
+    sizing.add_argument("--plan", type=Path, help="dev panels or final split YAML with exact admitted-pair targets")
     parser.add_argument("--family", action="append", help="family name; repeatable (default: all allowed)")
+    parser.add_argument("--panel", help="named dev panel in --plan")
     parser.add_argument("--salt", default="", help="required for the fresh split; never written to the output")
-    parser.add_argument("--start", type=int, default=0, help="first world index, to extend a split")
+    parser.add_argument("--start", type=int, help="first world index (default 0, or the dev panel's reserved start)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--admit", action="store_true", help="keep only worlds whose two variants pass admission")
     parser.add_argument("--jobs", type=int, default=1)
@@ -230,6 +295,7 @@ def main(argv: list[str] | None = None) -> int:
             args.pairs,
             args.family,
             plan=args.plan,
+            panel=args.panel,
             salt=args.salt,
             start=args.start,
             run_admission=args.admit,
