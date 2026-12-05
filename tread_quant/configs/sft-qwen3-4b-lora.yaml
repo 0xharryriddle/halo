@@ -36,6 +36,7 @@ packing: true  # Halo isolates packed documents on the dense Qwen3 path.
 
 # --- Training schedule ---
 per_device_train_batch_size: 1
+per_device_eval_batch_size: 1  # The default 8 packed 16k rows OOMs the eval loss on one GPU.
 gradient_accumulation_steps: 8
 num_train_epochs: 1.0
 seed: 42
