@@ -799,7 +799,8 @@ def test_modal_stages_importable_checkout_at_the_requested_commit(tmp_path, monk
             "-c",
             "from pathlib import Path; from scripts.tread import "
             "modal_app, launch_hf_online_grpo; assert modal_app.ROOT == Path.cwd(); "
-            "assert launch_hf_online_grpo.ROOT == Path.cwd()",
+            "assert launch_hf_online_grpo.ROOT == Path.cwd(); "
+            "from tread_quant.general.items import load_panel; assert len(load_panel('dev')) == 96",
         ],
         cwd=tmp_path,
         env={**os.environ, "PYTHONPATH": str(tmp_path)},

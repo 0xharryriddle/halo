@@ -140,7 +140,9 @@ def harmony_template_for_date(template: str, date: str) -> str:
     return template.replace(_HARMONY_DATE_EXPRESSION, json.dumps(date))
 
 
-def build_vllm_command(model: str, family: str, *, port: int, host: str, tp: int = 1, root: Path = ROOT) -> list[str]:
+def build_vllm_command(
+    model: str, family: str, *, port: int, host: str, tp: int = 1, root: Path = ROOT, served_name: str = SERVED_MODEL
+) -> list[str]:
     if family not in FAMILIES:
         raise ValueError(f"unknown model family: {family}")
     template = None
@@ -152,7 +154,7 @@ def build_vllm_command(model: str, family: str, *, port: int, host: str, tp: int
         model,
         *(["--revision", BASE_REVISIONS[model]] if model in BASE_REVISIONS else []),
         "--served-model-name",
-        SERVED_MODEL,
+        served_name,
         "--host",
         host,
         "--port",
@@ -219,6 +221,14 @@ def eval_env_kwargs(family: str, manifest: Path, sandbox: str) -> dict:
     return kwargs
 
 
+def eval_extra_body(family: str, seed: int) -> str:
+    extra_body: dict[str, int | list[int]] = {"seed": seed}
+    if family == "gpt-oss":
+        # The evaluator can run without model files (e.g. in a separate CPU image).
+        extra_body["stop_token_ids"] = [HARMONY_CALL_TOKEN_ID]
+    return json.dumps(extra_body)
+
+
 def build_eval_run(
     *,
     dataset: Path,
@@ -283,15 +293,11 @@ def build_eval_run(
     )
     if keep_reasoning:
         argv.append("--keep_reasoning")
-    extra_body: dict[str, int | list[int]] = {"seed": seed}
-    if family == "gpt-oss":
-        # The evaluator can run without model files (e.g. in a separate CPU image).
-        extra_body["stop_token_ids"] = [HARMONY_CALL_TOKEN_ID]
     return {
         "seed": seed,
         "trajectory": str(trajectory),
         "argv": argv,
-        "env": {EXTRA_BODY_VARIABLE: json.dumps(extra_body)},
+        "env": {EXTRA_BODY_VARIABLE: eval_extra_body(family, seed)},
     }
 
 
