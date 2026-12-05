@@ -1,0 +1,19 @@
+# Preregistration amendment 1, dated 2026-12-05, committed before any train, dev, final or fresh model outcome.
+# It fixes two choices the earlier preregistrations left open. primary-preregistration.yaml, final-split.yaml,
+# the calibration plan and the refresh, headroom and gates preregistrations are unchanged; nothing here may
+# alter the primary decision. Decision record: D-083 in tread/docs/18-decision-log.md.
+version: 1
+date: "2026-12-05"
+
+# RUNBOOK section 1 $DEV_PAIRS: worlds per eligible family, generated once, indices 0-23, no backfill. Covers the 48+24 warm-start/promotion and 24+48 merge blocks (144) with margin for drops.
+dev_pairs_per_family: 24
+
+# The only cost claim the writeup may make about the final matrix.
+efficiency_claim:
+  metric: attempted tool calls per scheduled eval-out trap item, averaged over seeds 0, 1, 2
+  comparator: raw-base              # the organizer measures base versus submitted model
+  interval: stratified cluster percentile bootstrap of per-item seed-averaged differences, with the
+            alpha, draws, seed and item-weighted family shares of primary-preregistration.yaml
+  claim_if: the interval lies entirely below zero and the primary decision is superior
+  otherwise: report every cost metric as descriptive only (generated tokens, p50/p95 episode latency,
+             calls and tokens per oracle-correct item), with no lower-cost claim

@@ -34,7 +34,7 @@ python -m tread_quant.coverage --out "$HALO_SCRATCH/calibration/coverage.json"
 
 ## 1. Train worlds, reference traces and licensed replay
 
-After calibration and data approval, generate public rows with their trusted manifests. `$DEV_DATA` is a separate dev output directory; `$DEV_PAIRS` is the number of world pairs **per eligible family**, not the total panel size. Use empty destinations or new splits, admit both variants together, and keep the checkout-relative data path on scratch. Never use an old holdout manifest that did not bind the prediction inputs.
+After calibration and data approval, generate public rows with their trusted manifests. `$DEV_DATA` is a separate dev output directory; `$DEV_PAIRS` is the number of world pairs **per eligible family**, not the total panel size; [amendment 1](configs/amendment-2026-12-05.yaml) fixes it at 24. Use empty destinations or new splits, admit both variants together, and keep the checkout-relative data path on scratch. Never use an old holdout manifest that did not bind the prediction inputs.
 
 ```bash
 python -m tread_quant.generate --split train --pairs 40 --out data/tread_quant --admit --jobs 8 --backend bwrap
