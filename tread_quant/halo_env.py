@@ -56,6 +56,14 @@ _ACTIVE_SESSION: ContextVar = ContextVar("tread_quant_active_session", default=N
 
 _DEFAULT_MAX_TURNS = 6
 _DEFAULT_MAX_TOOL_CALLS_PER_TURN = 1
+# One tool reply, in characters. Digit-dense CSV costs about one Qwen token per character, and the serving window is
+# 12288 tokens, of which the prompt takes up to ~2.5k and the episode's generations up to 4608: Halo's default 16384
+# chars was one reply bigger than the whole window. 2048 leaves room for several data reads in one episode.
+_DEFAULT_MAX_OBSERVATION_CHARS = 2048
+_OMITTED = (
+    "\n…[{dropped} of {total} chars omitted. Read the rest in slices: run_bash_command with `sed -n 41,80p FILE` or "
+    "`tail -n 40 FILE`, or run_python on the file.]\n"
+)
 
 
 def _format_task_limits(max_turns: int, max_tool_calls_per_turn: int) -> str:
@@ -204,6 +212,7 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         self._trajectory_lock = Lock()
 
         kwargs.setdefault("max_tool_calls_per_turn", self.DEFAULT_MAX_TOOL_CALLS_PER_TURN)
+        kwargs.setdefault("max_observation_chars", _DEFAULT_MAX_OBSERVATION_CHARS)
         super().__init__(tool_registry=build_tools(code_timeout), **kwargs)
         assert self.max_tool_calls_per_turn is not None
         actual_limit = _format_task_limits(self.max_turns, self.max_tool_calls_per_turn)
@@ -215,6 +224,21 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
             )
         else:
             self.system_prompt = f"{prompt}\n\n{actual_limit}"
+
+    def _truncate_observation(self, content: str, limit: int | None = None) -> str:
+        """Keeps the head and the tail (a file's first rows, a traceback's last line) and says how to read the rest."""
+        limit = self.max_observation_chars if limit is None else limit
+        if not limit or len(content) <= limit:
+            return content
+        notice = _OMITTED.format(dropped=len(content), total=len(content))  # widest digits: the reply stays <= limit
+        keep = max(limit - len(notice), 0)
+        tail = keep // 3
+        dropped = len(content) - keep
+        return (
+            content[: keep - tail]
+            + _OMITTED.format(dropped=dropped, total=len(content))
+            + content[len(content) - tail :]
+        )
 
     def _load_manifest(self, manifest: str | list[str]) -> Manifest:
         if isinstance(manifest, str):

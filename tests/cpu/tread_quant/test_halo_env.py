@@ -2,6 +2,7 @@
 by the grader, and only a solution that passes every probe with an exact claim earns the objective."""
 
 import json
+import re
 from contextlib import closing
 from itertools import count
 
@@ -375,6 +376,27 @@ def test_oracle_predict_uses_committed_bytes_not_a_replacement_fit():
     )
     assert verdict.status("contract") == "pass"  # canonical prediction received the exact seal
     assert verdict.status("determinism") == "fail" and verdict.reward == 0  # fresh fit emitted different bytes
+
+
+def test_a_large_file_read_is_capped_with_its_head_tail_and_a_paging_notice(split):
+    manifest, _, rows = split
+    row = rows["trap"]
+    text = (
+        "date,A,B\n" + "".join(f"2016-01-{i % 28 + 1:02d},{i}.123456,{i}.654321\n" for i in range(5000)) + "last,row\n"
+    )
+    with closing(_env(manifest)) as env:
+        ids, _ = env.reset([row["prompt"]], [{"item_id": row["item_id"]}])
+        env.step(ids, [""], [_call("write_file", path="data/big.csv", content=text)])
+        reply = env.step(ids, [""], [_call("read_file", path="data/big.csv")])[0].observation[-1]["content"]
+        env.step(ids, [""], [_call("write_file", path="small.txt", content="tiny")])
+        small = env.step(ids, [""], [_call("read_file", path="small.txt")])[0].observation[-1]["content"]
+        env.cleanup(ids)
+    assert small == "tiny"
+    assert len(reply) <= env.max_observation_chars == 2048
+    head, notice, tail = re.fullmatch(r"(.*?)(\n…\[.*?\]\n)(.*)", reply, re.DOTALL).groups()
+    assert text.startswith(head) and text.endswith(tail) and tail.endswith("last,row\n")
+    assert f"[{len(text) - len(head) - len(tail)} of {len(text)} chars omitted" in notice
+    assert "sed -n" in notice and "run_python" in notice
 
 
 if __name__ == "__main__":
