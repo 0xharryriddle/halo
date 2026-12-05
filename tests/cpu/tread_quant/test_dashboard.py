@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import html
 import json
 import os
 import re
@@ -14,10 +15,297 @@ from threading import Thread
 
 import pytest
 
+from scripts.tread.eval_matrix import METHODOLOGY_SHA256
 from tread_quant.dashboard import collect
 from tread_quant.dashboard import server as dashboard_server
 
 FIXTURES = Path(__file__).with_name("fixtures_dashboard")
+PUBLIC_CONFIGS = Path(collect.__file__).parents[1] / "configs"
+
+
+def _toy_counts(items, pass_percent, *, missing=0):
+    scheduled = 3 * items
+    eligible = scheduled - missing
+    passes = eligible * pass_percent // 100
+    return {
+        "scheduled": scheduled,
+        "eligible": eligible,
+        "missing": missing,
+        "infra_invalid": 0,
+        "passes": passes,
+        "misses": eligible - passes,
+        "research_correct_percent": 100 * passes / scheduled if not missing else None,
+    }
+
+
+def _toy_matrix(root, family, case, *, primary_items=90, pooled_items=306):
+    """Fabricated aggregate reports only. Never generate items, trajectories or model results."""
+    root.mkdir()
+    base, trained = f"fixture/{family}-base", f"fixture/{root.name}-checkpoint"
+    arms = [
+        {"name": "raw-base", "model": base, "prompt_sha256": None},
+        {"name": "prompted-base", "model": base, "prompt_sha256": METHODOLOGY_SHA256},
+        {"name": "trained", "model": trained, "prompt_sha256": None},
+    ]
+    schedule = {"arms": arms, "split": "final", "seeds": [0, 1, 2]}
+    plan = {**schedule, "schema": "tread-eval-run/1", "family": family, "env": {"private": "TOY-PLAN-CANARY"}}
+    summary = {
+        **schedule,
+        "schema": "tread-eval-summary/1",
+        "created_utc": "synthetic fixture",
+        "families": ["toy"],
+        "cells": [
+            {
+                "arm": "trained",
+                "family": "toy",
+                "variant": "trap",
+                "seed": None,
+                "n_valid": 8,
+                "n_pass": 6,
+                "n_infra_invalid": 0,
+                "rate": 0.75,
+            }
+        ],
+        "paired": [],
+        "end_reasons": [],
+    }
+    receipts = {}
+    for filename, artifact in (("eval-plan.json", plan), ("eval_summary.json", summary)):
+        data = json.dumps(artifact).encode()
+        (root / filename).write_bytes(data)
+        receipts[filename] = hashlib.sha256(data).hexdigest()
+    if case == "missing":
+        return
+
+    def counts(items):
+        raw_rate = 60 if case in ("not_shown", "invalid") else 40
+        return {
+            arm["name"]: _toy_counts(items, rate, missing=int(case == "incomplete" and arm["name"] == "prompted-base"))
+            for arm, rate in zip(arms, (raw_rate, 50, 60), strict=True)
+        }
+
+    primary = {
+        "scheduled_items": primary_items,
+        "manifest_items": primary_items,
+        "arms": counts(primary_items),
+        "contrasts": {},
+        "cohort": "eval-out",
+        "variant": "trap",
+        "decision_weighting": "item_weighted",
+        "superiority_boundary_pp": 0,
+    }
+    pooled = {"scheduled_items": pooled_items, "manifest_items": pooled_items, "arms": counts(pooled_items)}
+    for name, effect, ci in (("raw-base", 20, [1.25, 50]), ("prompted-base", 10, [0.125, 25])):
+        if case in ("not_shown", "invalid"):
+            effect, ci = (0, [-8, 8]) if name == "raw-base" else (10, [0, 25])
+        partial = case == "incomplete" and name == "prompted-base"
+        estimate = {"effect_pp": None if partial else effect, "ci95_pp": None if partial else ci}
+        primary["contrasts"][name] = {
+            "status": "incomplete" if partial else "complete",
+            "interpretation": "incomplete" if partial else "positive" if ci[0] > 0 else "inconclusive",
+            "eligible_items": primary_items - int(partial),
+            "eligible_item_seeds": 3 * primary_items - int(partial),
+            "item_weighted": estimate,
+            "equal_family": estimate.copy(),
+        }
+    report = {
+        **schedule,
+        "schema": "tread-primary-analysis/1",
+        "endpoint": "research_correct",
+        "preregistration_sha256": hashlib.sha256(
+            (PUBLIC_CONFIGS / "primary-preregistration.yaml").read_bytes()
+        ).hexdigest(),
+        "final_split_sha256": hashlib.sha256((PUBLIC_CONFIGS / "final-split.yaml").read_bytes()).hexdigest(),
+        "decision": "superior" if case == "invalid" else case,
+        "primary": primary,
+        "secondary": {"pooled": pooled},
+        "inputs": {
+            "matrix_receipts": receipts,
+            "trajectories": [{"missing_item_ids": ["TOY-ITEM-CANARY"] if case == "incomplete" else []}],
+        },
+    }
+    (root / "primary_analysis.json").write_text(json.dumps(report), encoding="utf-8")
+    return report
+
+
+def test_primary_receipts_bind_model_identity_without_directory_inference(tmp_path):
+    root = tmp_path / "TOY-ft-hf"
+    _toy_matrix(root, "gpt-oss", "superior")
+    headline = collect.collect_run(root)["primary"]
+    assert headline == {
+        "decision": "superior",
+        "track": "ft-gpt-oss",
+        "trained": "fixture/TOY-ft-hf-checkpoint",
+        "base": "fixture/gpt-oss-base",
+        "contrasts": {
+            "raw-base": {"effect_pp": 20, "ci95_pp": [1.25, 50]},
+            "prompted-base": {"effect_pp": 10, "ci95_pp": [0.125, 25]},
+        },
+    }
+    plan = root / "eval-plan.json"
+    original = plan.read_bytes()
+    plan.unlink()
+    assert collect.collect_run(root)["primary"] == {**headline, "track": None}
+    plan.write_bytes(original.replace(b'"family": "gpt-oss"', b'"family": "qwen"'))
+    assert collect.collect_run(root)["primary"]["decision"] == "invalid"
+    plan.write_bytes(original)
+    with (root / "eval_summary.json").open("ab") as stream:
+        stream.write(b"\n")
+    assert collect.collect_run(root)["primary"]["decision"] == "invalid"
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("schema",), "other/1"),
+        (("split",), "dev"),
+        (("primary", "decision_weighting"), "equal_family"),
+        (("primary", "variant"), "twin"),
+        (("primary", "contrasts", "raw-base", "interpretation"), "adverse"),
+        (("primary", "contrasts", "raw-base", "item_weighted", "effect_pp"), float("nan")),
+        (("primary", "contrasts", "raw-base", "item_weighted", "ci95_pp"), [4, 2]),
+        (("primary", "contrasts", "raw-base", "item_weighted", "ci95_pp"), [20, 20]),
+        (("primary", "contrasts", "raw-base", "item_weighted", "ci95_pp"), [True, 2]),
+        (("primary", "contrasts", "raw-base", "status"), "incomplete"),
+        (("primary", "contrasts", "raw-base", "eligible_items"), 89),
+        (("secondary", "pooled", "arms", "trained", "eligible"), 917),
+        (("secondary", "pooled", "arms", "trained", "infra_invalid"), 1),
+        (("primary", "arms", "raw-base", "missing"), 1),
+        (("secondary", "pooled", "arms", "raw-base", "passes"), 0),
+        (("primary", "arms", "trained", "misses"), 0),
+        (("arms", 1, "model"), "fixture/other"),
+    ],
+)
+def test_inconsistent_primary_never_reports_a_gain(tmp_path, path, value):
+    root = tmp_path / "TOY-invalid"
+    report = _toy_matrix(root, "qwen", "superior")
+    field = report
+    for key in path[:-1]:
+        field = field[key]
+    field[path[-1]] = value
+    (root / "primary_analysis.json").write_text(json.dumps(report), encoding="utf-8")
+    assert collect.collect_run(root)["primary"]["decision"] == "invalid"
+
+
+@pytest.mark.parametrize("field", ["preregistration_sha256", "final_split_sha256"])
+@pytest.mark.parametrize("remove", [True, False], ids=["absent", "stale"])
+def test_primary_requires_both_public_design_pins(tmp_path, field, remove):
+    root = tmp_path / "TOY-stale"
+    report = _toy_matrix(root, "qwen", "superior")
+    if remove:
+        del report[field]
+    else:
+        report[field] = "0" * 64
+    (root / "primary_analysis.json").write_text(json.dumps(report))
+    assert collect.collect_run(root)["primary"] == {"decision": "invalid"}
+
+
+def test_matching_file_hashes_do_not_replace_the_registration_split_binding(tmp_path, monkeypatch):
+    root = tmp_path / "TOY-unbound-split"
+    report = _toy_matrix(root, "qwen", "superior")
+    configs = tmp_path / "toy-configs"
+    configs.mkdir()
+    split = (PUBLIC_CONFIGS / "final-split.yaml").read_bytes() + b"\n# Toy checkout\n"
+    (configs / "final-split.yaml").write_bytes(split)
+    shutil.copyfile(PUBLIC_CONFIGS / "primary-preregistration.yaml", configs / "primary-preregistration.yaml")
+    report["final_split_sha256"] = hashlib.sha256(split).hexdigest()
+    (root / "primary_analysis.json").write_text(json.dumps(report))
+    monkeypatch.setattr(collect, "_CONFIGS", configs)
+    assert collect.collect_run(root)["primary"] == {"decision": "invalid"}
+
+
+@pytest.mark.parametrize(("traps", "pooled"), [(10, 306), (90, 300), (10, 20)])
+def test_complete_but_smaller_schedule_is_not_the_registered_final(tmp_path, traps, pooled):
+    root = tmp_path / "TOY-smaller-design"
+    _toy_matrix(root, "gpt-oss", "superior", primary_items=traps, pooled_items=pooled)
+    assert collect.collect_run(root)["primary"] == {"decision": "invalid"}
+
+
+@pytest.mark.parametrize("present", [0, 1])
+def test_short_observed_manifest_keeps_registered_schedule_incomplete(tmp_path, present):
+    root = tmp_path / "TOY-short-manifest"
+    report = _toy_matrix(root, "qwen", "incomplete")
+    for endpoint in (report["primary"], report["secondary"]["pooled"]):
+        scheduled = endpoint["scheduled_items"]
+        endpoint["manifest_items"] = present
+        endpoint["arms"] = {
+            arm: _toy_counts(scheduled, 0, missing=3 * (scheduled - present)) for arm in endpoint["arms"]
+        }
+    for contrast in report["primary"]["contrasts"].values():
+        contrast.update(
+            status="incomplete",
+            interpretation="incomplete",
+            eligible_items=present,
+            eligible_item_seeds=3 * present,
+            item_weighted={"effect_pp": None, "ci95_pp": None},
+            equal_family={"effect_pp": None, "ci95_pp": None},
+        )
+    (root / "primary_analysis.json").write_text(json.dumps(report))
+    primary = collect.collect_run(root)["primary"]
+    assert primary["decision"] == "incomplete"
+    assert all(row == {"effect_pp": None, "ci95_pp": None} for row in primary["contrasts"].values())
+
+
+def test_compact_bound_summary_and_unbound_plan_have_distinct_roles(tmp_path):
+    root = tmp_path / "TOY-ft-gpt-oss"
+    report = _toy_matrix(root, "qwen", "superior")
+    summary_path = root / "eval_summary.json"
+    raw = json.loads(summary_path.read_bytes())
+    compact = json.dumps({key: raw[key] for key in ("schema", "split", "arms", "seeds")}).encode()
+    summary_path.write_bytes(compact)
+    report["inputs"]["matrix_receipts"] = {"eval_summary.json": hashlib.sha256(compact).hexdigest()}
+    (root / "primary_analysis.json").write_text(json.dumps(report))
+    result = collect.collect_run(root)
+    assert result["primary"]["decision"] == "superior" and result["primary"]["track"] is None
+    assert result["eval"] is None
+    (root / "eval-plan.json").write_text(
+        json.dumps(
+            {
+                "schema": "tread-eval-run/1",
+                "family": "qwen",
+                "track": "ft-hf",
+                "split": "fresh",
+                "seeds": [0],
+                "arm_receipts": {"model": {}},
+            }
+        )
+    )
+    assert collect.collect_run(root)["primary"] == {"decision": "invalid"}
+
+
+def test_unreferenced_summary_cannot_contradict_the_primary_checkpoint(tmp_path):
+    root = tmp_path / "TOY-other-checkpoint"
+    report = _toy_matrix(root, "gpt-oss", "superior")
+    del report["inputs"]["matrix_receipts"]["eval_summary.json"]
+    (root / "primary_analysis.json").write_text(json.dumps(report))
+    summary = root / "eval_summary.json"
+    data = json.loads(summary.read_bytes())
+    data["arms"][2]["model"] = "fixture/another-candidate"
+    summary.write_text(json.dumps(data))
+    assert collect.collect_run(root)["primary"] == {"decision": "invalid"}
+
+
+def test_incomplete_matrix_can_have_two_complete_positive_primary_contrasts(tmp_path):
+    root = tmp_path / "TOY-partial-twins"
+    report = _toy_matrix(root, "qwen", "superior")
+    report["decision"] = "incomplete"
+    report["secondary"]["pooled"]["arms"]["trained"] = _toy_counts(306, 60, missing=1)
+    (root / "primary_analysis.json").write_text(json.dumps(report), encoding="utf-8")
+    result = collect.collect_run(root)["primary"]
+    assert result["decision"] == "incomplete"
+    assert result["contrasts"]["prompted-base"] == {"effect_pp": 10, "ci95_pp": [0.125, 25]}
+
+
+def test_primary_report_malformed_or_linked_from_another_run_is_not_evidence(tmp_path):
+    own, other = tmp_path / "TOY-selected", tmp_path / "TOY-other"
+    own.mkdir()
+    _toy_matrix(other, "qwen", "superior")
+    path = own / "primary_analysis.json"
+    path.symlink_to(other / path.name)
+    assert collect.collect_run(own)["primary"] == {"decision": "invalid"}
+    path.unlink()
+    path.write_text('{"schema":', encoding="utf-8")
+    assert collect.collect_run(own)["primary"] == {"decision": "invalid"}
 
 
 def test_collect_full_run():
@@ -310,6 +598,101 @@ window.addEventListener('load', () => {
     reward = re.search(r"<figcaption>Reward</figcaption>(.*?)</figure>", html, re.S)
     assert reward and ">Total reward<" in reward[1]
     assert len(re.findall(r'<path[^>]+class="run-ink trace"', reward[1])) == 1
+
+
+def test_toy_primary_headlines_switch_with_the_selected_run(tmp_path):
+    chrome = shutil.which("google-chrome")
+    if chrome is None:
+        return pytest.skip("Chrome is not installed")
+    cases = ["superior", "not_shown", "incomplete", "missing", "invalid"]
+    runs = []
+    for case in cases:
+        for family in ("gpt-oss", "qwen"):
+            root = tmp_path / f"TOY-{len(runs)}-{case}"
+            _toy_matrix(root, family, case)
+            (root / "trainer_state.json").write_text('{"log_history":[{"step":1,"loss":0.5}]}', encoding="utf-8")
+            runs.append(root)
+    snapshot = tmp_path / "toy-dashboard.html"
+    subprocess.run([sys.executable, "-m", "tread_quant.dashboard", "--runs", *runs, "--export", snapshot], check=True)
+    page = snapshot.read_text(encoding="utf-8")
+    assert "TOY-ITEM-CANARY" not in page and "TOY-PLAN-CANARY" not in page
+    interaction = """
+window.addEventListener('load', async () => {
+  const buttons = document.querySelectorAll('#runs button'), seen = [];
+  for (let id = 0; id < buttons.length; id++) {
+    buttons[id].click();
+    const cleared = id === 0 || !document.querySelector('#run-data section.panel');
+    const baseline = document.getElementById('compare');
+    baseline.value = id === 0 ? '1' : '0';
+    baseline.dispatchEvent(new Event('change'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const panels = document.querySelectorAll('#run-data section.panel');
+    seen.push({cleared, baseline: document.querySelector('.training-header .section-note')?.textContent,
+      heading: document.getElementById('run-heading').textContent, primary: panels[0].innerText,
+      rows: [...panels[0].querySelectorAll('tbody tr')].map(r => [...r.cells].map(c => c.textContent)),
+      pooled: [...panels].find(p => p.querySelector('h3').innerText.includes('Descriptive'))?.innerText});
+  }
+  document.body.dataset.observed = JSON.stringify(seen);
+});
+"""
+    digest = base64.b64encode(hashlib.sha256(interaction.encode()).digest()).decode()
+    probe = tmp_path / "probe.html"
+    probe.write_text(
+        page.replace("script-src ", f"script-src 'sha256-{digest}' ", 1).replace(
+            "</body>", f"<script>{interaction}</script></body>"
+        ),
+        encoding="utf-8",
+    )
+    dom = subprocess.check_output(
+        [
+            chrome,
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--disable-background-networking",
+            "--no-first-run",
+            "--host-resolver-rules=MAP * ~NOTFOUND",
+            f"--user-data-dir={tmp_path / 'chrome'}",
+            "--virtual-time-budget=1500",
+            "--dump-dom",
+            probe.as_uri(),
+        ],
+        text=True,
+        stderr=subprocess.PIPE,
+        timeout=30,
+    )
+    seen = json.loads(html.unescape(re.search(r'data-observed="([^"]+)"', dom)[1]))
+    labels = [
+        "Superiority demonstrated",
+        "Superiority not demonstrated",
+        "Insufficient data",
+        "No primary analysis",
+        "Invalid primary analysis",
+    ]
+    for i, result in enumerate(seen):
+        headline, case = result["primary"], i // 2
+        assert result["heading"] == runs[i].name and labels[case] in headline
+        assert result["cleared"] and runs[1 if i == 0 else 0].name in result["baseline"]
+        assert "75.0%" in result["pooled"]
+        if cases[case] in ("missing", "invalid"):
+            assert not result["rows"] and "checkpoint" not in headline
+        else:
+            family, track = ("gpt-oss", "ft-gpt-oss") if i % 2 == 0 else ("qwen", "ft-hf")
+            assert f"fixture/{runs[i].name}-checkpoint" in headline and f"fixture/{family}-base" in headline
+            assert (
+                track in headline and "research_correct" in headline and "eval-out" in headline and "trap" in headline
+            )
+            assert all(other.name + "-checkpoint" not in headline for other in runs if other != runs[i])
+            expected = [
+                ["trained − raw-base", "+20", "[+1.25, +50]"],
+                ["trained − prompted-base", "+10", "[+0.125, +25]"],
+            ]
+            if cases[case] == "not_shown":
+                expected = [["trained − raw-base", "0", "[-8, +8]"], ["trained − prompted-base", "+10", "[0, +25]"]]
+            elif cases[case] == "incomplete":
+                expected[1][1:] = ["Not available", "Not available"]
+            assert result["rows"] == expected
+    assert len(seen) == len(runs)
 
 
 if __name__ == "__main__":

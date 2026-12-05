@@ -7,6 +7,7 @@ from collections.abc import Iterable
 import pytest
 
 from tread_quant import evalsum
+from tread_quant.dashboard.collect import collect_run
 
 
 def _write_jsonl(path, rows: Iterable[dict]):
@@ -113,6 +114,22 @@ def test_summary_cells_use_sampling_seeds_and_exclude_infra(panel):
         "ci_hi": None,
         "n_pairs": 0,
     }
+
+
+def test_dashboard_reads_current_descriptive_summary(panel, tmp_path):
+    manifest, arms, files = panel  # Fabricated dev records; no model or held-out items.
+    summary = evalsum.summarize(files, arms=arms, split="dev", seeds=(0, 1), manifests=[manifest], bootstrap_draws=2)
+    evalsum.save_summary(tmp_path / "eval_summary.json", summary)
+    run = collect_run(tmp_path)
+    assert run["eval"] is not None
+    assert run["primary"]["decision"] == "missing"
+    assert "end_reasons" not in run["eval"]
+    assert run["eval"]["arms"] == [{"name": "raw", "model": "base"}, {"name": "trained", "model": "candidate"}]
+    cell = next(c for c in run["eval"]["cells"] if (c["arm"], c["variant"], c["seed"]) == ("trained", "trap", None))
+    assert cell["rate"] == 0.6 and "n_pass" not in cell
+    summary["end_reasons"][0]["unexpected"] = "TOY-private"
+    evalsum.save_summary(tmp_path / "eval_summary.json", summary)
+    assert collect_run(tmp_path)["eval"] is None
 
 
 def test_paired_interval_replays_bootstrap_draws_over_whole_worlds(panel):
