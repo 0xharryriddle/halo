@@ -393,6 +393,13 @@ HALO_EVAL_EXTRA_BODY="$PANEL_EXTRA_BODY" python scripts/environments/inference/e
 python -m tread_quant.general.summary --set "$PANEL" --baseline "$PANEL_BASE_TRACE" --candidate "$PANEL_TUNED_TRACE" --out "$PANEL_SUMMARY"
 ```
 
+**Modal dev retention (Qwen or GPT-OSS, `dev` only).** `modal_app eval --general` serves one arm on the eval route (same vLLM recipe, `modal-eval` pricing record, `--max-usd` admission) and scores the public general dev panel once, seed 1729, greedy, with Modal Sandbox grading (`grader_backend: halo:modal`). It takes no dataset, manifest, prompt or split, and the staged checkout never contains the sealed `locked` panel; `locked` has no Modal route. The server answers to the checkpoint name itself, so each trajectory's model is exactly the `--model` given (staged base snapshot path or the `/outputs/<run>/model` export). For Qwen the staged BF16 base snapshot is the same-precision baseline. For GPT-OSS the baseline must be the pinned BF16 base on a mounted volume, never the staged MXFP4 `openai/gpt-oss-20b` snapshot. Run it once per arm with the identical GPU and family, same checkout, distinct `--output-name`s, then download `launch.json`, `arm.json` and `general-seed-1729.jsonl` from each run and summarize the pair locally. The summary's baseline model is what `--retention-base-model` (or the raw dev arm's model) must name, and its candidate must be the gate's trained model.
+
+```bash
+python -m scripts.tread.modal_app eval --general --gpu H100 --family qwen --model "$PANEL_MODEL" --output-name "$PANEL_RUN" --workspace "$WORKSPACE" --vllm-secret "$VLLM_SECRET" --timeout 3600 --max-usd "$MAX_USD" --pricing "$EVAL_PRICING" --execute
+python -m tread_quant.general.summary --set dev --baseline "$PANEL_BASE_DIR/general-seed-1729.jsonl" --candidate "$PANEL_TUNED_DIR/general-seed-1729.jsonl" --out "$PANEL_SUMMARY"
+```
+
 ### Before opening final: optional BF16 repair
 
 Default to the unblended export (alpha 1). Only an owner-approved *numerical* dev retention breach allows interpolation; never interpolate around a critical sandbox, protocol or format failure, or use locked results to choose alpha. Pin the same-precision BF16 base, not the MXFP4 checkpoint or an adapter. Give the gate the existing `general_summary.json` whose compared model names identify those exact local checkpoints. Prepare scratch space for three blend checkpoints and one temporary endpoint. `run.json` records the source, endpoint and blend file digests; the endpoint checks do not leave duplicate checkpoints behind.

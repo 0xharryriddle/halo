@@ -191,6 +191,78 @@ def test_modal_eval_separates_engine_and_evaluator():
     assert job["output"] == "/outputs/test"
 
 
+def test_modal_general_retention_serves_one_named_arm_over_the_dev_panel_only(tmp_path, monkeypatch):
+    model = tmp_path / "export"
+    model.mkdir()
+    (model / "config.json").write_text("{}")
+    options = {"gpu": "H100", "commit": PIN, "output_name": "gen", "family": "qwen", "vllm_secret": "tread-vllm"}
+    job = modal_app.build_spec("eval", model=str(model), general=True, **options)
+    assert (job["dataset"], job["split"], job["seeds"], job["manifest"]) == (
+        "tread_quant/general/data/dev.jsonl",
+        "dev",
+        [1729],
+        None,
+    )
+    # The summary names each arm by the model the evaluator requested, so the server must answer to the checkpoint.
+    assert eval_matrix.option(job["server_argv"], "--served-model-name") == str(model)
+    assert modal_app.eval_launch_binding(job)["served_model"] == str(model)
+    for fault in (
+        {"dataset": "tread_quant/general/data/locked.jsonl"},
+        {"manifest": "/outputs/items.jsonl"},
+        {"prompt": "tread_quant/prompts/methodology.txt"},
+        {"keep_reasoning": True},
+        {"split": "final"},
+    ):
+        with pytest.raises(ValueError, match="general"):
+            modal_app.build_spec("eval", model=str(model), general=True, **options, **fault)
+    for tampered in ({"dataset": "tread_quant/general/data/locked.jsonl"}, {"split": "final"}, {"seeds": [0]}):
+        with pytest.raises(ValueError, match="evaluation launch"):
+            modal_app.eval_launch_binding({**job, **tampered})
+
+    commands = []
+    (output := tmp_path / "out").mkdir()
+    (output / "launch.json").write_text("{}")
+
+    def evaluator(argv, *, env, check):
+        commands.append((argv, env))
+        Path(argv[argv.index("--save_trajectories") + 1]).write_text("trajectory\n")
+
+    monkeypatch.setattr(modal_app.subprocess, "run", evaluator)
+    modal_app._run_general(job, "https://engine", output)
+    ((argv, env),) = commands
+    option = lambda name: argv[argv.index(name) + 1]  # noqa: E731
+    assert (option("--env_type"), option("--split"), option("--model")) == ("tread_general", "dev", str(model))
+    assert json.loads(option("--env_kwargs")) == {"panel_set": "dev", "seed": 1729, "grader_backend": "halo:modal"}
+    assert (option("--dataset"), option("--base_url"), option("--max_turns")) == (
+        "tread_quant/general/data/dev.jsonl",
+        "https://engine/v1",
+        "10",
+    )
+    assert [float(option(f"--{k}")) for k in ("temperature", "top_p", "max_tokens")] == [0, 1, 8192]
+    assert json.loads(env["HALO_EVAL_EXTRA_BODY"]) == {"seed": 1729}
+    assert not any("locked" in arg for arg in argv)
+    arm = json.loads((output / "arm.json").read_text())
+    assert arm["schema"] == modal_app.GENERAL_ARM_SCHEMA != modal_app.ARM_SCHEMA
+    assert arm["checkpoint_pin"].startswith("tree-sha256:") and arm["seeds"] == [1729]
+    assert arm["trajectories"] == {"1729": hashlib.sha256(b"trajectory\n").hexdigest()}
+
+
+def test_modal_general_preview_is_admitted_on_the_eval_route(offline_launcher, monkeypatch, capsys):
+    price = offline_launcher.with_name("pricing.json")
+    price.write_text(json.dumps(_pricing("modal-eval")))
+    args = [
+        *("eval", "--gpu", "B200", "--output-name", "gen", "--timeout", "3600", "--workspace", "research"),
+        *("--general", "--family", "qwen", "--vllm-secret", "tread-vllm", "--model", "/outputs/export/model"),
+    ]
+    _run_launcher(monkeypatch, modal_app, args, "--max-usd", "16", "--pricing", str(price))
+    job = json.loads(capsys.readouterr().out)
+    assert job["panel"] == "general" and job["gpu"] == "B200"
+    assert {name: Decimal(cost) for name, cost in job["spend_admission"]["allocations_usd"].items()} == {
+        "server": Decimal("7.5"),  # (3600 s run + 900 s startup) at $6/h
+        "evaluator": Decimal("2"),  # 3600 s at $2/h
+    }
+
+
 @pytest.mark.parametrize(
     "family,model,trainer_gpus,servers",
     [
