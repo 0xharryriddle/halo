@@ -1,7 +1,7 @@
-"""Preview with `python -m scripts.tread.modal_app --help`; add --execute for eval, sft or offline-grpo on Modal.
+"""Preview eval, SFT or offline GRPO without Modal; --execute requires scoped pricing and a gross USD cap.
 Use Modal Image Builder 2025.06+; authenticate with MODAL_TOKEN_ID/MODAL_TOKEN_SECRET or `modal setup`.
 Eval takes named Modal secrets containing MODAL_TOKEN_ID/MODAL_TOKEN_SECRET (agent sandbox) and VLLM_API_KEY
-(private eval requests); optionally attach an HF_TOKEN secret. Inputs can be staged on /outputs. Cost is unmeasured.
+(private eval requests); optionally attach an HF_TOKEN secret. Use existing volumes.
 """
 
 import argparse
@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
 import yaml
@@ -31,6 +32,13 @@ from scripts.tread.eval_matrix import (
     require_commit,
     require_run_name,
     wait_for_server,
+)
+from scripts.tread.launch_spend import (
+    Allocation,
+    add_spend_args,
+    require_account,
+    require_launch_spend,
+    require_max_usd,
 )
 from tread_quant.gate_policy import file_sha256, write_receipt
 
@@ -112,6 +120,8 @@ def build_spec(
         if not config or Path(config).suffix not in (".yaml", ".yml"):
             raise ValueError("training needs a checkout-relative or volume-mounted --config YAML file")
         job["argv"] = build_train_command(TRAIN_SCRIPTS[kind], config, output / "training", gpus)
+        if hf_secret:
+            job["hf_secret"] = hf_secret
         return job
     if not model or family not in FAMILIES or not dataset or not manifest:
         raise ValueError("eval needs --model, --family, --dataset and --manifest")
@@ -187,7 +197,12 @@ def _prepare_remote_output(job: dict, snapshot: str) -> Path:
 def eval_launch_binding(job: dict) -> dict:
     """Read checkpoint identity from the launched vLLM command, never from its request alias."""
     model, family, argv = job["model"], job["family"], job["server_argv"]
-    if job["kind"] != "eval" or job["split"] not in ("dev", "final") or not isinstance(model, str) or not model.strip():
+    if (
+        job["kind"] != "eval"
+        or job["split"] not in ("dev", "final")
+        or not isinstance(model, str)
+        or not model.strip()
+    ):
         raise ValueError("expected a Modal evaluation launch naming a checkpoint and split")
     declared_model_revision(model)
     if not isinstance(job["gpu"], str):
@@ -272,17 +287,89 @@ def _run_eval(job: dict, endpoint: str, output: Path) -> None:
     write_receipt(output / "arm.json", receipt)
 
 
-def run_modal(job: dict, *, cache_volume: str, output_volume: str, root: Path) -> None:
-    import modal  # noqa: PLC0415 — optional local launcher dependency
+def _spend_admission(
+    job: dict,
+    *,
+    cache_volume: str,
+    output_volume: str,
+    workspace: str | None,
+    sandbox_workspace: str | None,
+    hub_account: str | None,
+    max_usd: str | None,
+    pricing: Path | None,
+) -> dict:
+    cap = require_max_usd(max_usd)
+    primary = ("modal", require_account(workspace, "--workspace"))
+    kind = job["kind"]
+    if kind not in KINDS:
+        raise ValueError("unknown Modal launch route")
+    gpu, separator, count = job["gpu"].partition(":")
+    if gpu not in GPUS or (separator and count not in ("2", "4", "8")):
+        raise ValueError("expected a supported Modal GPU allocation")
+    devices = int(count or 1)
+    timeout = job.get("timeout")
+    if type(timeout) is not int or timeout < 1:
+        raise ValueError("Modal function timeout must be positive")
 
+    scopes = defaultdict(set)
+    scopes[primary].update(("app-overhead", f"volume:{cache_volume}", f"volume:{output_volume}"))
+    if kind == "eval":
+        startup = job.get("startup_timeout")
+        if type(startup) is not int or startup < 1:
+            raise ValueError("Modal server startup timeout must be positive")
+        allocations = {
+            "server": Allocation(gpu, devices, timeout + startup),
+            "evaluator": Allocation("CPU", 1, timeout),
+        }
+        scopes["modal", require_account(sandbox_workspace, "--sandbox-workspace")].add(
+            f"eval-sandboxes:{job['sandbox_secret']}"
+        )
+    else:
+        allocations = {"trainer": Allocation(gpu, devices, timeout)}
+        if set(job["secret_names"]) - {job.get("hf_secret")}:
+            raise ValueError("capped Modal training only accepts the optional --hf-secret")
+    if hf_secret := job.get("hf_secret"):
+        scopes["hf", require_account(hub_account, "--hub-account")].add(f"private-hub:{hf_secret}")
+    return require_launch_spend(
+        cap, pricing, route=f"modal-{kind}", primary=primary, allocations=allocations, scopes=scopes
+    )
+
+
+def run_modal(
+    job: dict,
+    *,
+    cache_volume: str,
+    output_volume: str,
+    root: Path,
+    workspace: str | None = None,
+    sandbox_workspace: str | None = None,
+    hub_account: str | None = None,
+    max_usd: str | None = None,
+    pricing: Path | None = None,
+) -> None:
+    admission = _spend_admission(
+        job,
+        cache_volume=cache_volume,
+        output_volume=output_volume,
+        workspace=workspace,
+        sandbox_workspace=sandbox_workspace,
+        hub_account=hub_account,
+        max_usd=max_usd,
+        pricing=pricing,
+    )
     is_eval = job["kind"] == "eval"
     if is_eval:
         eval_launch_binding(job)
+    job = {**job, "spend_admission": admission}
+    print(json.dumps(admission), flush=True)
+
+    import modal  # noqa: PLC0415 - optional SDK; importing it can load credential configuration
+
     with tempfile.TemporaryDirectory(prefix="tread-modal-") as stage:
         snapshot = stage_checkout(root, Path(stage), commit=job["commit"], dirty=job["dirty"])
         app = modal.App(f"tread-{job['kind']}")
-        cache = modal.Volume.from_name(cache_volume, create_if_missing=True, version=2)
-        outputs = modal.Volume.from_name(output_volume, create_if_missing=True, version=2)
+        cache = modal.Volume.from_name(cache_volume, create_if_missing=False, version=2)
+        outputs = modal.Volume.from_name(output_volume, create_if_missing=False, version=2)
         volumes = {CACHE: cache, OUTPUTS: outputs}
         image = (
             modal.Image.from_registry(job["image"])
@@ -305,6 +392,7 @@ def run_modal(job: dict, *, cache_volume: str, output_volume: str, root: Path) -
             image=image,
             gpu=None if is_eval else job["gpu"],
             timeout=job["timeout"],
+            retries=0,
             volumes=volumes,
             secrets=secrets,
             serialized=True,
@@ -376,18 +464,38 @@ def main() -> None:
     parser.add_argument("--hf-secret", help="Optional Modal secret holding HF_TOKEN")
     parser.add_argument("--sandbox-secret", help="Eval Modal secret holding MODAL_TOKEN_ID and MODAL_TOKEN_SECRET")
     parser.add_argument("--vllm-secret", help="Eval Modal secret holding VLLM_API_KEY for the engine and its client")
+    parser.add_argument("--workspace", help="Approved Modal workspace for the current SDK credentials")
+    parser.add_argument("--sandbox-workspace", help="Approved Modal workspace for the eval sandbox secret")
+    parser.add_argument("--hub-account", help="Approved HF account for the optional private Hub access")
+    add_spend_args(parser)
     parser.add_argument("--execute", action="store_true", help="Run on Modal instead of printing the job spec")
     kwargs = vars(parser.parse_args())
-    execute, cache, output = (kwargs.pop(key) for key in ("execute", "cache_volume", "output_volume"))
+    execute = kwargs.pop("execute")
+    spend = {
+        key: kwargs.pop(key)
+        for key in (
+            "cache_volume",
+            "output_volume",
+            "workspace",
+            "sandbox_workspace",
+            "hub_account",
+            "max_usd",
+            "pricing",
+        )
+    }
     try:
         commit, dirty = get_checkout_pin(ROOT, kwargs.pop("commit"), allow_dirty=kwargs.pop("allow_dirty"))
         job = build_spec(commit=commit, dirty=dirty, **kwargs)
+        if execute:
+            run_modal(job, root=ROOT, **spend)
+            return
+        if spend["pricing"] is not None or spend["max_usd"] is not None:
+            job["spend_admission"] = _spend_admission(job, **spend)
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         parser.error(str(exc))
-    if execute:
-        run_modal(job, cache_volume=cache, output_volume=output, root=ROOT)
-    else:
-        print(json.dumps({**job, "cache_volume": cache, "output_volume": output}, indent=2))
+    print(
+        json.dumps({**job, "cache_volume": spend["cache_volume"], "output_volume": spend["output_volume"]}, indent=2)
+    )
 
 
 if __name__ == "__main__":

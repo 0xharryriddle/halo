@@ -1,9 +1,9 @@
-"""Preview with `python -m scripts.tread.launch_hf_online_grpo --help`; only --execute submits HF Jobs.
-Authenticate the hf CLI for Jobs; export TREAD_GIT_TOKEN (read access to the private origin), MODAL_TOKEN_ID and
-MODAL_TOKEN_SECRET (trainer sandbox), and optionally HF_TOKEN with --with-hf-secret (private Hub artifacts).
+"""Preview HF Jobs offline; --execute submits only with scoped pricing and a gross USD cap.
+Authenticate the hf CLI for Jobs; export TREAD_GIT_TOKEN for checkout and MODAL_TOKEN_ID/MODAL_TOKEN_SECRET
+for trainer sandboxes. Use --with-hf-secret only for approved private Hub access.
 For White Circle rewards pass --calibration-receipt from a live pass and export its WHITECIRCLE_ENVIRONMENT_ID,
 WHITECIRCLE_POLICY_IDS and region (us by default); WHITECIRCLE_API_KEY is a trainer-only Jobs secret.
-Stage config-relative data under the private bucket's data/ or use /outputs paths in the config. Cost is unmeasured.
+Stage config-relative data under the private bucket's data/ or use /outputs paths in the config.
 """
 
 import argparse
@@ -13,11 +13,19 @@ import os
 import re
 import shlex
 import subprocess
+from collections import defaultdict
 from pathlib import Path
 
 from ruamel.yaml import YAML, YAMLError
 
-from scripts.tread.eval_matrix import FAMILIES, ROOT, build_train_command, require_commit, require_run_name
+from scripts.tread.eval_matrix import FAMILIES, ROOT, build_train_command, option, require_commit, require_run_name
+from scripts.tread.launch_spend import (
+    Allocation,
+    add_spend_args,
+    require_account,
+    require_launch_spend,
+    require_max_usd,
+)
 from tread_quant.budgets import load_budget_preregistration
 
 TRAIN_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
@@ -193,6 +201,7 @@ def build_jobs(
     server_timeout: str = "5h",
     with_hf_secret: bool = False,
     calibration_receipt: Path | None = None,
+    bounded_rewards: bool = False,
 ) -> list[dict]:
     require_commit(commit)
     require_run_name(group)
@@ -259,7 +268,15 @@ def build_jobs(
             )
         )
     output = Path("/outputs") / group
-    whitecircle_terms = [term for term in cfg.get("rewards", []) if term.get("source") == "whitecircle"]
+    rewards = cfg.get("rewards", [])
+    if bounded_rewards and (
+        not isinstance(rewards, list)
+        or any(
+            not isinstance(term, dict) or term.get("source") not in ("environment", "whitecircle") for term in rewards
+        )
+    ):
+        raise ValueError("capped HF Jobs cannot use an external reward other than calibrated White Circle")
+    whitecircle_terms = [term for term in rewards if term.get("source") == "whitecircle"]
     whitecircle_env = {}
     if whitecircle_terms:
         # Oracle-only previews do not need the calibration dependencies or credentials.
@@ -330,6 +347,57 @@ def build_jobs(
     ]
 
 
+def _billed_seconds(timeout: str | None) -> int:
+    duration = re.fullmatch(r"([0-9]+)([smhd]?)", timeout or "")
+    if duration is None or (amount := int(duration[1])) < 1:
+        raise ValueError("each HF Jobs timeout must be a positive integer duration (s, m, h or d)")
+    seconds = amount * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[duration[2]]
+    return ((seconds + 59) // 60) * 60
+
+
+def _spend_admission(
+    jobs: list[dict],
+    *,
+    bucket: str,
+    sandbox_workspace: str | None,
+    hub_account: str | None,
+    max_usd: str | None,
+    pricing: Path | None,
+) -> dict:
+    cap = require_max_usd(max_usd)
+    primary = ("hf", require_account(option(jobs[0]["argv"], "--namespace", None), "--namespace"))
+    scopes = defaultdict(set)
+    scopes[primary].add("jobs-overhead")
+    scopes["hf", bucket.split("/", 1)[0]].add(f"bucket:{bucket}")
+    scopes["modal", require_account(sandbox_workspace, "--sandbox-workspace")].add("trainer-sandboxes")
+    trainer = jobs[-1]
+    if "HF_TOKEN" in trainer["secret_names"]:
+        scopes["hf", require_account(hub_account, "--hub-account")].add("private-hub:HF_TOKEN")
+    if WHITECIRCLE_SECRET in trainer["secret_names"]:
+        deployment = dict(
+            value.split("=", 1)
+            for value in trainer["argv"]
+            if value.startswith(("WHITECIRCLE_ENVIRONMENT_ID=", "WHITECIRCLE_REGION="))
+        )
+        environment = require_account(
+            deployment.get("WHITECIRCLE_ENVIRONMENT_ID", "").strip(), "White Circle environment"
+        )
+        scopes["whitecircle", environment].add(f"reward:{deployment.get('WHITECIRCLE_REGION', 'us')}")
+
+    allocations = {}
+    for job in jobs:
+        argv = job["argv"]
+        flavor = re.fullmatch(r"h200(?:x([248]))?", option(argv, "--flavor", None) or "")
+        if flavor is None or option(argv, "--namespace", None) != primary[1]:
+            raise ValueError("each HF Jobs allocation must match the approved GPU flavor and namespace")
+        allocations[job["alias"]] = Allocation(
+            "H200", int(flavor[1] or 1), _billed_seconds(option(argv, "--timeout", None))
+        )
+    return require_launch_spend(
+        cap, pricing, route="hf-online-grpo", primary=primary, allocations=allocations, scopes=scopes
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, type=Path, help="YAML file in the pinned checkout")
@@ -343,6 +411,9 @@ def main() -> None:
     parser.add_argument("--model", help="Merged warm-start checkpoint; defaults to config model_name_or_path")
     parser.add_argument("--model-revision", help="Revision of the starting checkpoint (trainer and servers)")
     parser.add_argument("--namespace", help="HF Jobs namespace")
+    parser.add_argument("--sandbox-workspace", help="Approved Modal workspace for the trainer sandbox credentials")
+    parser.add_argument("--hub-account", help="Approved HF account for the optional private Hub access")
+    add_spend_args(parser)
     parser.add_argument("--trainer-timeout", default="4h", help="HF Jobs timeout of the trainer job")
     parser.add_argument("--server-timeout", default="5h", help="Leave headroom over the trainer's timeout")
     parser.add_argument("--calibration-receipt", type=Path, help="passing live receipt for White Circle rewards only")
@@ -354,16 +425,20 @@ def main() -> None:
     )
     kwargs = vars(parser.parse_args())
     execute = kwargs.pop("execute")
+    spend = {key: kwargs.pop(key) for key in ("sandbox_workspace", "hub_account", "max_usd", "pricing")}
+    capped = execute or spend["max_usd"] is not None or spend["pricing"] is not None
     try:
-        jobs = build_jobs(**kwargs)
+        jobs = build_jobs(root=ROOT, bounded_rewards=capped, **kwargs)
+        admission = _spend_admission(jobs, bucket=kwargs["bucket"], **spend) if capped else None
     except (OSError, ValueError, YAMLError) as exc:
         parser.error(str(exc))
     if not execute:
-        print(json.dumps(jobs, indent=2))
+        print(json.dumps(jobs if admission is None else {"jobs": jobs, "spend_admission": admission}, indent=2))
         return
     missing = sorted({secret for job in jobs for secret in job["secret_names"] if not os.environ.get(secret)})
     if missing:
         parser.error(f"export the required secret environment variables: {', '.join(missing)}")
+    print(json.dumps(admission), flush=True)
     for job in jobs:
         print(f"Submitting {job['alias']} (keep the job ID to monitor or cancel it)", flush=True)
         subprocess.run(job["argv"], check=True)
