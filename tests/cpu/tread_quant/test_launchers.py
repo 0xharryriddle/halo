@@ -2,11 +2,15 @@
 
 import hashlib
 import json
+import re
 import runpy
 import shlex
 import subprocess
 import sys
+from contextlib import nullcontext
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -14,6 +18,7 @@ import yaml
 from halo.entrypoints.run_setup import _validate_output_dir
 from scripts.tread import eval_matrix, modal_app
 from scripts.tread import launch_hf_online_grpo as hf
+from tread_quant import whitecircle_calibration
 from tread_quant.budgets import load_budget_preregistration
 from tread_quant.halo_env import SYSTEM_PROMPT
 
@@ -278,6 +283,394 @@ def test_hf_jobs_use_pinned_code_and_disjoint_gpu_allocations(tmp_path, family, 
             commit="main",
             group="tread-test",
             bucket="org/private",
+        )
+
+
+@pytest.fixture
+def offline_launcher(tmp_path, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("provider contact, staging or credential access before monetary admission")
+
+    monkeypatch.setattr(hf.subprocess, "run", unexpected)
+    monkeypatch.setattr(hf, "os", SimpleNamespace(environ=SimpleNamespace(get=unexpected)))
+    monkeypatch.setitem(sys.modules, "modal", None)
+    monkeypatch.setattr(modal_app, "stage_checkout", unexpected)
+    monkeypatch.setattr(modal_app, "get_checkout_pin", lambda *args, **kwargs: (PIN, False))
+    monkeypatch.setattr(hf, "ROOT", tmp_path)
+    config = tmp_path / "grpo.yaml"
+    config.write_text("environment_type: tread_quant\nenvironment_kwargs: {sandbox_backend: modal}\n")
+    return config
+
+
+def _run_launcher(monkeypatch, launcher, args, *flags):
+    monkeypatch.setattr(sys, "argv", [launcher.__name__, *args, *flags])
+    launcher.main()
+
+
+def _hf_args(config, family="qwen"):
+    return [
+        "--config",
+        str(config),
+        "--family",
+        family,
+        "--model",
+        "/outputs/staged-sft",
+        "--commit",
+        PIN,
+        "--origin",
+        ORIGIN,
+        "--bucket",
+        "team/data",
+        "--group",
+        "test",
+        "--namespace",
+        "team",
+        "--sandbox-workspace",
+        "sandboxes",
+        "--trainer-timeout",
+        "59s",
+        "--server-timeout",
+        "61s",
+    ]
+
+
+def _modal_args(kind):
+    common = [kind, "--gpu", "B200", "--gpus", "2", "--output-name", "test", "--timeout", "3600"]
+    if kind != "eval":
+        return [*common, "--config", "/outputs/train.yaml", "--workspace", "research"]
+    return [
+        *common,
+        "--workspace",
+        "research",
+        "--sandbox-workspace",
+        "sandboxes",
+        "--startup-timeout",
+        "600",
+        "--model",
+        "openai/gpt-oss-20b",
+        "--family",
+        "gpt-oss",
+        "--dataset",
+        "/outputs/dev.jsonl",
+        "--manifest",
+        "/outputs/dev.manifest.jsonl",
+        "--sandbox-secret",
+        "tread-tools",
+        "--vllm-secret",
+        "tread-vllm",
+    ]
+
+
+def _rate(provider, account, resource, usd_per_hour, attempts=1):
+    return {
+        "provider": provider,
+        "account": account,
+        "resource": resource,
+        "usd_per_hour": usd_per_hour,
+        "attempts": attempts,
+        "provenance": "synthetic-quote",
+    }
+
+
+def _ceiling(provider, account, usd, *covers):
+    return {
+        "provider": provider,
+        "account": account,
+        "provider_gross_usd": usd,
+        "covers": list(covers),
+        "t02_evidence": "synthetic-t02",
+        "t82_evidence": "synthetic-t82",
+    }
+
+
+def _pricing(route):
+    if route == "hf-online-grpo":
+        rates = [_rate("hf", "team", "H200", 6)]
+        ceilings = [
+            _ceiling("hf", "team", 0.32, "jobs-overhead", "bucket:team/data"),
+            _ceiling("modal", "sandboxes", 0.03, "trainer-sandboxes"),
+        ]
+    else:
+        rates = [_rate("modal", "research", "B200", 6)]
+        ceilings = [
+            _ceiling("modal", "research", 11, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs"),
+        ]
+        if route == "modal-eval":
+            rates.append(_rate("modal", "research", "CPU", 2))
+            ceilings.append(_ceiling("modal", "sandboxes", 0.50, "eval-sandboxes:tread-tools"))
+    return {"schema": "tread-launch-pricing/1", "route": route, "rates": rates, "ceilings": ceilings}
+
+
+@pytest.mark.parametrize("route", ["modal-eval", "modal-sft", "modal-offline-grpo", "hf-online-grpo"])
+@pytest.mark.parametrize("cap", [None, "nan", "inf", "-inf", "0", "-0.01", "not-a-quote"])
+def test_execution_refuses_invalid_cap_without_side_effects(route, cap, offline_launcher, monkeypatch, capsys):
+    launcher, args = (
+        (hf, _hf_args(offline_launcher))
+        if route == "hf-online-grpo"
+        else (modal_app, _modal_args(route.removeprefix("modal-")))
+    )
+    price = offline_launcher.with_name("pricing.json")
+    price.write_text(json.dumps(_pricing(route)))
+    flags = ["--execute", "--pricing", str(price)]
+    if cap is not None:
+        flags.extend(["--max-usd", cap])
+    with pytest.raises(SystemExit) as error:
+        _run_launcher(monkeypatch, launcher, args, *flags)
+    assert error.value.code == 2
+    assert "--max-usd" in capsys.readouterr().err.splitlines()[-1]
+
+
+@pytest.mark.parametrize("route", ["modal-eval", "hf-online-grpo"])
+@pytest.mark.parametrize(
+    "fault,message",
+    [
+        ("over-budget", "exceeds"),
+        ("missing-price", "--pricing"),
+        ("malformed", "JSON"),
+        ("duplicate-keys", "duplicate"),
+        ("wrong-route", "route"),
+        ("wrong-provider", "rate"),
+        ("wrong-account", "rate"),
+        ("wrong-resource", "rate"),
+        ("missing-rate", "rate"),
+        ("nonfinite-rate", "usd_per_hour"),
+        ("zero-rate", "usd_per_hour"),
+        ("invalid-attempts", "attempts"),
+        ("unproven-rate", "provenance"),
+        ("missing-ceiling", "ceiling"),
+        ("wrong-ceiling-scope", "ceiling"),
+        ("unproven-ceiling", "t82_evidence"),
+        ("invalid-ceiling", "provider_gross_usd"),
+        ("unbounded", "timeout"),
+        ("missing-account", "workspace|namespace"),
+    ],
+)
+def test_invalid_pricing_never_stages_reads_credentials_or_submits(
+    route, fault, message, offline_launcher, monkeypatch, capsys
+):
+    is_hf = route == "hf-online-grpo"
+    launcher, args = (hf, _hf_args(offline_launcher)) if is_hf else (modal_app, _modal_args("eval"))
+    payload = _pricing(route)
+    rate, ceiling = payload["rates"][0], payload["ceilings"][-1]
+    cap = ("0.34" if is_hf else "16.49") if fault == "over-budget" else "20"
+    if fault == "wrong-route":
+        payload["route"] = "modal-offline-grpo"
+    elif fault == "wrong-provider":
+        rate["provider"] = "wrong-provider"
+    elif fault == "wrong-account":
+        rate["account"] = "wrong-account"
+    elif fault == "wrong-resource":
+        rate["resource"] = "wrong-resource"
+    elif fault == "missing-rate":
+        payload["rates"].pop()
+    elif fault == "nonfinite-rate":
+        rate["usd_per_hour"] = float("inf")
+    elif fault == "zero-rate":
+        rate["usd_per_hour"] = 0
+    elif fault == "invalid-attempts":
+        rate["attempts"] = True
+    elif fault == "unproven-rate":
+        rate["provenance"] = ""
+    elif fault == "missing-ceiling":
+        payload["ceilings"].pop()
+    elif fault == "wrong-ceiling-scope":
+        ceiling["covers"] = ["unrelated-service"]
+    elif fault == "unproven-ceiling":
+        ceiling.pop("t82_evidence")
+    elif fault == "invalid-ceiling":
+        ceiling["provider_gross_usd"] = "NaN"
+    elif fault == "unbounded":
+        timeout = "--server-timeout" if is_hf else "--startup-timeout"
+        args[args.index(timeout) + 1] = "0"
+    elif fault == "missing-account":
+        flag = "--namespace" if is_hf else "--workspace"
+        index = args.index(flag)
+        del args[index : index + 2]
+    text = json.dumps(payload)
+    if fault == "duplicate-keys":
+        text = text[:-1] + f',"route":{json.dumps(route)}}}'
+    price = offline_launcher.with_name("pricing.json")
+    price.write_text("{" if fault == "malformed" else text)
+    flags = [] if fault == "missing-price" else ["--pricing", str(price)]
+    with pytest.raises(SystemExit) as error:
+        _run_launcher(monkeypatch, launcher, args, "--execute", "--max-usd", cap, *flags)
+    assert error.value.code == 2
+    assert re.search(message, capsys.readouterr().err.splitlines()[-1])
+
+
+def test_preview_needs_no_pricing_namespace_or_credentials(offline_launcher, monkeypatch, capsys):
+    _run_launcher(monkeypatch, modal_app, _modal_args("sft")[:-2])
+    modal = json.loads(capsys.readouterr().out)
+    assert modal["gpu"] == "B200:2" and modal["cache_volume"] == "tread-hf-cache"
+    assert "spend_admission" not in modal
+    args = _hf_args(offline_launcher)
+    del args[args.index("--namespace") : args.index("--trainer-timeout")]
+    _run_launcher(monkeypatch, hf, args)
+    jobs = json.loads(capsys.readouterr().out)
+    assert [job["alias"] for job in jobs] == ["vllm-1", "trainer"]
+    assert all("--namespace" not in job["argv"] for job in jobs)
+
+
+@pytest.mark.parametrize(
+    "family,attempts,cap,flavors,compute",
+    [
+        ("qwen", 1, "0.35", ["h200", "h200"], "0.30"),
+        ("qwen", 2, "0.63", ["h200", "h200"], "0.60"),
+        ("gpt-oss", 1, "0.63", ["h200", "h200", "h200x2"], "0.60"),
+    ],
+)
+def test_hf_submits_all_and_only_reserved_jobs_at_cap(
+    family, attempts, cap, flavors, compute, offline_launcher, monkeypatch, capsys
+):
+    payload = _pricing("hf-online-grpo")
+    payload["rates"][0]["attempts"] = attempts
+    price = offline_launcher.with_name("pricing.json")
+    price.write_text(json.dumps(payload))
+    submitted = []
+    monkeypatch.setattr(hf.subprocess, "run", lambda argv, **kwargs: submitted.append(argv))
+    fake_credentials = dict.fromkeys((hf.GIT_SECRET, *hf.SANDBOX_SECRETS), "offline-fixture")
+    monkeypatch.setattr(hf, "os", SimpleNamespace(environ=fake_credentials))
+    _run_launcher(
+        monkeypatch, hf, _hf_args(offline_launcher, family), "--execute", "--max-usd", cap, "--pricing", str(price)
+    )
+    receipt = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert Decimal(receipt["max_usd"]) == Decimal(receipt["reserved_usd"]) == Decimal(cap)
+    assert sum(map(Decimal, receipt["allocations_usd"].values())) == Decimal(compute)
+    assert [eval_matrix.option(argv, "--flavor") for argv in submitted] == flavors
+    assert [eval_matrix.option(argv, "--timeout") for argv in submitted] == ["61s"] * (len(flavors) - 1) + ["59s"]
+    assert all(eval_matrix.option(argv, "--namespace") == "team" for argv in submitted)
+    assert all("offline-fixture" not in arg for argv in submitted for arg in argv)
+
+
+@pytest.mark.parametrize("dependency", ["bucket", "reward", "private-hub"])
+def test_hf_paid_dependencies_require_their_own_billing_scope(dependency, offline_launcher, monkeypatch, capsys):
+    payload = _pricing("hf-online-grpo")
+    price = offline_launcher.with_name("pricing.json")
+    args = _hf_args(offline_launcher)
+    if dependency == "reward":
+        with offline_launcher.open("a") as config:
+            config.write("rewards: [{source: whitecircle}]\n")
+        calibration = offline_launcher.with_name("calibration.json")
+        calibration.write_text("{}")
+        monkeypatch.setattr(whitecircle_calibration, "apply_calibration", lambda terms, receipt: None)
+
+        class Deployment(dict):
+            def get(self, key, *args):
+                pytest.fail("secret read before the reward ceiling was checked")
+
+        monkeypatch.setattr(hf, "os", SimpleNamespace(environ=Deployment(WHITECIRCLE_ENVIRONMENT_ID="env-test")))
+        args.extend(["--calibration-receipt", str(calibration)])
+        required = _ceiling("whitecircle", "env-test", 0.10, "reward:us")
+    elif dependency == "bucket":
+        args[args.index("--bucket") + 1] = "storage-owner/data"
+        payload["ceilings"][0]["covers"].remove("bucket:team/data")
+        required = _ceiling("hf", "storage-owner", 0.10, "bucket:storage-owner/data")
+    else:
+        args.extend(["--with-hf-secret", "--hub-account", "hub-owner"])
+        required = _ceiling("hf", "hub-owner", 0.10, "private-hub:HF_TOKEN")
+    price.write_text(json.dumps(payload))
+    budget = ["--max-usd", "0.45", "--pricing", str(price)]
+    with pytest.raises(SystemExit) as error:
+        _run_launcher(monkeypatch, hf, args, "--execute", *budget)
+    assert error.value.code == 2
+    assert "ceiling" in capsys.readouterr().err.splitlines()[-1]
+
+    payload["ceilings"].append(required)
+    price.write_text(json.dumps(payload))
+    _run_launcher(monkeypatch, hf, args, *budget)
+    receipt = json.loads(capsys.readouterr().out)["spend_admission"]
+    assert Decimal(receipt["reserved_usd"]) == Decimal("0.45")
+
+
+def test_hf_reservation_never_rounds_down_a_budget_comparison(offline_launcher, monkeypatch, capsys):
+    payload = _pricing("hf-online-grpo")
+    payload["rates"][0]["usd_per_hour"] = "6.00000000000000000000000000001"
+    price = offline_launcher.with_name("pricing.json")
+    price.write_text(json.dumps(payload))
+    with pytest.raises(SystemExit) as error:
+        _run_launcher(
+            monkeypatch,
+            hf,
+            _hf_args(offline_launcher, "gpt-oss"),
+            "--execute",
+            "--max-usd",
+            "0.63",
+            "--pricing",
+            str(price),
+        )
+    assert error.value.code == 2
+    assert "exceeds" in capsys.readouterr().err.splitlines()[-1]
+
+
+@pytest.mark.parametrize("source", ["judge", "reward_model"])
+def test_hf_refuses_other_external_rewards_before_submission(source, offline_launcher, monkeypatch, capsys):
+    with offline_launcher.open("a") as config:
+        config.write(f"rewards: [{{source: {source}}}]\n")
+    price = offline_launcher.with_name("pricing.json")
+    price.write_text(json.dumps(_pricing("hf-online-grpo")))
+    with pytest.raises(SystemExit) as error:
+        _run_launcher(
+            monkeypatch, hf, _hf_args(offline_launcher), "--execute", "--max-usd", "10", "--pricing", str(price)
+        )
+    assert error.value.code == 2
+    assert "external reward" in capsys.readouterr().err.splitlines()[-1]
+
+
+@pytest.mark.parametrize("kind,cap", [("sft", "12"), ("offline-grpo", "12"), ("eval", "16.50")])
+def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
+    kind, cap, offline_launcher, monkeypatch, capsys
+):
+    price = offline_launcher.with_name("pricing.json")
+    price.write_text(json.dumps(_pricing(f"modal-{kind}")))
+    observations = {"volumes": []}
+
+    def volume(name, *, create_if_missing, **kwargs):
+        assert create_if_missing is False
+        observations["volumes"].append(name)
+        return object()
+
+    def function(**kwargs):
+        observations["function"] = kwargs
+        return lambda fn: SimpleNamespace(remote=lambda spec, *_: observations.update(remote=spec))
+
+    def sandbox(*args, **kwargs):
+        observations["sandbox"] = kwargs
+        return SimpleNamespace(tunnels=lambda: {8000: SimpleNamespace(url="offline")}, terminate=lambda: None)
+
+    image = SimpleNamespace()
+    image.entrypoint = image.run_commands = image.env = image.add_local_dir = lambda *args, **kwargs: image
+    api = SimpleNamespace(
+        App=lambda name: SimpleNamespace(function=function, run=lambda **kwargs: nullcontext()),
+        Volume=SimpleNamespace(from_name=volume),
+        Secret=SimpleNamespace(from_name=lambda *args, **kwargs: object()),
+        Image=SimpleNamespace(from_registry=lambda name: image),
+        Sandbox=SimpleNamespace(create=sandbox),
+        enable_output=nullcontext,
+    )
+    monkeypatch.setitem(sys.modules, "modal", api)
+    monkeypatch.setattr(modal_app, "stage_checkout", lambda *args, **kwargs: "snapshot")
+    monkeypatch.setattr(modal_app, "wait_for_server", lambda *args, **kwargs: None)
+    _run_launcher(monkeypatch, modal_app, _modal_args(kind), "--execute", "--max-usd", cap, "--pricing", str(price))
+    receipt = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert Decimal(receipt["max_usd"]) == Decimal(receipt["reserved_usd"]) == Decimal(cap)
+    assert observations["remote"]["spend_admission"] == receipt
+    assert observations["function"]["timeout"] == 3600
+    assert observations["function"]["gpu"] == (None if kind == "eval" else "B200:2")
+    assert observations["volumes"] == ["tread-hf-cache", "tread-runs"]
+    if kind == "eval":
+        assert observations["sandbox"]["timeout"] == 4200
+        assert observations["sandbox"]["gpu"] == "B200:2"
+        assert {name: Decimal(cost) for name, cost in receipt["allocations_usd"].items()} == {
+            "server": 14,
+            "evaluator": 2,
+        }
+
+
+def test_direct_modal_launch_is_also_guarded(offline_launcher):
+    job = modal_app.build_spec("sft", gpu="B200", gpus=2, commit=PIN, output_name="test", config="train.yaml")
+    with pytest.raises(ValueError, match="--max-usd"):
+        modal_app.run_modal(
+            job, cache_volume="tread-hf-cache", output_volume="tread-runs", root=offline_launcher.parent
         )
 
 
