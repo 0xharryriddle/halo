@@ -2,6 +2,7 @@
 by the grader, and only a solution that passes every probe with an exact claim earns the objective."""
 
 import json
+import re
 from contextlib import closing
 from itertools import count
 
@@ -375,6 +376,70 @@ def test_oracle_predict_uses_committed_bytes_not_a_replacement_fit():
     )
     assert verdict.status("contract") == "pass"  # canonical prediction received the exact seal
     assert verdict.status("determinism") == "fail" and verdict.reward == 0  # fresh fit emitted different bytes
+
+
+def _read_back(manifest, row, text, **kwargs):
+    """What the model is shown for a read of ``text`` from the workspace."""
+    with closing(_env(manifest, **kwargs)) as env:
+        ids, _ = env.reset([row["prompt"]], [{"item_id": row["item_id"]}])
+        env.step(ids, [""], [_call("write_file", path="data/big.txt", content=text)])
+        reply = env.step(ids, [""], [_call("read_file", path="data/big.txt")])[0].observation[-1]["content"]
+        env.cleanup(ids)
+    return reply
+
+
+def _split_reply(reply):
+    return re.fullmatch(r"(.*?)(\n…\[.*?\]\n)(.*)", reply, re.DOTALL).groups()
+
+
+def test_a_large_file_read_is_capped_with_its_head_tail_and_a_paging_notice(split):
+    manifest, _, rows = split
+    text = (
+        "date,A,B\n" + "".join(f"2016-01-{i % 28 + 1:02d},{i}.123456,{i}.654321\n" for i in range(5000)) + "last,row\n"
+    )
+    reply = _read_back(manifest, rows["trap"], text)
+    assert len(reply) <= 2048
+    head, notice, tail = _split_reply(reply)
+    assert text.startswith(head) and text.endswith(tail) and tail.endswith("last,row\n")
+    assert f"[{len(text) - len(head) - len(tail)} of {len(text)} chars omitted" in notice
+    first = head.count("\n") + 1  # the first line not shown whole: the hint starts there, in a window one reply holds
+    assert f"`sed -n {first},{first + 20}p FILE`" in notice and "run_python" in notice
+    assert len(text.splitlines()[first - 1 : first + 20]) * 33 < 2048
+    assert _read_back(manifest, rows["trap"], "tiny") == "tiny"
+
+
+def test_an_error_reply_keeps_its_tail_where_the_exception_is(split):
+    manifest, _, rows = split
+    traceback = (
+        "Error: Traceback (most recent call last):\n" + '  File "x.py", line 1, in f\n' * 400 + "ValueError: boom"
+    )
+    reply = _read_back(manifest, rows["trap"], traceback)
+    assert len(reply) <= 2048 and reply.startswith("Error: Traceback") and reply.endswith("ValueError: boom")
+
+
+@pytest.mark.parametrize("cap", [1, 60, 100])
+def test_a_cap_smaller_than_the_notice_keeps_the_text_instead_of_the_notice(split, cap):
+    manifest, _, rows = split
+    text = "x" * 1000
+    reply = _read_back(manifest, rows["trap"], text, max_observation_chars=cap)
+    assert reply.startswith("x" * cap) and "chars omitted" not in reply[:cap] and len(reply) < len(text)
+
+
+def test_a_zero_cap_returns_the_whole_file(split):
+    manifest, _, rows = split
+    assert _read_back(manifest, rows["trap"], text := "y" * 50_000, max_observation_chars=0) == text
+
+
+def test_a_sealed_staged_read_is_truncated_without_suggesting_a_run(staged):
+    env, ids, item, program, call = staged
+    env.max_observation_chars = 2048
+    call("write_file", path="solution.py", content=program)
+    assert "out/fit.json" in call("run_solution", stage="fit")
+    assert "out/results.json" in call("run_solution", stage="predict")
+    reply = call("read_file", path="data/prices.csv")
+    assert len(item.predict_files["data/prices.csv"]) > 2048 and len(reply) <= 2048
+    head, notice, tail = _split_reply(reply)
+    assert "chars omitted" in notice and "run_bash_command" not in notice and "run_python" not in notice
 
 
 if __name__ == "__main__":

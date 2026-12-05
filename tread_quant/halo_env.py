@@ -56,6 +56,18 @@ _ACTIVE_SESSION: ContextVar = ContextVar("tread_quant_active_session", default=N
 
 _DEFAULT_MAX_TURNS = 6
 _DEFAULT_MAX_TOOL_CALLS_PER_TURN = 1
+# One tool reply, in characters. Digit-dense CSV costs about one Qwen token per character, and the serving window is
+# 12288 tokens, of which the prompt takes up to ~2.5k and the episode's generations up to 4608 (6144 for gpt-oss, whose
+# tokenizer packs digits): Halo's default 16384 chars was one reply bigger than the whole window. 2048 leaves room for
+# about three full replies in one episode.
+_DEFAULT_MAX_OBSERVATION_CHARS = 2048
+_SLICE_LINES = 20
+_OMITTED = "\n…[{dropped} of {total} chars omitted.{hint}]\n"
+# Only where a shell or interpreter is allowed: after a staged item's predict commit the workspace is sealed, and
+# any run call there voids the episode's reward.
+_PAGING_HINT = (
+    " Read the rest in slices: run_bash_command with `sed -n {first},{last}p FILE`, or run_python on the file."
+)
 
 
 def _format_task_limits(max_turns: int, max_tool_calls_per_turn: int) -> str:
@@ -204,6 +216,7 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         self._trajectory_lock = Lock()
 
         kwargs.setdefault("max_tool_calls_per_turn", self.DEFAULT_MAX_TOOL_CALLS_PER_TURN)
+        kwargs.setdefault("max_observation_chars", _DEFAULT_MAX_OBSERVATION_CHARS)
         super().__init__(tool_registry=build_tools(code_timeout), **kwargs)
         assert self.max_tool_calls_per_turn is not None
         actual_limit = _format_task_limits(self.max_turns, self.max_tool_calls_per_turn)
@@ -215,6 +228,27 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
             )
         else:
             self.system_prompt = f"{prompt}\n\n{actual_limit}"
+
+    def _truncate_observation(self, content: str, limit: int | None = None) -> str:
+        """Keeps the head and the tail (a file's first rows, a traceback's last line) and says how many characters went.
+        Where a shell is allowed the notice also names the next line not shown, to read in a small window."""
+        limit = self.max_observation_chars if limit is None else limit
+        if not limit or len(content) <= limit:
+            return content
+        bound = _ACTIVE_SESSION.get()
+        sealed = isinstance(bound, StagedWorkspace) and bound.workspace is None
+        wide = len(content) + _SLICE_LINES  # widest digits any count or line number can have: the reply stays <= limit
+        hint = "" if sealed else _PAGING_HINT.format(first=wide, last=wide)
+        keep = limit - len(_OMITTED.format(dropped=wide, total=wide, hint=hint))
+        if keep <= 0:
+            return super()._truncate_observation(content, limit)
+        tail = keep // 3
+        head = content[: keep - tail]
+        first = head.count("\n") + 1
+        if not sealed:
+            hint = _PAGING_HINT.format(first=first, last=first + _SLICE_LINES)
+        notice = _OMITTED.format(dropped=len(content) - keep, total=len(content), hint=hint)
+        return head + notice + content[len(content) - tail :]
 
     def _load_manifest(self, manifest: str | list[str]) -> Manifest:
         if isinstance(manifest, str):
