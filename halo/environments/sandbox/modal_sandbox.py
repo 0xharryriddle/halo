@@ -242,9 +242,14 @@ class ModalSandbox(SandboxExecutor):
     def _create_sandbox(self):
         try:
             return self.modal.Sandbox.create(
-                app=self.app, image=self.image, cpu=self.cpu, memory=self.memory_mb,
-                timeout=self.sandbox_timeout, idle_timeout=IDLE_TIMEOUT_SECONDS,
-                block_network=True, workdir=WORKSPACE,
+                app=self.app,
+                image=self.image,
+                cpu=self.cpu,
+                memory=self.memory_mb,
+                timeout=self.sandbox_timeout,
+                idle_timeout=IDLE_TIMEOUT_SECONDS,
+                block_network=True,
+                workdir=WORKSPACE,
             )
         except Exception as exc:
             raise SandboxInfraError(f"modal sandbox provisioning failed: {type(exc).__name__}: {exc}") from exc

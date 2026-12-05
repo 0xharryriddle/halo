@@ -38,7 +38,9 @@ def test_first_mismatch_reports_substitution_and_truncation():
 
 def test_tool_receipt_requires_actual_call_and_family_reasoning():
     call = {
-        "id": "call-0", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"data/probe.txt"}'}
+        "id": "call-0",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": '{"path":"data/probe.txt"}'},
     }
     msg = {"content": None, "tool_calls": [call], "reasoning": "private analysis"}
     choice = {"finish_reason": "tool_calls", "message": msg}

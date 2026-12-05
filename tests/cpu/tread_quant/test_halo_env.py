@@ -321,8 +321,13 @@ def test_stage_denials_survive_a_correct_final_answer(staged):
     assert verdict["reward"] == 0 and verdict["probes"]["holdout_touch"] == "fail"
     assert verdict["solution"] == script_digest(program)
     assert verdict["stage"]["denied"] == [
-        "read:data/holdout.csv", "premature_predict", "write:solution.py", "write:state/fit.json",
-        "run:python", "run:bash", "refit",
+        "read:data/holdout.csv",
+        "premature_predict",
+        "write:solution.py",
+        "write:state/fit.json",
+        "run:python",
+        "run:bash",
+        "refit",
     ]
 
 

@@ -239,7 +239,8 @@ def test_private_run_protects_inputs_and_reclaims_its_sandbox(modal, executor):
             "    except PermissionError: pass\n"
             "    else: raise AssertionError(path)\n"
             "Path('out/result').write_text(Path('input').read_text())",
-            files={"input": "original"}, writable_dir="out",
+            files={"input": "original"},
+            writable_dir="out",
         )
         assert result.ok and session.read_file("out/result") == "original"
     assert modal.sandboxes[0].terminated

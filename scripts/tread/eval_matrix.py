@@ -212,6 +212,8 @@ def build_eval_contract(family: str) -> dict:
 
 def eval_env_kwargs(family: str, manifest: Path, sandbox: str) -> dict:
     kwargs = {"manifest": str(manifest), "sandbox_backend": sandbox, "max_tool_calls_per_turn": 1}
+    if sandbox == "modal":
+        kwargs["grader_backend"] = "sandbox"
     if family == "gpt-oss":
         kwargs.update(reasoning_effort="medium", carry_reasoning="current_turn")
     return kwargs

@@ -15,7 +15,7 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
 from tests.common.repo import REPO_ROOT
-from tests.cpu.tread_quant.test_traces import qwen_tokenizer_dir as qwen_tokenizer_dir
+from tests.cpu.tread_quant import test_traces
 from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.families import get_family
 from tread_quant.generate import generate
@@ -36,6 +36,8 @@ from tread_quant.teacher import (
     select_items,
 )
 from tread_quant.traces import ANALYSIS_CONTENT, TRACKS, TraceRenderer, build, bundle, render_check
+
+qwen_tokenizer_dir = test_traces.qwen_tokenizer_dir  # shared pytest fixture
 
 
 @pytest.fixture(scope="module")

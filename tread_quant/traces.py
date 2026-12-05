@@ -350,9 +350,13 @@ def _build(
             "producer": producer,
             "oracle_sha256": oracle_sha,
             **episode_evidence(
-                path, record, canonical,
+                path,
+                record,
+                canonical,
                 receipt={"disposition": "graded", "seed": grade_seed(item_id), "probes": probes, "stage": stage},
-                reward=regrade.reward, solution_sha=digest, regrade_seconds=regrade_seconds,
+                reward=regrade.reward,
+                solution_sha=digest,
+                regrade_seconds=regrade_seconds,
             ),
         }
         if origin := attribution(record, producer, rights):
@@ -785,13 +789,16 @@ def bundle(
                     budget_drops[reason] += 1
                 continue
             provenance = {
-                key: value for key, value in row.items()
+                key: value
+                for key, value in row.items()
                 if key not in {"messages", "tools", "item_id", "source", "attribution", "replay_mode"}
             }
             if row.get("replay_mode"):
                 provenance.update(
                     producer=(row["attribution"].get("generated_by") or row["source"]),
-                    oracle_receipt={"disposition": "not_applicable"}, oracle_sha256=None, reward=None,
+                    oracle_receipt={"disposition": "not_applicable"},
+                    oracle_sha256=None,
+                    reward=None,
                 )
             if "trace_sha256" in row:
                 if row["trace_sha256"] != json_digest(row["messages"]):

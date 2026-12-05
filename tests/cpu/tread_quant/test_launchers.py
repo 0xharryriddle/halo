@@ -174,7 +174,6 @@ def test_modal_eval_separates_engine_and_evaluator():
         "family": "gpt-oss",
         "dataset": "/outputs/rows.jsonl",
         "manifest": "/outputs/items.jsonl",
-        "sandbox_secret": "tread-sandbox",
         "vllm_secret": "tread-vllm",
         "hf_secret": "tread-hub",
     }
@@ -187,7 +186,7 @@ def test_modal_eval_separates_engine_and_evaluator():
     assert int(eval_matrix.option(job["server_argv"], "--max-model-len")) == (
         load_budget_preregistration().raise_rule.serving_window
     )
-    assert job["sandbox_secret"] == "tread-sandbox"
+    assert job["secret_names"] == ["tread-hub", "tread-vllm"]
     assert job["hf_secret"] == "tread-hub"
     assert job["output"] == "/outputs/test"
 
@@ -335,6 +334,8 @@ def _hf_args(config, family="qwen"):
 
 
 def _modal_args(kind):
+    if kind == "stage-weights":
+        return [kind, "--model", "Qwen/Qwen3-4B-Instruct-2507", "--workspace", "research", "--timeout", "3600"]
     common = [kind, "--gpu", "B200", "--gpus", "2", "--output-name", "test", "--timeout", "3600"]
     if kind != "eval":
         return [*common, "--config", "/outputs/train.yaml", "--workspace", "research"]
@@ -342,8 +343,6 @@ def _modal_args(kind):
         *common,
         "--workspace",
         "research",
-        "--sandbox-workspace",
-        "sandboxes",
         "--startup-timeout",
         "600",
         "--model",
@@ -354,8 +353,6 @@ def _modal_args(kind):
         "/outputs/dev.jsonl",
         "--manifest",
         "/outputs/dev.manifest.jsonl",
-        "--sandbox-secret",
-        "tread-tools",
         "--vllm-secret",
         "tread-vllm",
     ]
@@ -390,6 +387,9 @@ def _pricing(route):
             _ceiling("hf", "team", 0.32, "jobs-overhead", "bucket:team/data"),
             _ceiling("modal", "sandboxes", 0.03, "trainer-sandboxes"),
         ]
+    elif route == "modal-stage-weights":
+        rates = [_rate("modal", "research", "CPU", 2)]
+        ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache")]
     else:
         rates = [_rate("modal", "research", "B200", 6)]
         ceilings = [
@@ -397,11 +397,13 @@ def _pricing(route):
         ]
         if route == "modal-eval":
             rates.append(_rate("modal", "research", "CPU", 2))
-            ceilings.append(_ceiling("modal", "sandboxes", 0.50, "eval-sandboxes:tread-tools"))
+            ceilings[0]["covers"].append("eval-sandboxes")
     return {"schema": "tread-launch-pricing/1", "route": route, "rates": rates, "ceilings": ceilings}
 
 
-@pytest.mark.parametrize("route", ["modal-eval", "modal-sft", "modal-offline-grpo", "hf-online-grpo"])
+@pytest.mark.parametrize(
+    "route", ["modal-eval", "modal-stage-weights", "modal-sft", "modal-offline-grpo", "hf-online-grpo"]
+)
 @pytest.mark.parametrize("cap", [None, "nan", "inf", "-inf", "0", "-0.01", "not-a-quote"])
 def test_execution_refuses_invalid_cap_without_side_effects(route, cap, offline_launcher, monkeypatch, capsys):
     launcher, args = (
@@ -452,7 +454,7 @@ def test_invalid_pricing_never_stages_reads_credentials_or_submits(
     launcher, args = (hf, _hf_args(offline_launcher)) if is_hf else (modal_app, _modal_args("eval"))
     payload = _pricing(route)
     rate, ceiling = payload["rates"][0], payload["ceilings"][-1]
-    cap = ("0.34" if is_hf else "16.49") if fault == "over-budget" else "20"
+    cap = ("0.34" if is_hf else "15.99") if fault == "over-budget" else "20"
     if fault == "wrong-route":
         payload["route"] = "modal-offline-grpo"
     elif fault == "wrong-provider":
@@ -616,7 +618,7 @@ def test_hf_refuses_other_external_rewards_before_submission(source, offline_lau
     assert "external reward" in capsys.readouterr().err.splitlines()[-1]
 
 
-@pytest.mark.parametrize("kind,cap", [("sft", "12"), ("offline-grpo", "12"), ("eval", "16.50")])
+@pytest.mark.parametrize("kind,cap", [("sft", "12"), ("offline-grpo", "12"), ("eval", "16"), ("stage-weights", "2")])
 def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
     kind, cap, offline_launcher, monkeypatch, capsys
 ):
@@ -627,11 +629,20 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
     def volume(name, *, create_if_missing, **kwargs):
         assert create_if_missing is False
         observations["volumes"].append(name)
-        return object()
+        return SimpleNamespace(commit=lambda: observations.update(committed=name))
 
     def function(**kwargs):
         observations["function"] = kwargs
-        return lambda fn: SimpleNamespace(remote=lambda spec, *_: observations.update(remote=spec))
+
+        def decorator(fn):
+            def remote(spec, *args):
+                observations["remote"] = spec
+                if kind == "stage-weights":
+                    return fn(spec, *args)
+
+            return SimpleNamespace(remote=remote)
+
+        return decorator
 
     def sandbox(*args, **kwargs):
         observations["sandbox"] = kwargs
@@ -639,27 +650,54 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
 
     image = SimpleNamespace()
     image.entrypoint = image.run_commands = image.env = image.add_local_dir = lambda *args, **kwargs: image
+    image.pip_install = lambda *args, **kwargs: image
     api = SimpleNamespace(
         App=lambda name: SimpleNamespace(function=function, run=lambda **kwargs: nullcontext()),
         Volume=SimpleNamespace(from_name=volume),
-        Secret=SimpleNamespace(from_name=lambda *args, **kwargs: object()),
-        Image=SimpleNamespace(from_registry=lambda name: image),
+        Secret=SimpleNamespace(from_name=lambda name, *, required_keys=(): (name, tuple(required_keys))),
+        Image=SimpleNamespace(from_registry=lambda name: image, debian_slim=lambda **kwargs: image),
         Sandbox=SimpleNamespace(create=sandbox),
         enable_output=nullcontext,
     )
     monkeypatch.setitem(sys.modules, "modal", api)
     monkeypatch.setattr(modal_app, "stage_checkout", lambda *args, **kwargs: "snapshot")
     monkeypatch.setattr(modal_app, "wait_for_server", lambda *args, **kwargs: None)
+    if kind == "stage-weights":
+
+        def download(model, *, revision, cache_dir, token, ignore_patterns):
+            assert token is False
+            assert model == "Qwen/Qwen3-4B-Instruct-2507"
+            assert revision == "cdbee75f17c01a7cc42f958dc650907174af0554"
+            assert {"original/*", "metal/*"} <= set(ignore_patterns)
+            return f"{cache_dir}/models--{model.replace('/', '--')}/snapshots/{revision}"
+
+        monkeypatch.setattr("huggingface_hub.snapshot_download", download)
     _run_launcher(monkeypatch, modal_app, _modal_args(kind), "--execute", "--max-usd", cap, "--pricing", str(price))
-    receipt = json.loads(capsys.readouterr().out.splitlines()[0])
+    lines = capsys.readouterr().out.splitlines()
+    receipt = json.loads(lines[0])
     assert Decimal(receipt["max_usd"]) == Decimal(receipt["reserved_usd"]) == Decimal(cap)
     assert observations["remote"]["spend_admission"] == receipt
     assert observations["function"]["timeout"] == 3600
+    if kind == "stage-weights":
+        assert observations["function"].get("gpu") is None
+        assert observations["volumes"] == ["tread-hf-cache"]
+        assert observations["committed"] == "tread-hf-cache"
+        assert "sandbox" not in observations
+        assert lines[-1] == (
+            "/hf-cache/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554"
+        )
+        return
     assert observations["function"]["gpu"] == (None if kind == "eval" else "B200:2")
     assert observations["volumes"] == ["tread-hf-cache", "tread-runs"]
     if kind == "eval":
         assert observations["sandbox"]["timeout"] == 4200
         assert observations["sandbox"]["gpu"] == "B200:2"
+        assert receipt["accounts"] == [{"provider": "modal", "account": "research", "reserved_usd": "16"}]
+        assert (
+            observations["function"]["secrets"]
+            == observations["sandbox"]["secrets"]
+            == [("tread-vllm", ("VLLM_API_KEY",))]
+        )
         assert {name: Decimal(cost) for name, cost in receipt["allocations_usd"].items()} == {
             "server": 14,
             "evaluator": 2,

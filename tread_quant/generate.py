@@ -145,8 +145,13 @@ def generate(
     composition = None
     extra = 0
     if plan is not None:
-        if split not in (DEV, FINAL) or not run_admission or pairs is not None or families is not None or salt or (
-            start is not None and start < 0
+        if (
+            split not in (DEV, FINAL)
+            or not run_admission
+            or pairs is not None
+            or families is not None
+            or salt
+            or (start is not None and start < 0)
         ):
             required_split = FINAL if split == FINAL else "dev or final"
             raise ValueError(

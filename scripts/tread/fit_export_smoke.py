@@ -66,10 +66,16 @@ def compare_logits(base, adapted, folded):
         raise ValueError("nonfinite logits from base, adapter or folded export")
     delta = (adapted - base).abs()
     error = (adapted - folded).abs()
-    return {"atol": _ATOL, "rtol": _RTOL, "shape": list(folded.shape), "max_abs_error": error.max().item(),
-            "mean_abs_error": error.mean().item(), "base_to_adapter_max_abs": delta.max().item(),
-            "base_to_adapter_mean_abs": delta.mean().item(),
-            "pass": error.mean().item() < delta.mean().item() and torch.allclose(adapted, folded, atol=_ATOL, rtol=_RTOL)}
+    return {
+        "atol": _ATOL,
+        "rtol": _RTOL,
+        "shape": list(folded.shape),
+        "max_abs_error": error.max().item(),
+        "mean_abs_error": error.mean().item(),
+        "base_to_adapter_max_abs": delta.max().item(),
+        "base_to_adapter_mean_abs": delta.mean().item(),
+        "pass": error.mean().item() < delta.mean().item() and torch.allclose(adapted, folded, atol=_ATOL, rtol=_RTOL),
+    }
 
 
 def _frozen_base(base, export, target_modules, hero):
@@ -131,7 +137,11 @@ def _fit_checks(args, receipt):
     track, spec = args.track, TRACKS[args.track]
     checkpoint = (args.run / f"checkpoint-{args.steps}").resolve(strict=True)
     export = args.export.resolve(strict=True)
-    receipt.update(checkpoint=str(checkpoint), export=str(export), steps=finite_steps(read_object(checkpoint / TRAINER_STATE_FILE), args.steps))
+    receipt.update(
+        checkpoint=str(checkpoint),
+        export=str(export),
+        steps=finite_steps(read_object(checkpoint / TRAINER_STATE_FILE), args.steps),
+    )
     revision = BASE_REVISIONS[spec.model]
     origin = read_object(export / RECEIPT)
     if (origin.get("track"), origin.get("base_model"), origin.get("base_revision")) != (track, spec.model, revision):
@@ -147,10 +157,21 @@ def _fit_checks(args, receipt):
     recipe = yaml.safe_load((ROOT / "tread_quant/configs" / spec.sft_recipe).read_bytes())
     targets = recipe["lora_target_modules"]
     hero = track == "ft-gpt-oss"
-    receipt.update(base_model=spec.model, base_revision=revision, adapter_sha256=file_sha256(directory / ADAPTER_SAFETENSORS_FILE),
-                   updated_b_matrices=_adapter_updates(directory, hero), frozen_base=_frozen_base(base, export, set(targets), hero))
-    options = ModelArguments(model_name_or_path=str(base), use_peft=True, lora_r=recipe["lora_r"],
-                             lora_alpha=recipe["lora_alpha"], lora_target_modules=list(targets), trust_remote_code=False)
+    receipt.update(
+        base_model=spec.model,
+        base_revision=revision,
+        adapter_sha256=file_sha256(directory / ADAPTER_SAFETENSORS_FILE),
+        updated_b_matrices=_adapter_updates(directory, hero),
+        frozen_base=_frozen_base(base, export, set(targets), hero),
+    )
+    options = ModelArguments(
+        model_name_or_path=str(base),
+        use_peft=True,
+        lora_r=recipe["lora_r"],
+        lora_alpha=recipe["lora_alpha"],
+        lora_target_modules=list(targets),
+        trust_remote_code=False,
+    )
     pc = ParallelismConfig(expert_lora=split_expert_lora_targets(options))
     load = {"dtype": torch.bfloat16, "attn_implementation": "eager", "trust_remote_code": False, "reset_sinks": False}
     model, _ = load_distributed_model(str(base), pc, **load)
@@ -165,7 +186,11 @@ def _fit_checks(args, receipt):
     torch.cuda.empty_cache()
     folded, _ = load_distributed_model(str(export), ParallelismConfig(), **load)
     receipt["standalone_reload"] = True
-    receipt["logits"] = {"prompt": _PROMPT, "prompt_ids": ids.tolist()[0], **compare_logits(initial, adapted, _logits(folded, ids))}
+    receipt["logits"] = {
+        "prompt": _PROMPT,
+        "prompt_ids": ids.tolist()[0],
+        **compare_logits(initial, adapted, _logits(folded, ids)),
+    }
     if not receipt["logits"]["pass"]:
         raise ValueError("folded export does not reproduce the learned policy on the fixed prompt")
     receipt["export_files_sha256"] = _export_hashes(export)
@@ -186,8 +211,12 @@ async def _golden(weights, base_url, trajectory_path):
     body = {"seed": 0}
     if family == "gpt-oss":
         body["stop_token_ids"] = [HARMONY_CALL_TOKEN_ID]
-    async with AsyncOpenAI(base_url=local_base_url(base_url), api_key=LOCAL_SERVER_API_KEY, max_retries=0,
-                           http_client=httpx.AsyncClient(trust_env=False, follow_redirects=False)) as client:
+    async with AsyncOpenAI(
+        base_url=local_base_url(base_url),
+        api_key=LOCAL_SERVER_API_KEY,
+        max_retries=0,
+        http_client=httpx.AsyncClient(trust_env=False, follow_redirects=False),
+    ) as client:
         models = await client.models.list()
         if not any(card.id == str(export) and getattr(card, "root", None) == str(export) for card in models.data):
             raise ValueError("vLLM /models must identify the exact tested export as both model ID and root")
@@ -196,18 +225,33 @@ async def _golden(weights, base_url, trajectory_path):
             write_jsonl(manifest, [item.record()])
             options = eval_env_kwargs(family, manifest, "bubblewrap")
             with closing(TreadQuantEnvironment(**options, grader_backend="bwrap")) as env:
-                trajectory = await run_episode(env, item.prompt, {ITEM_ID_FIELD: item.item_id}, client,
-                                               rollout=rollout, extra_body=body)
+                trajectory = await run_episode(
+                    env, item.prompt, {ITEM_ID_FIELD: item.item_id}, client, rollout=rollout, extra_body=body
+                )
                 row = {"type": "episode", "id": item.item_id, "sample_index": 0, **serialize_trajectory(trajectory)}
-                meta = {"type": "meta", "env_type": "tread_quant", "model": str(export), "split": DEV,
-                        "num_samples": 1, "max_turns": env.max_turns}
+                meta = {
+                    "type": "meta",
+                    "env_type": "tread_quant",
+                    "model": str(export),
+                    "split": DEV,
+                    "num_samples": 1,
+                    "max_turns": env.max_turns,
+                }
     write_jsonl(trajectory_path, [meta, row], exclusive=True)
     reason = episode_end_reason(row, meta["max_turns"])
     verdict = row["info"].get(VERDICT_KEY) or {}
-    return {"item_id": item.item_id, "input_sha256": item.public_digest(), "oracle_sha256": oracle_digest(),
-            "trajectory": str(trajectory_path), "trajectory_sha256": file_sha256(trajectory_path), "end_reason": reason,
-            "solution_sha256": verdict.get("solution"), "probes": verdict.get("probes"), "reward": verdict.get("reward"),
-            "pass": reason == "final_answer" and bool(verdict.get("probes")) and verdict.get("reward") == 1}
+    return {
+        "item_id": item.item_id,
+        "input_sha256": item.public_digest(),
+        "oracle_sha256": oracle_digest(),
+        "trajectory": str(trajectory_path),
+        "trajectory_sha256": file_sha256(trajectory_path),
+        "end_reason": reason,
+        "solution_sha256": verdict.get("solution"),
+        "probes": verdict.get("probes"),
+        "reward": verdict.get("reward"),
+        "pass": reason == "final_answer" and bool(verdict.get("probes")) and verdict.get("reward") == 1,
+    }
 
 
 def main(argv=None):
@@ -225,10 +269,16 @@ def main(argv=None):
         sub.add_argument("--out", type=Path, required=True, help="new JSON receipt outside the checkout")
     args = parser.parse_args(argv)
     trajectory = args.out.resolve().with_suffix(".golden.jsonl")
-    if args.out.exists() or args.out.resolve().is_relative_to(ROOT) or (args.command == "golden" and trajectory.exists()):
+    if (
+        args.out.exists()
+        or args.out.resolve().is_relative_to(ROOT)
+        or (args.command == "golden" and trajectory.exists())
+    ):
         parser.error("choose new scratch paths for the receipt and adjacent golden trajectory")
-    receipt = {"schema": "tread-fit-weights/1" if args.command == "weights" else "tread-fit-export-smoke/1",
-               "verdict": "block"}
+    receipt = {
+        "schema": "tread-fit-weights/1" if args.command == "weights" else "tread-fit-export-smoke/1",
+        "verdict": "block",
+    }
     try:
         if args.command == "weights":
             receipt["track"] = args.track
@@ -240,8 +290,12 @@ def main(argv=None):
             measured = read_object(args.weights, "tread-fit-weights/1")
             if args.out.resolve().is_relative_to(Path(measured["export"]).resolve()):
                 parser.error("keep the golden receipt outside the immutable export")
-            receipt.update(track=measured["track"], export=measured["export"], weights=str(args.weights.resolve()),
-                           weights_sha256=file_sha256(args.weights))
+            receipt.update(
+                track=measured["track"],
+                export=measured["export"],
+                weights=str(args.weights.resolve()),
+                weights_sha256=file_sha256(args.weights),
+            )
             receipt["golden"] = asyncio.run(_golden(measured, args.base_url, trajectory))
             if receipt["golden"]["pass"]:
                 receipt["verdict"] = "pass"
