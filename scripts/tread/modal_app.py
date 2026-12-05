@@ -19,6 +19,8 @@ import yaml
 
 from scripts.tread.eval_matrix import (
     BASE_REVISIONS,
+    EVAL_SCRIPT,
+    EXTRA_BODY_VARIABLE,
     FAMILIES,
     ROOT,
     SEEDS,
@@ -28,6 +30,7 @@ from scripts.tread.eval_matrix import (
     build_eval_run,
     build_train_command,
     build_vllm_command,
+    eval_extra_body,
     option,
     require_commit,
     require_run_name,
@@ -41,6 +44,7 @@ from scripts.tread.launch_spend import (
     require_max_usd,
 )
 from tread_quant.gate_policy import file_sha256, write_receipt
+from tread_quant.general.items import DEFAULT_SEED, EVAL_SETTINGS, MAX_TURNS, panel_digest
 
 GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
@@ -50,6 +54,8 @@ CACHE = "/hf-cache"
 HUB_CACHE = f"{CACHE}/hub"
 OUTPUTS = "/outputs"
 ARM_SCHEMA = "tread-modal-eval-arm/1"
+GENERAL_ARM_SCHEMA = "tread-modal-general-arm/1"
+GENERAL_DATASET = "tread_quant/general/data/dev.jsonl"
 DEFAULT_EVAL_WORKERS = 16
 LOCKED_PANEL = "tread_quant/general/data/locked*.jsonl"
 
@@ -86,6 +92,7 @@ def build_spec(
     manifest: str | None = None,
     prompt: str | None = None,
     split: str = "dev",
+    general: bool = False,
     max_workers: int = DEFAULT_EVAL_WORKERS,
     keep_reasoning: bool = False,
     timeout: int = 14400,
@@ -160,8 +167,10 @@ def build_spec(
         if hf_secret:
             job["hf_secret"] = hf_secret
         return job
-    if not model or family not in FAMILIES or not dataset or not manifest:
-        raise ValueError("eval needs --model, --family, --dataset and --manifest")
+    if not model or family not in FAMILIES or not (general or (dataset and manifest)):
+        raise ValueError("eval needs --model, --family, --dataset and --manifest (or --general)")
+    if general and (dataset or manifest or prompt or keep_reasoning or split != "dev"):
+        raise ValueError("--general fixes the dev panel and its settings")
     declared_model_revision(model)
     if split not in ("dev", "final") or max_workers < 1:
         raise ValueError("eval needs split dev/final and a positive max-workers")
@@ -169,7 +178,7 @@ def build_spec(
         raise ValueError("eval needs --vllm-secret and a distinct optional --hf-secret")
     job.update(
         server_image=VLLM_IMAGE,
-        server_argv=build_vllm_command(model, family, port=8000, host="0.0.0.0", tp=gpus),
+        server_argv=build_vllm_command(model, family, port=8000, host="0.0.0.0", tp=gpus, **_served(model, general)),
         server_env={
             "HF_HOME": CACHE,
             "VLLM_SERVER_DEV_MODE": "0",
@@ -180,13 +189,14 @@ def build_spec(
         vllm_secret=vllm_secret,
         model=model,
         family=family,
-        dataset=dataset,
+        dataset=GENERAL_DATASET if general else dataset,
         manifest=manifest,
         prompt=prompt,
         split=split,
-        seeds=list(SEEDS),
+        seeds=[DEFAULT_SEED] if general else list(SEEDS),
         max_workers=max_workers,
         keep_reasoning=keep_reasoning,
+        **({"panel": "general"} if general else {}),
     )
     return job
 
@@ -233,21 +243,28 @@ def _prepare_remote_output(job: dict, snapshot: str) -> Path:
     return output
 
 
+def _served(model: str, general: bool) -> dict:
+    # General arms serve under the checkpoint name itself so the trajectory names the arm the gate compares.
+    return {"served_name": model} if general else {}
+
+
 def eval_launch_binding(job: dict) -> dict:
     """Read checkpoint identity from the launched vLLM command, never from its request alias."""
     model, family, argv = job["model"], job["family"], job["server_argv"]
+    general = job.get("panel") == "general"
     if (
         job["kind"] != "eval"
         or job["split"] not in ("dev", "final")
         or not isinstance(model, str)
         or not model.strip()
+        or (general and (job["dataset"], job["split"], job["seeds"]) != (GENERAL_DATASET, "dev", [DEFAULT_SEED]))
     ):
         raise ValueError("expected a Modal evaluation launch naming a checkpoint and split")
     declared_model_revision(model)
     if not isinstance(job["gpu"], str):
         raise ValueError("missing Modal GPU topology")
     tp = int(job["gpu"].partition(":")[2] or 1)
-    if argv != build_vllm_command(model, family, port=8000, host="0.0.0.0", tp=tp):
+    if argv != build_vllm_command(model, family, port=8000, host="0.0.0.0", tp=tp, **_served(model, general)):
         raise ValueError("Modal server command differs from the declared checkpoint or serving recipe")
     return {
         "model": argv[2],
@@ -324,6 +341,34 @@ def _run_eval(job: dict, endpoint: str, output: Path) -> None:
             subprocess.run(run["argv"], env={**os.environ, **run["env"]}, check=True)
             receipt["trajectories"][str(seed)] = file_sha256(Path(run["trajectory"]))
     write_receipt(output / "arm.json", receipt)
+
+
+def _run_general(job: dict, endpoint: str, output: Path) -> None:
+    """One greedy pass over the public general dev panel; the sealed locked panel is never staged or named."""
+    binding = eval_launch_binding(job)
+    trajectory = output / f"general-seed-{DEFAULT_SEED}.jsonl"
+    env_kwargs = {"panel_set": "dev", "seed": DEFAULT_SEED, "grader_backend": "halo:modal"}
+    settings = [arg for key, value in EVAL_SETTINGS.items() for arg in (f"--{key}", str(value))]
+    argv = [
+        *("python", EVAL_SCRIPT, "--env_type", "tread_general", "--dataset", GENERAL_DATASET, "--split", "dev"),
+        *("--id_field", "item_id", "--context_fields", "item_id", "--env_kwargs", json.dumps(env_kwargs)),
+        *("--num_examples", "0", "--num_samples", "1", "--max_turns", str(MAX_TURNS), *settings),
+        *("--max_workers", str(job["max_workers"]), "--base_url", endpoint + "/v1", "--model", job["model"]),
+        *("--save_trajectories", str(trajectory)),
+    ]
+    env = {**os.environ, EXTRA_BODY_VARIABLE: eval_extra_body(job["family"], DEFAULT_SEED)}
+    subprocess.run(argv, env=env, check=True)
+    write_receipt(
+        output / "arm.json",
+        {
+            "schema": GENERAL_ARM_SCHEMA,
+            **binding,
+            "checkpoint_pin": _checkpoint_pin(job["model"], binding["model_revision"]),
+            "launch_sha256": file_sha256(output / "launch.json"),
+            "panel_sha256": panel_digest(),
+            "trajectories": {str(DEFAULT_SEED): file_sha256(trajectory)},
+        },
+    )
 
 
 def _spend_admission(
@@ -485,7 +530,7 @@ def run_modal(
                 if endpoint is None:
                     subprocess.run(spec["argv"], check=True)
                 else:
-                    _run_eval(spec, endpoint, output)
+                    (_run_general if spec.get("panel") == "general" else _run_eval)(spec, endpoint, output)
             finally:
                 cache.commit()
                 outputs.commit()
@@ -540,6 +585,7 @@ def main() -> None:
     parser.add_argument("--split", choices=("dev", "final"), default="dev", help="Eval split")
     parser.add_argument("--max-workers", type=int, default=DEFAULT_EVAL_WORKERS, help="Concurrent eval episodes")
     parser.add_argument("--keep-reasoning", action="store_true", help="Keep reasoning in saved eval trajectories")
+    parser.add_argument("--general", action="store_true", help="Eval: score the general retention dev panel")
     parser.add_argument("--cache-volume", default="tread-hf-cache", help="Modal volume for the HF cache")
     parser.add_argument("--output-volume", default="tread-runs", help="Modal volume for run outputs")
     parser.add_argument("--hf-secret", help="Optional Modal secret holding HF_TOKEN")
