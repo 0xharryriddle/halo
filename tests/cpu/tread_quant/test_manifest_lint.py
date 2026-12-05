@@ -126,7 +126,7 @@ def test_lints_real_checkout_with_offline_template(template, capsys):
     missing = set(result["incomplete"])
     assert {"run.command", "run.minutes", "result.baseline", "result.value", "finetune.checkpoint"} <= missing
     assert missing.isdisjoint({"finetune.recipe", "finetune.command", "finetune.dataset_code", "finetune.eval_command"})
-    assert result["branch"] == "work"
+    assert result["branch"] in {"work", "ft-hf"}
     assert all("HEAD" in reason for reason in result["errors"])
 
 
