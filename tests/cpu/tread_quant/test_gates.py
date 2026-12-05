@@ -214,7 +214,8 @@ def test_pair_summary_joins_matched_native_trajectory_rows(tmp_path, capsys):
     assert _gate("teacher", tmp_path, capsys, ["--eval", summary, "--manifest", manifest])[0] == 2
 
 
-def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("staged_model", [False, True])
+def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp_path, monkeypatch, staged_model):
     remote = tmp_path / "remote"
     remote.mkdir()
     manifest = _manifest(remote / "dev.manifest.jsonl", 1)
@@ -224,11 +225,17 @@ def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp
     dataset.write_text('{"item_id":"0-trap"}\n{"item_id":"0-clean_twin"}\n')
     method = eval_matrix.ROOT / eval_matrix.METHODOLOGY_FILE
     model = "Qwen/Qwen3-4B-Instruct-2507"
+    revision = eval_matrix.BASE_REVISIONS[model]
+    if staged_model:
+        checkpoint = remote / f"models--{model.replace('/', '--')}" / "snapshots" / revision
+        checkpoint.mkdir(parents=True)
+        model = str(checkpoint)
 
     # Stand in only for the external Halo evaluator. The launcher publishes the real receipts.
     def evaluate(argv, *, env, check):
         option = eval_matrix.option
         kwargs = json.loads(option(argv, "--env_kwargs"))
+        assert (kwargs["sandbox_backend"], kwargs["grader_backend"]) == ("modal", "sandbox")
         system = SYSTEM_PROMPT
         if "-c" in argv:
             system += "\n\n" + Path(argv[3]).read_text()
@@ -280,7 +287,6 @@ def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp
             dataset=str(dataset),
             manifest=str(manifest),
             prompt=prompt,
-            sandbox_secret="sandbox",
             vllm_secret="server",
         )
         output = remote / role
@@ -302,7 +308,7 @@ def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp
     arm_file = target / "arm.json"
     seed_file = target / "seed-0.jsonl"
     arm = json.loads(arm_file.read_text())
-    assert arm["model_revision"] == eval_matrix.BASE_REVISIONS[model]
+    assert (arm["model_revision"], arm["checkpoint_pin"]) == (None if staged_model else revision, revision)
     launch_file = target / "launch.json"
     launch = json.loads(launch_file.read_bytes())
     for key, other in (

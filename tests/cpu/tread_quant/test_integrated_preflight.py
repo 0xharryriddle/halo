@@ -773,12 +773,22 @@ def test_judged_shell_command_scores_selected_bundle(model, track, split, tmp_pa
     assert controls == ({(1.0, 2048, (200012,))} if track == "ft-gpt-oss" else {(0.7, 1536, ())})
 
 
-def test_modal_stages_importable_checkout_at_the_requested_commit(tmp_path):
+def test_modal_stages_importable_checkout_at_the_requested_commit(tmp_path, monkeypatch):
     # Resolve the live tree's commit; the new regression itself leaves it dirty until it is integrated.
     commit, dirty = modal_app.get_checkout_pin(REPO_ROOT, None, allow_dirty=True)
     with pytest.raises(ValueError, match="not the current checkout"):
         modal_app.get_checkout_pin(REPO_ROOT, "0" * 40, allow_dirty=True)
+    sealed = set(REPO_ROOT.glob("tread_quant/general/data/locked*.jsonl"))
+    assert sealed
+    is_file = Path.is_file
+
+    def check_source(path):
+        assert path not in sealed, "sealed general data reached the staging file loop"
+        return is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", check_source)
     assert modal_app.stage_checkout(REPO_ROOT, tmp_path, commit=commit, dirty=dirty)
+    assert not list(tmp_path.glob("tread_quant/general/data/locked*.jsonl"))
     assert (tmp_path / "scripts/tread/modal_app.py").read_bytes() == (
         REPO_ROOT / "scripts/tread/modal_app.py"
     ).read_bytes()
