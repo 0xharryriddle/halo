@@ -1,5 +1,6 @@
 """Preregistered dev panels fill exact admitted-pair quotas within reserved indices."""
 
+import hashlib
 import json
 from collections import Counter
 
@@ -22,9 +23,13 @@ def _panel(start=7, extra=1):
     return {"start": start, "targets": targets, "max_extra_worlds_per_family": extra}
 
 
-def _write_plan(tmp_path, **panels):
+def _write_plan(tmp_path, monkeypatch, **panels):
     path = tmp_path / "panels.yaml"
-    path.write_text(json.dumps(panels))
+    plan = json.dumps(panels).encode()
+    path.write_bytes(plan)
+    amendment = tmp_path / "amendment.yaml"
+    amendment.write_text(json.dumps({"version": 1, "dev_panels_sha256": hashlib.sha256(plan).hexdigest()}))
+    monkeypatch.setattr(generate, "DEV_PANEL_AMENDMENT", amendment)
     return path
 
 
@@ -48,10 +53,10 @@ def toy_worlds(monkeypatch):
     monkeypatch.setattr(generate, "_admit", _fixture_admission)
 
 
-def test_dev_plan_backfills_to_exact_targets_through_last_reserved_index(tmp_path, toy_worlds):
+def test_dev_plan_backfills_to_exact_targets_through_last_reserved_index(tmp_path, monkeypatch, toy_worlds):
     plan = _panel()
     out = tmp_path / "dev"
-    assert _run(_write_plan(tmp_path, toy=plan), out, "--start", "7") == 0
+    assert _run(_write_plan(tmp_path, monkeypatch, toy=plan), out, "--start", "7") == 0
 
     targets = plan["targets"]
     summary = json.loads((out / "dev.summary.json").read_text())
@@ -67,10 +72,10 @@ def test_dev_plan_backfills_to_exact_targets_through_last_reserved_index(tmp_pat
     assert {row["item_id"] for row in read_jsonl(out / "dev.jsonl")} == {row["item_id"] for row in records}
 
 
-def test_dev_plan_stops_at_the_cap_without_publishing_a_short_panel(tmp_path, toy_worlds, capsys):
+def test_dev_plan_stops_at_the_cap_without_publishing_a_short_panel(tmp_path, monkeypatch, toy_worlds, capsys):
     out = tmp_path / "dev"
     with pytest.raises(SystemExit) as exc:
-        _run(_write_plan(tmp_path, toy=_panel(extra=0)), out)
+        _run(_write_plan(tmp_path, monkeypatch, toy=_panel(extra=0)), out)
     assert exc.value.code == 2
     assert "no-edge: admitted 1/2 pairs after 2 world indices" in capsys.readouterr().err
     assert not out.exists()
@@ -93,10 +98,17 @@ def test_dev_plan_rejects_inputs_that_break_the_panel_reservation(tmp_path, monk
         error = "overlap"
     out = tmp_path / "dev"
     with pytest.raises(SystemExit) as exc:
-        _run(_write_plan(tmp_path, **panels), out, *args)
+        _run(_write_plan(tmp_path, monkeypatch, **panels), out, *args)
     assert exc.value.code == 2
     assert error in capsys.readouterr().err.split("error:")[-1]
     assert not out.exists()
+
+
+def test_dev_plan_rejects_bytes_different_from_the_amendment(tmp_path):
+    plan = tmp_path / "renamed.yaml"
+    plan.write_bytes((CONFIG / "dev-panels.yaml").read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="does not match the preregistered dev panels"):
+        generate.load_dev_panels(plan)
 
 
 def test_preregistered_dev_panels_fit_gates_and_reserve_backfill_ranges():

@@ -25,6 +25,8 @@ from tread_quant.sandbox import build_executor
 from tread_quant.selfcheck import admit
 from tread_quant.store import allowed, build_item, read_jsonl, write_jsonl
 
+DEV_PANEL_AMENDMENT = Path(__file__).with_name("configs") / "amendment-2026-12-05.yaml"
+
 
 @dataclass(frozen=True)
 class FinalSplit:
@@ -49,9 +51,9 @@ def _require_keys(value: Any, expected: set[str], field: str) -> dict:
     return value
 
 
-def _load_plan_yaml(path: str | Path, label: str) -> Any:
+def _load_plan_yaml(source: Path | bytes, label: str) -> Any:
     try:
-        return YAML(typ="safe").load(Path(path))
+        return YAML(typ="safe").load(source)
     except YAMLError as exc:
         raise ValueError(f"invalid {label} YAML: {exc}") from exc
 
@@ -74,7 +76,9 @@ def _require_targets(value: Any, field: str, *, protected: bool) -> dict[str, in
 def load_final_split(path: str | Path) -> FinalSplit:
     """Load exact pair targets for the registry's protected and unprotected families."""
     raw = _require_keys(
-        _load_plan_yaml(path, "final split"), {"eval-in", "eval-out", "max_extra_worlds_per_family"}, "final split plan"
+        _load_plan_yaml(Path(path), "final split"),
+        {"eval-in", "eval-out", "max_extra_worlds_per_family"},
+        "final split plan",
     )
     extra = _require_extra_worlds(raw["max_extra_worlds_per_family"])
     eval_in = _require_targets(raw["eval-in"], "eval-in", protected=False)
@@ -83,8 +87,16 @@ def load_final_split(path: str | Path) -> FinalSplit:
 
 
 def load_dev_panels(path: str | Path) -> dict[str, DevPanel]:
-    """Load unprotected family targets and reject overlapping reservations, including backfill."""
-    raw = _load_plan_yaml(path, "dev panels")
+    """Verify the preregistered bytes, then load unprotected targets and nonoverlapping reservations."""
+    amendment = _load_plan_yaml(DEV_PANEL_AMENDMENT, "dev panel amendment")
+    plan = Path(path).read_bytes()
+    if (
+        not isinstance(amendment, dict)
+        or amendment.get("version") != 1
+        or hashlib.sha256(plan).hexdigest() != amendment.get("dev_panels_sha256")
+    ):
+        raise ValueError("the dev plan does not match the preregistered dev panels in amendment-2026-12-05.yaml")
+    raw = _load_plan_yaml(plan, "dev panels")
     if not isinstance(raw, dict) or not raw:
         raise ValueError("dev panel plan must be a nonempty mapping of panel names")
     panels = {}

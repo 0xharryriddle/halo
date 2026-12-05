@@ -49,7 +49,7 @@ python -m tread_quant.generate --split dev --plan tread_quant/configs/dev-panels
 python -m tread_quant.generate --split dev --plan tread_quant/configs/dev-panels.yaml --panel merge-confirmation --out "$BLEND_CONFIRM_DATA" --admit --jobs 8 --backend bwrap
 ```
 
-Before any scoring, freeze each public JSONL with its admitted manifest. Check every pair of admitted dev manifests with `tread_quant.gate_panels.verify_disjoint` for shared worlds or connected input lineages. If two panels overlap, skip the later panel's gate routes without regenerating it. Set `ADMITTED_DEV_PANELS` to a Bash array of the admitted dev directories for the training overlap checks; exclude only panels whose generation failed.
+Before any scoring, freeze each public JSONL with its admitted manifest. Check every pair of admitted dev manifests with `tread_quant.gate_panels.verify_disjoint` for shared worlds or connected input lineages. If two panels overlap, skip the gate routes for the one that appears later in [dev-panels.yaml](configs/dev-panels.yaml), without regenerating it. Set `ADMITTED_DEV_PANELS` to a Bash array of the admitted dev directories for the training overlap checks; exclude only panels whose generation failed.
 
 ### Baseline, teacher and warm-start decisions
 
