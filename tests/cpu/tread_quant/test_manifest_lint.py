@@ -7,7 +7,6 @@ import yaml
 
 from scripts.tread.manifest_lint import main
 
-pytestmark = pytest.mark.cpu
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -132,4 +131,4 @@ def test_lints_real_checkout_with_offline_template(template, capsys):
 
 
 if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__]))
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -120,7 +120,7 @@ def _pin_staged_inputs(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--track", choices=TRACKS, required=True)
+    parser.add_argument("--track", choices=TRACKS, required=True, help="competition track the recipe belongs to")
     parser.add_argument("--recipe", type=Path, required=True, help="Training YAML, refresh YAML or Modal launch.json")
     parser.add_argument("--recipe-sha256", help="Input YAML digest (required for a volume-mounted Modal recipe)")
     parser.add_argument("--warm-start", type=Path, help="Recorded local offline-GRPO model_name_or_path override")

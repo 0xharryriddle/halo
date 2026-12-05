@@ -15,8 +15,6 @@ from tread_quant.items import CLEAN_TWIN, DEV, TRAP, Truth
 from tread_quant.oracles import grade
 from tread_quant.runner import LocalExecutor
 
-pytestmark = pytest.mark.cpu
-
 
 class FlatMomentum(SignalTiming):
     def world(self, seed):

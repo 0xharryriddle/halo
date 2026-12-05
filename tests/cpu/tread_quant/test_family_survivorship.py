@@ -13,8 +13,6 @@ from tread_quant.items import CLEAN_TWIN, DEV, TRAP
 from tread_quant.oracles import grade
 from tread_quant.runner import LocalExecutor
 
-pytestmark = pytest.mark.cpu
-
 
 def _listings(files):
     return {row["symbol"]: row for row in csv.DictReader(io.StringIO(files["data/listings.csv"]))}

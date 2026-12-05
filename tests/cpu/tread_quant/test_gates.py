@@ -12,7 +12,6 @@ from tread_quant.gate_policy import file_sha256, load_policy
 from tread_quant.gates import main
 from tread_quant.halo_env import SYSTEM_PROMPT
 
-pytestmark = pytest.mark.cpu
 TRACK = "ft-hf"
 
 
@@ -549,4 +548,4 @@ def test_warm_start_blend_confirms_against_the_stronger_base_not_its_own_source(
 
 
 if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__]))
+    raise SystemExit(pytest.main([__file__, "-v"]))

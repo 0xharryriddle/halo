@@ -14,8 +14,6 @@ from tread_quant.items import CLEAN_TWIN, DEV, TRAP
 from tread_quant.oracles import grade
 from tread_quant.runner import LocalExecutor
 
-pytestmark = pytest.mark.cpu
-
 
 def _rows(text):
     return list(csv.DictReader(io.StringIO(text)))

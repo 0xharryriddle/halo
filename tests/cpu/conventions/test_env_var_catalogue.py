@@ -31,9 +31,9 @@ THIRD_PARTY_ROWS = {
         "both images do for it"
     ),
     "NCCL_CUMEM_ENABLE": "read by NCCL in the SGLang server; the row exists because docker-compose.sglang.yml must pre-set it",
-    "PYTORCH_CUDA_ALLOC_CONF": (
-        "read by PyTorch's CUDA caching allocator; the row exists because the dense examples launch with "
-        "expandable segments and EP runs leave them off"
+    "WHITECIRCLE_POLICY_IDS": (
+        "read by tread_quant's White Circle calibration, outside halo/ and scripts/; the row exists because the "
+        "hosted online launch must forward the calibrated service IDs"
     ),
 }
 

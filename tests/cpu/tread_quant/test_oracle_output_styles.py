@@ -22,8 +22,6 @@ from tread_quant.oracles import (
 )
 from tread_quant.runner import LocalExecutor
 
-pytestmark = pytest.mark.cpu
-
 ALTERNATE_SERIALIZATION = """
 import csv
 import io
