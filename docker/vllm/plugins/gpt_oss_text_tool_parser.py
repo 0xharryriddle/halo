@@ -26,7 +26,8 @@ parser extracts the calls from the text: every
     to=functions.<NAME> ... json<JSON-OBJECT>
 
 becomes a tool call, with ``<JSON-OBJECT>`` recovered by brace balancing so it is
-robust to the stripped harmony delimiters. The ``final`` channel text (everything
+robust to the stripped harmony delimiters. A tool with exactly one required string parameter also accepts the
+bare payload (``to=functions.run_python codeimport pandas ...``) as that argument. The ``final`` channel text (everything
 after the ``assistant``-prefixed ``final`` marker) is returned as the assistant
 ``content``, which drops the leading ``analysis`` chain-of-thought.
 
@@ -60,6 +61,10 @@ _CALL_RE = re.compile(r"to=functions\.(?P<name>[A-Za-z0-9_\-]+)")
 # it decodes as ``assistantfinal`` (or a start-anchored ``final``). Anchored to start-or-``assistant``
 # only, so ``final`` inside words such as "finally" in the CoT cannot split content.
 _FINAL_RE = re.compile(r"(?:^|assistant)final(?P<text>.*)$", re.DOTALL)
+# What stays between the recipient and the payload once the control tokens are stripped: an optional channel word
+# and the collapsed ``<|constrain|>json`` / ``<|constrain|>code`` word, which is glued to an unquoted payload
+# (``to=functions.run_python codeimport pandas``).
+_PAYLOAD_HEAD_RE = re.compile(r"\s*(?:(?:commentary|analysis|final)\s*)?(?:(?:json|code)\s?)?")
 
 
 def _balanced_json(text: str, start: int) -> tuple[str | None, int]:
@@ -174,6 +179,25 @@ def _resolve_tool_name(raw: str, request: ChatCompletionRequest) -> str:
     return max(prefixes, key=len) if prefixes else raw
 
 
+def _sole_string_param(name: str, request: ChatCompletionRequest) -> str | None:
+    """The one required parameter of declared tool ``name`` when it is a string (``run_python`` ``code``,
+    ``run_bash_command`` ``command``), else ``None``. Only such a tool can take a bare payload as its argument; any
+    other call would need an invented one."""
+
+    def field(obj: Any, key: str) -> Any:
+        return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+
+    for tool in getattr(request, "tools", None) or []:
+        fn = field(tool, "function")
+        if field(fn, "name") != name:
+            continue
+        schema = field(fn, "parameters") or {}
+        required = schema.get("required") or []
+        if len(required) == 1 and (schema.get("properties") or {}).get(required[0], {}).get("type") == "string":
+            return required[0]
+    return None
+
+
 class GptOssTextToolParser(ToolParser):
     """Extract gpt-oss tool calls from the plain-text harmony channel stream."""
 
@@ -207,11 +231,26 @@ class GptOssTextToolParser(ToolParser):
         m = _CALL_RE.search(model_output)
         if m is not None:
             name = _resolve_tool_name(m.group("name"), request)
-            args_str, _ = _balanced_json(model_output, m.end())
-            if args_str is not None:
+            # The channel/constraint word may be glued to the name (``run_pythoncode``): the payload starts
+            # after the resolved tool name, not after the greedy match.
+            start = m.start("name") + len(name) if m.group("name").startswith(name) else m.end()
+            body = model_output[start:]
+            if (later := _CALL_RE.search(body)) is not None:
+                body = body[: later.start()]  # a hallucinated second call is not this call's payload
+            payload = body[_PAYLOAD_HEAD_RE.match(body).end() :]
+            param = _sole_string_param(name, request)
+            if param is not None and payload.strip() and not payload.lstrip().startswith("{"):
+                # ``code<python source>``: the model dropped the JSON wrapper. A one-string-parameter tool has
+                # exactly one meaning for it, so wrap rather than discard the turn. A payload starting ``{`` stays
+                # a JSON attempt: a truncated object is not rescued as source.
+                arguments = json.dumps({param: payload})
+            elif (args_str := _balanced_json(body, 0)[0]) is not None:
                 # Always normalize to valid JSON: a raw invalid string would 400 the
                 # next turn's replay and end the rollout (see _coerce_json_args).
                 arguments = _coerce_json_args(args_str, name)
+            else:
+                arguments = None
+            if arguments is not None:
                 tool_calls.append(
                     ToolCall(
                         id=f"call_{uuid.uuid4().hex[:24]}",

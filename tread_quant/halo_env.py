@@ -250,6 +250,21 @@ class TreadQuantEnvironment(NativeToolUseEnvironment):
         notice = _OMITTED.format(dropped=len(content) - keep, total=len(content), hint=hint)
         return head + notice + content[len(content) - tail :]
 
+    def _coerce_tool_calls(self, tool_calls_data: list[dict[str, Any]]):
+        """Halo reads arguments that are not an object as no arguments. An engine or hosted API sometimes sends the
+        bare source instead of ``{"code": ...}``; for a tool with exactly one required string parameter that string
+        is that parameter, so the turn is not lost. Every arm and every training rollout decodes through here."""
+        calls = super()._coerce_tool_calls(tool_calls_data)
+        for call, data in zip(calls, tool_calls_data, strict=True):
+            raw = (data.get("function") or {}).get("arguments") if isinstance(data.get("function"), dict) else None
+            tool = self.registry.get(call.name)
+            if call.arguments or tool is None or not isinstance(raw, str) or raw.lstrip().startswith("{"):
+                continue
+            required = [parameter for parameter in tool.parameters if parameter.required]
+            if len(required) == 1 and required[0].type == "string" and raw.strip():
+                call.arguments = {required[0].name: raw}
+        return calls
+
     def _load_manifest(self, manifest: str | list[str]) -> Manifest:
         if isinstance(manifest, str):
             paths = [manifest]
