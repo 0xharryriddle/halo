@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 from decimal import Decimal
 from http.server import ThreadingHTTPServer
 
@@ -67,3 +68,29 @@ def test_http_surface_returns_completions_and_refuses_over_cap_without_retry():
             assert reply.json() == REPLY if status == 200 else json.loads(reply.text)["error"]["type"] == "spend_cap"
         finally:
             server.shutdown()
+
+
+def test_shutdown_drains_in_flight_calls_before_the_receipt():
+    proxy = _proxy("1", [])
+    entered = threading.Event()
+
+    def slow(**request):
+        entered.set()
+        time.sleep(0.5)
+        return REPLY
+
+    proxy.upstream.complete = slow
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(proxy))
+    server.daemon_threads, server.block_on_close = False, True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/v1/chat/completions"
+    body = {"model": "teacher", "messages": [], "max_tokens": 2_000}
+    client = threading.Thread(target=httpx.post, args=(url,), kwargs={"json": body, "timeout": 5})
+    client.start()
+    assert entered.wait(5)
+    server.shutdown()
+    proxy.meter.stop("proxy shutting down")
+    server.server_close()
+    receipt = proxy.receipt()
+    assert receipt["responses"] == 1 and Decimal(receipt["reserved_usd"]) == 0
+    client.join(5)

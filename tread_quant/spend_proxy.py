@@ -54,7 +54,10 @@ class CappedProxy:
         return self.meter.complete(self.upstream, request, limit, RequestUsage(), backoff=time.sleep)
 
     def receipt(self) -> dict[str, Any]:
+        with self.meter.condition:
+            outstanding = {"reserved_usd": str(self.meter.reserved), "uncertain_usd": str(self.meter.uncertain)}
         return {
+            **outstanding,
             **self.meter.totals,
             "schema": "tread-spend-proxy/1",
             "model": self.model,
@@ -132,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
     ):
         proxy = CappedProxy(client, secret, model=args.model, max_usd=args.max_usd, limit=limit)
         server = ThreadingHTTPServer(("127.0.0.1", args.port), _handler(proxy))
+        # Non-daemon request threads: server_close() joins in-flight upstream calls before the receipt is written.
+        server.daemon_threads, server.block_on_close = False, True
         sys.stderr.write(f"capped proxy on http://127.0.0.1:{args.port}/v1 (max ${args.max_usd})\n")
         signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
         try:
@@ -139,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             pass
         finally:
+            proxy.meter.stop("proxy shutting down")
             server.server_close()
             args.receipt.write_text(json.dumps(proxy.receipt(), indent=2, sort_keys=True) + "\n")
     return 0
