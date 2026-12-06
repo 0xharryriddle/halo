@@ -493,6 +493,21 @@ def test_cli_exports_single_offline_html(tmp_path):
     assert data and [run["steps"] for run in json.loads(data[1])["runs"]] == [12, 7]
 
 
+def test_config_lists_runs_and_skips_those_not_started_yet(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCRATCH", str(FIXTURES))
+    (tmp_path / "later").mkdir()
+    config = tmp_path / "dashboard.json"
+    config.write_text('{"runs": ["$SCRATCH/full", "missing", "later"]}', encoding="utf-8")
+    out = tmp_path / "snapshot.html"
+    subprocess.run(
+        [sys.executable, "-m", "tread_quant.dashboard", "--config", str(config), "--export", str(out)], check=True
+    )
+    data = re.search(
+        r'<script id="snapshot" type="application/json">(.*?)</script>', out.read_text(encoding="utf-8"), re.S
+    )
+    assert [run["name"] for run in json.loads(data[1])["runs"]] == ["full", "later"]
+
+
 def test_export_escapes_script_tags_and_round_trips(tmp_path):
     pytest.importorskip("pyarrow.parquet")
     out = tmp_path / "snapshot.html"
