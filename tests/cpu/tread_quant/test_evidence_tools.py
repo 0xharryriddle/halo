@@ -1,14 +1,17 @@
 """Cases a smoke, serving parity or exhibit receipt must not call a pass."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 import torch
 from safetensors.torch import save_file
 
-from scripts.tread.fit_export_smoke import _frozen_base, _server_url, compare_logits, finite_steps
+from scripts.tread import fit_export_smoke
+from scripts.tread.fit_export_smoke import _fit_checks, _frozen_base, _server_url, compare_logits, finite_steps
 from scripts.tread.serve_parity import first_mismatch, inspect_tool_turn
 from tread_quant.exhibit import select_cases, verify_submission
+from tread_quant.gate_policy import tree_sha256
 from tread_quant.runner import script_digest
 from tread_quant.store import Manifest, build_item
 
@@ -27,6 +30,60 @@ def test_smoke_requires_a_finite_loss_for_each_step(losses):
     state = {"global_step": 2, "log_history": [{"step": i, "loss": x} for i, x in enumerate(losses, 1)]}
     with pytest.raises(ValueError):
         finite_steps(state, 2)
+
+
+def test_smoke_weights_accepts_only_the_warm_start_the_adapter_and_export_both_name(tmp_path, monkeypatch):
+    track, model = "ft-gpt-oss", "openai/gpt-oss-20b"
+    revision = fit_export_smoke.BASE_REVISIONS[model]
+    lineage = {"track": track, "base_model": model, "base_revision": revision}
+    warm = tmp_path / "sft-export"
+    warm.mkdir()
+    (warm / "model.safetensors").write_bytes(b"sft")
+    (warm / fit_export_smoke.RECEIPT).write_text(json.dumps(lineage))
+    run = tmp_path / "run"
+    (checkpoint := run / "checkpoint-1").mkdir(parents=True)
+    state = {"global_step": 1, "log_history": [{"step": 1, "loss": 1.0, "grad_norm": 1.0}]}
+    (checkpoint / "trainer_state.json").write_text(json.dumps(state))
+    adapter = {"base_model_name_or_path": str(warm), "revision": None}
+    (checkpoint / "adapter_config.json").write_text(json.dumps(adapter))
+    (export := tmp_path / "rl-export").mkdir()
+    receipt_path = export / fit_export_smoke.RECEIPT
+
+    def check(base=warm):
+        _fit_checks(SimpleNamespace(track=track, run=run, steps=1, export=export, base=base), {})
+
+    def write_export(**extra):
+        receipt_path.write_text(json.dumps({**lineage, **extra}))
+
+    def past_lineage(*args, **kwargs):
+        raise RuntimeError("past lineage")
+
+    monkeypatch.setattr(fit_export_smoke, "is_offline_mode", lambda: True)
+    monkeypatch.setattr(fit_export_smoke, "validate_checkpoint", past_lineage)
+    monkeypatch.setattr(fit_export_smoke, "snapshot_download", past_lineage)
+    named = {"path": str(warm), "tree_sha256": tree_sha256(warm)}
+    write_export(warm_start=named)
+    with pytest.raises(RuntimeError, match="past lineage"):
+        check()
+    # Content changed since the export recorded it, a different directory, or a base the adapter did not train on.
+    (warm / "model.safetensors").write_bytes(b"other")
+    with pytest.raises(ValueError, match="does not record --base"):
+        check()
+    (warm / "model.safetensors").write_bytes(b"sft")
+    (other := tmp_path / "other").mkdir()
+    (other / fit_export_smoke.RECEIPT).write_text(json.dumps(lineage))
+    with pytest.raises(ValueError, match="adapter base does not match"):
+        check(other)
+    (warm / fit_export_smoke.RECEIPT).write_text(json.dumps({**lineage, "base_revision": "0" * 40}))
+    with pytest.raises(ValueError, match="warm start's base revision"):
+        check()
+    # Without --base the adapter must name the official base, and an export folded onto a warm start is not that.
+    with pytest.raises(ValueError, match="original pinned base"):
+        check(None)
+    write_export()
+    (warm / fit_export_smoke.RECEIPT).write_text(json.dumps(lineage))
+    with pytest.raises(ValueError, match="does not record --base"):
+        check()
 
 
 def test_golden_server_url_matches_the_sandbox_that_grades():

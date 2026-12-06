@@ -31,6 +31,7 @@ from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant import generate, offline_rows, traces
 from tread_quant.budgets import load_budget_preregistration
 from tread_quant.families import FAMILIES
+from tread_quant.gate_policy import tree_sha256
 from tread_quant.halo_env import ITEM_KEY, VERDICT_KEY, TreadQuantEnvironment
 from tread_quant.oracle_provenance import oracle_digest
 from tread_quant.oracles import Grade, Probe
@@ -187,12 +188,18 @@ def test_oss_export_uses_halo_folded_weights_and_checks_local_warm_start(tmp_pat
     assert export_checkpoint.main(_export_args(checkpoint, warm, track="ft-gpt-oss", base=oss)) == 0
     assert (warm / "model.safetensors").read_bytes() == (checkpoint / "model.safetensors").read_bytes()
     assert not (warm / "resume_adapter").exists()
+    assert "warm_start" not in json.loads((warm / export_checkpoint.RECEIPT).read_text())
     _write_adapter(checkpoint / "resume_adapter", warm, None, peft_type="HALO_MIXED_LORA")
     final = tmp_path / "final"
     with pytest.raises(ValueError, match="warm start's base revision"):
         export_checkpoint.export_checkpoint("ft-gpt-oss", checkpoint, str(warm), "2" * 40, final, check_only=True)
     assert export_checkpoint.main(_export_args(checkpoint, final, track="ft-gpt-oss", base=warm)) == 0
     assert (final / "model.safetensors").is_file()
+    # The export names the exact warm start it was folded onto, by path and content.
+    assert json.loads((final / export_checkpoint.RECEIPT).read_text())["warm_start"] == {
+        "path": str(warm),
+        "tree_sha256": tree_sha256(warm),
+    }
 
 
 def _episode(item, reward=1):
