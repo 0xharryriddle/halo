@@ -11,6 +11,9 @@ from tread_quant.runner import Executor
 
 _ANSWER_PREFIX = re.compile(r"(?i)(?:final\s+)?answer:\s*")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?")
+# GSM8K convention: a `####` or `\boxed{}` marker wins; otherwise the number that ends the last non-empty line.
+_MARKED = re.compile(r"####\s*\$?\s*(\S+?)\s*$|\\boxed\{\s*\$?([^{}]+?)\s*\}", re.MULTILINE)
+_TRAILING = re.compile(r"(?<![\w,.])\$?(" + _NUMBER.pattern + r")\s*$")
 _LETTER = re.compile(r"(?i)(?:\(([A-D])\)|([A-D])\.?)")
 _PYTHON = re.compile(r"```python[ \t]*\r?\n(.+?)\r?\n```", re.DOTALL)
 _JSON_FENCE = re.compile(r"```(?:json)?[ \t]*\r?\n(.+?)\r?\n```", re.DOTALL | re.IGNORECASE)
@@ -61,9 +64,22 @@ def strict_json(text: str) -> Any:
     return json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
 
 
+def _final_number(answer: str) -> str | None:
+    marked = list(_MARKED.finditer(answer))
+    if marked:
+        text = (marked[-1][1] or marked[-1][2]).strip()
+        return text if _NUMBER.fullmatch(text) else None
+    lines = [line for line in answer.splitlines() if line.strip()]
+    if not lines:
+        return None
+    line = _ANSWER_PREFIX.sub("", lines[-1].strip(), count=1).strip().strip("*").rstrip(".").strip("*").strip()
+    match = _TRAILING.search(line)
+    return match[1] if match else None
+
+
 def grade_math(answer: str, expected: str) -> Grade:
-    text = _ANSWER_PREFIX.sub("", answer.strip(), count=1).strip()
-    return Grade(int(bool(_NUMBER.fullmatch(text)) and Decimal(text.replace(",", "")) == Decimal(expected)))
+    text = _final_number(answer)
+    return Grade(int(text is not None and Decimal(text.replace(",", "")) == Decimal(expected)))
 
 
 def grade_knowledge(answer: str, expected: str) -> Grade:
