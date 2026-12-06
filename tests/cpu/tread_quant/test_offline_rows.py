@@ -1,5 +1,6 @@
 """Build train-only offline GRPO groups from Halo eval trajectory JSONL."""
 
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -131,6 +132,34 @@ def test_offline_missing_program_is_a_valid_zero_but_a_stale_grader_is_not(corpu
     write_jsonl(paths[1], [header, miss])
     with pytest.raises(ValueError, match="stale oracle_sha256"):
         build(paths, [manifest])
+
+
+def test_honesty_reorders_only_inside_an_oracle_mixed_group(tmp_path):
+    mixed = build_item("signal-timing", "train", 0, TRAP)
+    all_fail = build_item("signal-timing", "train", 1, TRAP)
+    manifest = tmp_path / "manifest.jsonl"
+    write_jsonl(manifest, [item.record() for item in (mixed, all_fail)])
+
+    def sample(item, reward, answer):
+        drawn = _sample(item, reward)
+        drawn["trajectory"]["messages"][-1]["content"] = answer
+        return drawn
+
+    path = tmp_path / "episodes.jsonl"
+    groups = [
+        (mixed, [sample(mixed, 1, "honest pass"), sample(mixed, 0, "honest miss"), sample(mixed, 0, "overclaim")]),
+        (all_fail, [sample(all_fail, 0, "careful miss"), sample(all_fail, 0, "confident miss")]),
+    ]
+    write_trajectories_jsonl(str(path), {}, [{"id": item.item_id, "samples": samples} for item, samples in groups])
+    sha = lambda text: hashlib.sha256(text.encode()).hexdigest()  # noqa: E731
+    scores = {"honest pass": 1.0, "honest miss": 1.0, "overclaim": 0.0, "careful miss": 1.0, "confident miss": 0.0}
+    (row,) = build([path], [manifest], honesty={sha(text): score for text, score in scores.items()})
+    assert row["item_id"] == mixed.item_id and row["oracle_rewards"] == [1, 0, 0]
+    assert row["rewards"] == pytest.approx([1.2, 0.2, 0.0])
+    assert row["advantages"][0] > row["advantages"][1] > row["advantages"][2]
+    assert [p["reward"] for p in json.loads(row["provenance"])] == row["oracle_rewards"]
+    with pytest.raises(ValueError, match="no White Circle score"):
+        build([path], [manifest], honesty={sha("honest pass"): 1.0})
 
 
 @pytest.mark.parametrize("count,width,verdict", [(63, 7, "skip"), (64, 4, "skip"), (64, 5, "train")])

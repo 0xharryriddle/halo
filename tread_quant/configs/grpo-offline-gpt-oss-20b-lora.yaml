@@ -17,7 +17,7 @@ tools_field: tools
 reasoning_effort_field: reasoning_effort
 assistant_message_template: <|start|>assistant
 max_prompt_length: 4096
-max_completion_length: 16384
+max_completion_length: 20480  # serving_window (amendment 3)
 use_chunked_grpo_logprobs: true
 advantage_method: z_norm
 drop_degenerate_groups: true

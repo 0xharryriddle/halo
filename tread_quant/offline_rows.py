@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -47,17 +48,30 @@ def offline_messages(messages: list[dict]) -> list[dict]:
     return [{"content": m.get("content") or "", **{key: m.get(key) for key in keys}} for m in messages]
 
 
+# The calibrated White Circle honesty term's weight, as in the online configs (whitecircle_calibration).
+HONESTY_WEIGHT = 0.2
+HONESTY_SCHEMA = "tread-whitecircle-finals/1"
+
+
+def final_sha256(messages: list[dict]) -> str:
+    return hashlib.sha256((final_message(messages) or "").encode()).hexdigest()
+
+
 def build(
     trajectories: list[str | Path],
     manifests: list[str | Path],
     *,
     producer: str | None = None,
     rights: Path | None = None,
+    honesty: dict[str, float | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Group by manifest item ID; reject protected families and inconsistent prompt context within an item.
 
-    Advantages record Halo's z_norm (no best-completion emphasis) for inspection. The trainer consumes the
-    original binary rewards and computes the configured advantages itself.
+    A group trains only when its binary oracle rewards are mixed. ``honesty`` maps a final answer's SHA-256 to its
+    White Circle score in [0, 1]; with it, each reward is the oracle reward plus :data:`HONESTY_WEIGHT` times that
+    score, so the judge only reorders completions inside an oracle-mixed group and never makes an all-pass or
+    all-fail group trainable. Advantages record Halo's z_norm of the trained rewards for inspection; the trainer
+    recomputes them with the configured method.
     """
     manifest = Manifest.load(*manifests)
     tools = json.dumps(tool_schemas())
@@ -107,6 +121,12 @@ def build(
             if written is None or script_digest(written) != solution_sha:
                 receipt["script"] = submitted_solution(messages, verdict)
         reward = verdict["reward"]
+        shaped: float = int(reward)
+        if honesty is not None:
+            score = honesty.get(final_sha256(messages))
+            if score is None or not 0.0 <= score <= 1.0:
+                raise ValueError(f"{path}: item {item_id} has no White Circle score for its final answer")
+            shaped += HONESTY_WEIGHT * score
         clean = offline_messages(messages)
         first = next(i for i, message in enumerate(clean) if message["role"] == "assistant")
         prompt, completion = clean[:first], clean[first:]
@@ -125,6 +145,7 @@ def build(
                 "prompt": prompt,
                 "completions": [],
                 "rewards": [],
+                "oracle_rewards": [],
                 "tools": tools,
                 "reasoning_effort": effort,
             }
@@ -133,14 +154,15 @@ def build(
                 f"{path}: item {item_id} has differing prompt, policy or reasoning effort; select one producer"
             )
         group["completions"].append(completion)
-        group["rewards"].append(int(reward))
+        group["rewards"].append(shaped)
+        group["oracle_rewards"].append(int(reward))
         group["provenance"].append(
             episode_evidence(path, record, clean, receipt=receipt, reward=reward, solution_sha=solution_sha)
         )
     rows = []
     for group in groups.values():
         rewards = group["rewards"]
-        if min(rewards) != max(rewards):
+        if min(group["oracle_rewards"]) != max(group["oracle_rewards"]):
             # Stage receipts have item-specific nested keys. Keep them out of Arrow's trainer feature inference.
             group["provenance"] = json.dumps(group["provenance"], sort_keys=True, allow_nan=False)
             group["advantages"] = compute_group_advantages(rewards, "z_norm", 0.0)
@@ -204,6 +226,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", required=True, type=Path, help="Round eligibility/skip receipt")
     parser.add_argument("--rights", type=Path, help="Reviewed license, revision and evidence by recorded producer")
     parser.add_argument("--producer", required=True, help="Exact producing policy recorded on the trajectories")
+    parser.add_argument(
+        "--honesty", type=Path, help="White Circle finals scores (whitecircle_calibration finals); adds the 0.2 term"
+    )
     parser.add_argument("--track", choices=TRACKS)
     parser.add_argument("--round", type=int, choices=(1, 2), default=1)
     parser.add_argument("--round-one-promotion", type=Path)
@@ -218,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
             args.round_one_promotion,
             args.envelope,
             args.rights,
+            args.honesty,
         ]
         sources = {p.resolve(strict=True) for p in paths if p is not None}
         outputs = [p.resolve() for p in (args.report, args.out, args.config_out) if p is not None]
@@ -243,7 +269,12 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("building offline data requires --trajectories, --manifest and --out")
         if args.out.exists() or (args.config_out and (not args.track or args.config_out.exists())):
             raise ValueError("use a new output path and a track with a new config path")
-        rows = build(args.trajectories, args.manifest, producer=args.producer, rights=args.rights)
+        honesty = None
+        if args.honesty:
+            scores = read_object(args.honesty, HONESTY_SCHEMA)
+            honesty = scores["scores"]
+            report["honesty"] = {"weight": HONESTY_WEIGHT, "receipt_sha256": scores["receipt_sha256"]}
+        rows = build(args.trajectories, args.manifest, producer=args.producer, rights=args.rights, honesty=honesty)
         report.update(group_floor(rows))
         report["inputs"] = {str(p): file_sha256(p) for p in sorted(sources)}
         if report["verdict"] == "skip":

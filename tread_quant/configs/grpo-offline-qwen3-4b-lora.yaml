@@ -10,7 +10,7 @@ dataset: data/tread_quant/offline-qwen3.jsonl
 tools_field: tools
 assistant_message_template: "<|im_start|>assistant\n"
 max_prompt_length: 4096
-max_completion_length: 12288
+max_completion_length: 20480  # serving_window (amendment 3)
 use_chunked_grpo_logprobs: true
 advantage_method: z_norm
 drop_degenerate_groups: true
