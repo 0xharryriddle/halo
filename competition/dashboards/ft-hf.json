@@ -1,0 +1,9 @@
+{
+  "runs": [
+    "~/.cache/tq-modal-qh3-261206172634",
+    "~/.cache/tq-ops/screen3-qwen/teacher",
+    "$HALO_SCRATCH/qwen-final-matrix",
+    "$HALO_SCRATCH/qwen-sft",
+    "$HALO_SCRATCH/qwen-online"
+  ]
+}
