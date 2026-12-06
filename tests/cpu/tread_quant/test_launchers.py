@@ -191,6 +191,16 @@ def test_modal_eval_separates_engine_and_evaluator():
     assert job["output"] == "/outputs/test"
 
 
+def test_modal_gpt_oss_engine_serves_the_checkout_parser_not_the_baked_one(tmp_path):
+    job = modal_app.build_spec(
+        "eval", gpu="H100", commit=PIN, output_name="e", family="gpt-oss", vllm_secret="tread-vllm",
+        model="openai/gpt-oss-20b", dataset="tread_quant/data/dev.jsonl", manifest="/outputs/items.jsonl",
+    )  # fmt: skip
+    plugin = eval_matrix.option(job["server_argv"], "--tool-parser-plugin")
+    assert plugin == "/workspace/docker/vllm/plugins/gpt_oss_text_tool_parser.py"
+    assert modal_app.eval_launch_binding(job)["family"] == "gpt-oss"
+
+
 def test_modal_general_retention_serves_one_named_arm_over_the_dev_panel_only(tmp_path, monkeypatch):
     model = tmp_path / "export"
     model.mkdir()
@@ -433,6 +443,8 @@ def test_hf_jobs_use_pinned_code_and_disjoint_gpu_allocations(tmp_path, family, 
                 "gpt-oss-harmony.jinja",
             ):
                 assert option in server["argv"][-1]
+            assert " docker/vllm/plugins/gpt_oss_text_tool_parser.py " in server["argv"][-1]
+            assert "/opt/gpt_oss_text_tool_parser.py" not in server["argv"][-1]
         else:
             assert "--tool-call-parser hermes" in server["argv"][-1]
             assert "--enable-return-routed-experts" not in server["argv"][-1]
@@ -499,6 +511,8 @@ def _hf_args(config, family="qwen"):
 def _modal_args(kind):
     if kind == "stage-weights":
         return [kind, "--model", "Qwen/Qwen3-4B-Instruct-2507", "--workspace", "research", "--timeout", "3600"]
+    if kind == "convert-bf16":
+        return [kind, "--output-name", "test", "--workspace", "research", "--timeout", "3600"]
     if kind == "export":
         checkpoint = "/outputs/sft/training/checkpoint-3"
         run = ["--output-name", "test", "--workspace", "research", "--timeout", "3600"]
@@ -557,7 +571,7 @@ def _pricing(route):
     elif route == "modal-stage-weights":
         rates = [_rate("modal", "research", "CPU", 2)]
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache")]
-    elif route == "modal-export":
+    elif route in ("modal-export", "modal-convert-bf16"):
         rates = [_rate("modal", "research", "CPU", 2)]
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs")]
     else:
@@ -789,7 +803,15 @@ def test_hf_refuses_other_external_rewards_before_submission(source, offline_lau
 
 
 @pytest.mark.parametrize(
-    "kind,cap", [("sft", "12"), ("offline-grpo", "12"), ("eval", "16"), ("stage-weights", "2"), ("export", "2")]
+    "kind,cap",
+    [
+        ("sft", "12"),
+        ("offline-grpo", "12"),
+        ("eval", "16"),
+        ("stage-weights", "2"),
+        ("export", "2"),
+        ("convert-bf16", "2"),
+    ],
 )
 def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
     kind, cap, offline_launcher, monkeypatch, capsys
@@ -823,6 +845,7 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
     image = SimpleNamespace()
     image.entrypoint = image.run_commands = image.env = image.add_local_dir = lambda *args, **kwargs: image
     image.pip_install = lambda *args, **kwargs: image
+    image.add_local_file = lambda *args, **kwargs: observations.setdefault("engine_files", []).append(args[1]) or image
     api = SimpleNamespace(
         App=lambda name: SimpleNamespace(function=function, run=lambda **kwargs: nullcontext()),
         Volume=SimpleNamespace(from_name=volume),
@@ -859,15 +882,24 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
             "/hf-cache/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554"
         )
         return
-    assert observations["function"]["gpu"] == (None if kind in ("eval", "export") else "B200:2")
+    cpu_only = kind in ("eval", "export", "convert-bf16")
+    assert observations["function"]["gpu"] == (None if cpu_only else "B200:2")
     assert observations["volumes"] == ["tread-hf-cache", "tread-runs"]
-    assert observations["function"]["nonpreemptible"] is (kind in ("eval", "export"))
+    assert observations["function"]["nonpreemptible"] is cpu_only
     assert {key: observations["function"][key] for key in ("cpu", "memory")} == {
         "eval": {"cpu": (2, 4), "memory": (4096, 8192)},
         "export": {"cpu": (2, 4), "memory": (8192, 32768)},
+        "convert-bf16": {"cpu": (2, 4), "memory": (8192, 32768)},
     }.get(kind, {"cpu": (2, 16), "memory": (8192, 131072)})
+    if kind == "convert-bf16":
+        command = observations["remote"]["argv"][-1]
+        snapshot = "models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee"
+        assert f"--source /hf-cache/hub/{snapshot} --out /outputs/test/model && " in command
+        assert command.endswith("--verify /outputs/test/model")
     if kind == "eval":
         assert observations["sandbox"]["timeout"] == 4200
+        # The engine sandbox holds no checkout: it receives the reviewed parser at the path its command names.
+        assert observations["engine_files"] == ["/workspace/docker/vllm/plugins/gpt_oss_text_tool_parser.py"]
         assert observations["sandbox"]["gpu"] == "B200:2"
         assert receipt["accounts"] == [{"provider": "modal", "account": "research", "reserved_usd": "16"}]
         assert (

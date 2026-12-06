@@ -2,6 +2,7 @@
 
 import json
 import random
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -24,6 +25,25 @@ from tread_quant.store import read_jsonl
 
 VARIANTS = (TRAP, "twin")
 END_REASONS = ("final_answer", OUTPUT_BUDGET_EXHAUSTED_KEY, "turn_cap", "invalid_or_error")
+FUNNEL_COUNTS = (
+    "total",
+    "infra_invalid",
+    "output_budget",
+    "max_turns",
+    "unparsed_tool_call",
+    "other_incomplete",
+    "valid_completed",
+    "length_cutoff",
+    "contract_pass",
+    "numeric_pass",
+    "research_correct",
+    "witnessed",
+)
+# Probes that check the submitted numbers; the rest of the oracle (determinism, look-ahead, holdout, sensitivity,
+# claim) separates a numerically right script from a research-correct one.
+_NUMERIC_PROBES = ("fit", "decisions", "ledger", "results")
+# A tool call the serving parser left as text: Harmony's recipient header, which survives with its control tokens stripped.
+_HARMONY_CALL = re.compile(r"to=functions\.[A-Za-z0-9_\-]+")
 
 
 class Arm(TypedDict):
@@ -90,6 +110,62 @@ def episode_end_reason(row: dict, max_turns: int) -> str:
     return "invalid_or_error"
 
 
+def has_unparsed_tool_call(row: dict) -> bool:
+    """The episode ends on an assistant turn with no ``tool_calls`` whose content is a raw Harmony call."""
+    last = (row.get("messages") or [{}])[-1]
+    return (
+        last.get("role") == "assistant"
+        and not last.get("tool_calls")
+        and isinstance(last.get("content"), str)
+        and _HARMONY_CALL.search(last["content"]) is not None
+    )
+
+
+def count_funnel(funnel: Counter, row: dict, max_turns: int, *, infra_invalid: bool) -> None:
+    """Add one episode to the diagnostic funnel (counts only, no rates).
+
+    ``total`` splits exactly into ``infra_invalid`` (verdict ``None``), ``output_budget`` and ``max_turns``
+    (:func:`episode_end_reason` ``output_budget_exhausted`` / ``turn_cap``), ``unparsed_tool_call`` (a
+    :func:`has_unparsed_tool_call` episode that otherwise finished), ``other_incomplete`` and ``valid_completed``
+    (finished on a parsed final answer). ``length_cutoff`` is not part of that split: it counts valid episodes in
+    which some turn hit the token limit (``info.length_cutoff_turns``), whatever came next. The tiers count
+    ``valid_completed`` episodes only, read from ``info.tread_quant_verdict``: ``contract_pass`` is
+    ``probes.contract == "pass"``; ``numeric_pass`` adds that ``results`` passed and no numeric probe (fit, decisions,
+    ledger, results) failed; ``research_correct`` is ``reward == 1``, which also needs the determinism, look-ahead,
+    holdout, sensitivity and claim probes. ``witnessed`` counts ``numeric_pass`` episodes whose look-ahead witness
+    is ``witnessed``; the leak rate is ``witnessed / numeric_pass``.
+    """
+    funnel["total"] += 1
+    if infra_invalid:
+        funnel["infra_invalid"] += 1
+        return
+    info = row.get("info") or {}
+    if (info.get("length_cutoff_turns") or 0) > 0:
+        funnel["length_cutoff"] += 1
+    end = episode_end_reason(row, max_turns)
+    if end == OUTPUT_BUDGET_EXHAUSTED_KEY:
+        funnel["output_budget"] += 1
+    elif end == "turn_cap":
+        funnel["max_turns"] += 1
+    elif end != "final_answer":
+        funnel["other_incomplete"] += 1
+    elif has_unparsed_tool_call(row):
+        funnel["unparsed_tool_call"] += 1
+    else:
+        funnel["valid_completed"] += 1
+        verdict = info.get("tread_quant_verdict") or {}
+        probes = verdict.get("probes") or {}
+        funnel["contract_pass"] += probes.get("contract") == "pass"
+        numeric = (
+            probes.get("contract") == "pass"
+            and probes.get("results") == "pass"
+            and all(probes.get(name, "not_applicable") in ("pass", "not_applicable") for name in _NUMERIC_PROBES)
+        )
+        funnel["numeric_pass"] += numeric
+        funnel["research_correct"] += verdict.get("reward") == 1
+        funnel["witnessed"] += numeric and verdict.get("witness") == "witnessed"
+
+
 def load_eval_episodes(
     path: Path, items: Mapping[str, EvalItem], split: str, *, require_complete: bool = True
 ) -> tuple[dict, Iterator[dict]]:
@@ -127,9 +203,15 @@ def _validated_episodes(path, rows, items, *, require_complete: bool):
 
 
 def _load_verdicts(
-    path: Path, items: Mapping[str, EvalItem], split: str, *, require_complete: bool = True
+    path: Path,
+    items: Mapping[str, EvalItem],
+    split: str,
+    *,
+    require_complete: bool = True,
+    funnel: Counter | None = None,
 ) -> tuple[dict[str, bool | None], dict]:
-    """None is infrastructure-invalid, including a Halo error that lost its trajectory (and its error text)."""
+    """None is infrastructure-invalid, including a Halo error that lost its trajectory (and its error text).
+    ``funnel``, when given, accumulates :func:`count_funnel` over the file."""
     meta, rows = load_eval_episodes(path, items, split, require_complete=require_complete)
     verdicts = {}
     ends: dict[str, int] = dict.fromkeys(END_REASONS, 0)
@@ -145,7 +227,11 @@ def _load_verdicts(
             or not info
         ):
             verdicts[item_id] = None
+            if funnel is not None:
+                count_funnel(funnel, row, meta["max_turns"], infra_invalid=True)
             continue
+        if funnel is not None:
+            count_funnel(funnel, row, meta["max_turns"], infra_invalid=False)
         item = items[item_id]
         verdict = info.get("tread_quant_verdict")
         if verdict is None and row.get("success") is False:
@@ -161,6 +247,13 @@ def _load_verdicts(
             raise ValueError(f"{path}: missing or inconsistent Tread-Quant verdict for {item_id}")
         verdicts[item_id] = verdict["reward"] == 1
     return verdicts, ends
+
+
+def _funnel(arm: str, runs: Sequence[Counter]) -> dict:
+    """One arm's diagnostic funnel pooled over its seeds (:func:`count_funnel` defines every count)."""
+    counts = {key: sum(run[key] for run in runs) for key in FUNNEL_COUNTS}
+    numeric = counts["numeric_pass"]
+    return {"arm": arm, **counts, "leak_rate": counts["witnessed"] / numeric if numeric else None}
 
 
 def _cells(arm: str, families: Sequence[str], seeds: Sequence[int], items: Mapping[str, EvalItem], scores: Mapping):
@@ -268,7 +361,8 @@ def summarize(
         raise ValueError("expected exactly one trajectory file per arm and sampling seed")
     items = load_eval_items(manifests, split)
     families = sorted(set(families) | {item.family for item in items.values()})
-    per_run = {key: _load_verdicts(path, items, split) for key, path in trajectories.items()}
+    funnels = {key: Counter() for key in trajectories}
+    per_run = {key: _load_verdicts(path, items, split, funnel=funnels[key]) for key, path in trajectories.items()}
     scores = {key: verdicts for key, (verdicts, _) in per_run.items()}
     return {
         "schema": "tread-eval-summary/1",
@@ -278,6 +372,7 @@ def summarize(
         "arms": [{key: arm[key] for key in ("name", "model", "prompt_sha256")} for arm in arms],
         "families": families,
         "end_reasons": [{"arm": name, "seed": seed, **per_run[name, seed][1]} for name in names for seed in seeds],
+        "funnel": [_funnel(name, [funnels[name, seed] for seed in seeds]) for name in names],
         "cells": [cell for name in names for cell in _cells(name, families, seeds, items, scores)],
         "paired": [
             row

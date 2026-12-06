@@ -23,6 +23,8 @@ from scripts.tread.eval_matrix import (
     EVAL_SCRIPT,
     EXTRA_BODY_VARIABLE,
     FAMILIES,
+    HARMONY_TOOL_PLUGIN,
+    HARMONY_TOOL_PLUGIN_RELATIVE,
     ROOT,
     SEEDS,
     VLLM_IMAGE,
@@ -52,7 +54,8 @@ GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
 SMOKE_KINDS = ("smoke-weights", "smoke-golden")
 SERVING_KINDS = ("eval", "smoke-golden")
-KINDS = ("stage-weights", "eval", "export", *SMOKE_KINDS, *TRAIN_SCRIPTS)
+CPU_KINDS = ("export", "convert-bf16")
+KINDS = ("stage-weights", "eval", *CPU_KINDS, *SMOKE_KINDS, *TRAIN_SCRIPTS)
 EXPORT_TRACKS = {"ft-gpt-oss": "openai/gpt-oss-20b", "ft-hf": "Qwen/Qwen3-4B-Instruct-2507"}
 CACHE = "/hf-cache"
 HUB_CACHE = f"{CACHE}/hub"
@@ -87,7 +90,7 @@ def _on_volume(value: str | None) -> bool:
 
 def _golden_server(model: str, family: str) -> list[str]:
     # Served under the export path itself: the golden check requires /models to name the tested directory.
-    return build_vllm_command(model, family, port=8000, host="0.0.0.0", served_name=model)
+    return build_vllm_command(model, family, port=8000, host="0.0.0.0", served_name=model, plugin=HARMONY_TOOL_PLUGIN)
 
 
 def build_spec(
@@ -137,7 +140,7 @@ def build_spec(
             "revision": BASE_REVISIONS[model],
             "timeout": timeout,
         }
-    exporting = kind == "export"
+    exporting = kind in CPU_KINDS
     if exporting:
         if gpu is not None or gpus != 1 or hf_secret or vllm_secret:
             raise ValueError("export uses CPU only and does not accept secrets")
@@ -169,6 +172,18 @@ def build_spec(
         },
         "secret_names": [name for name in (hf_secret, vllm_secret) if name],
     }
+    if kind == "convert-bf16":
+        base = EXPORT_TRACKS["ft-gpt-oss"]
+        source = f"{HUB_CACHE}/models--{base.replace('/', '--')}/snapshots/{BASE_REVISIONS[base]}"
+        out = str(output / "model")
+        job["env"]["HF_HUB_OFFLINE"] = "1"
+        convert = ("python", "-m", "scripts.tread.convert_gpt_oss_bf16")
+        job["argv"] = [
+            "bash",
+            "-c",
+            f"{shlex.join((*convert, '--source', source, '--out', out))} && {shlex.join((*convert, '--verify', out))}",
+        ]
+        return job
     if exporting:
         if track not in EXPORT_TRACKS or not _on_volume(checkpoint):
             raise ValueError("export needs --track and a --checkpoint directory on the outputs volume")
@@ -293,7 +308,8 @@ def _prepare_remote_output(job: dict, snapshot: str) -> Path:
 
 def _served(model: str, general: bool) -> dict:
     # General arms serve under the checkpoint name itself so the trajectory names the arm the gate compares.
-    return {"served_name": model} if general else {}
+    # The engine sandbox holds no checkout, so the staged parser is copied to HARMONY_TOOL_PLUGIN where the engine sandbox is created.
+    return {"plugin": HARMONY_TOOL_PLUGIN, **({"served_name": model} if general else {})}
 
 
 def eval_launch_binding(job: dict) -> dict:
@@ -450,7 +466,7 @@ def _spend_admission(
     scopes[primary].update(("app-overhead", f"volume:{cache_volume}"))
     if kind == "stage-weights":
         allocations = {"stager": Allocation("CPU", 1, timeout)}
-    elif kind == "export":
+    elif kind in CPU_KINDS:
         scopes[primary].add(f"volume:{output_volume}")
         allocations = {"exporter": Allocation("CPU", 1, timeout)}
     else:
@@ -483,7 +499,7 @@ def _limits(job: dict) -> dict:
     """CPU and memory limits (MiB) that the all-in rates assume; Modal bills usage above a bare request."""
     if job["kind"] in SERVING_KINDS:
         return {"cpu": (2, 4), "memory": (4096, 8192)}
-    if job["kind"] == "export":
+    if job["kind"] in CPU_KINDS:
         return {"cpu": (2, 4), "memory": (8192, 32768)}
     devices = int(job["gpu"].partition(":")[2] or 1)
     return {"cpu": (2, 8 * devices), "memory": (8192, 65536 * devices)}
@@ -604,7 +620,14 @@ def run_modal(
             if not serves:
                 execute.remote(job, snapshot)
                 return
-            engine_image = modal.Image.from_registry(job["server_image"]).entrypoint([]).env(job["server_env"])
+            engine_image = (
+                modal.Image.from_registry(job["server_image"])
+                .entrypoint([])
+                .env(job["server_env"])
+                .add_local_file(
+                    Path(stage) / HARMONY_TOOL_PLUGIN_RELATIVE, str(HARMONY_TOOL_PLUGIN), copy=True
+                )  # the reviewed parser, not the one baked into the public image
+            )
             server = modal.Sandbox.create(
                 "bash",
                 "-c",

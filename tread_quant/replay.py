@@ -5,10 +5,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
+import time
 from collections import Counter
 from collections.abc import Iterator
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from random import Random
@@ -23,6 +26,7 @@ from transformers import PreTrainedTokenizerBase
 
 from halo.data.chat_render import render_chat_template, tokenize_rendered
 from tread_quant.budgets import TRACK_FAMILIES, load_budget_preregistration
+from tread_quant.openai_compat import RequestLimit, RequestUsage, SpendMeter
 from tread_quant.store import read_jsonl, write_jsonl
 from tread_quant.teacher import OpenAITransport, TeacherAbort, TeacherTransport, assistant_turn
 from tread_quant.traces import (
@@ -432,6 +436,29 @@ def build_replay(
     return rows, report
 
 
+class _MeteredTransport:
+    """Reserve each hosted request's worst case under a hard USD cap before it is sent (teacher SpendMeter)."""
+
+    live = True
+
+    def __init__(self, transport: OpenAITransport, secret: str, args: argparse.Namespace, track: str):
+        prices = [Decimal(args.price_in_per_m), Decimal(args.price_out_per_m)]
+        cap = Decimal(args.max_usd)
+        if not cap.is_finite() or cap <= 0 or any(not p.is_finite() or p < 0 for p in prices):
+            raise ValueError("--max-usd must be positive and prices finite and nonnegative")
+        window = min(load_budget_preregistration().raise_rule.serving_window, MAX_SFT_TOKENS)
+        turn = load_budget_preregistration().families[TRACK_FAMILIES[track]].rollout_max_tokens
+        self.transport, self.limit, self.usage = transport, RequestLimit(window, turn, *prices), RequestUsage()
+        totals = {"api_errors": 0, "input_tokens": 0, "output_tokens": 0, "est_usd": 0.0}
+        self.meter = SpendMeter(cap, totals, secret, "Replay student")
+
+    def complete(self, **request: Any) -> dict[str, Any]:
+        return self.meter.complete(self.transport, request, self.limit, self.usage, backoff=time.sleep)
+
+    def receipt(self) -> dict[str, Any]:
+        return {**self.meter.totals, "max_usd": str(self.meter.max_usd), "responses": self.meter.responses}
+
+
 def main(argv: list[str] | None = None) -> int:
     known = {source["hub_id"]: source for source in json.loads(SOURCES_PATH.read_text())["sources"]}
     parser = argparse.ArgumentParser(description=__doc__)
@@ -458,6 +485,10 @@ def main(argv: list[str] | None = None) -> int:
         "--base-url", default="http://127.0.0.1:8000/v1", help="loopback OpenAI-compatible base student"
     )
     parser.add_argument("--model", help="override the base student's served model name")
+    parser.add_argument("--api-key-env", help="hosted endpoint only: environment variable NAME holding the key")
+    parser.add_argument("--max-usd", help="hosted endpoint only: hard cap on billed plus reserved USD")
+    parser.add_argument("--price-in-per-m", help="hosted endpoint only: USD per million prompt tokens")
+    parser.add_argument("--price-out-per-m", help="hosted endpoint only: USD per million completion tokens")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
     selected = args.source or list(known)
@@ -477,19 +508,33 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if (args.mode or DEFAULT_MODE[args.track]) == "generate":
             url = urlsplit(args.base_url)
+            loopback = url.hostname in ("127.0.0.1", "::1", "localhost")
             if (
                 url.scheme not in ("http", "https")
-                or url.hostname not in ("127.0.0.1", "::1", "localhost")
+                or not (loopback or url.scheme == "https")
                 or url.username is not None
                 or url.query
                 or url.fragment
             ):
-                parser.error("--base-url must use loopback without credentials, queries or fragments")
+                parser.error("--base-url must be loopback or https, without credentials, queries or fragments")
+            hosted = (args.api_key_env, args.max_usd, args.price_in_per_m, args.price_out_per_m)
+            if not loopback and not all(hosted):
+                parser.error("a hosted --base-url needs --api-key-env, --max-usd and both prices")
+            key = os.environ.get(args.api_key_env, "") if args.api_key_env else "EMPTY"
+            if not key.strip():
+                parser.error(f"set {args.api_key_env}")
             with (
                 httpx.Client(follow_redirects=False, trust_env=False, timeout=180) as http,
-                OpenAI(base_url=args.base_url, api_key="EMPTY", max_retries=0, http_client=http) as sdk,
+                OpenAI(base_url=args.base_url, api_key=key, max_retries=0, http_client=http) as sdk,
             ):
-                rows, report = build_replay(sources, transport=OpenAITransport(sdk), **kwargs)
+                transport = OpenAITransport(sdk)
+                if args.max_usd:
+                    transport = _MeteredTransport(transport, key, args, kwargs["track"])
+                try:
+                    rows, report = build_replay(sources, transport=transport, **kwargs)
+                finally:
+                    if isinstance(transport, _MeteredTransport):
+                        sys.stderr.write(json.dumps({"spend": transport.receipt()}, sort_keys=True) + "\n")
         else:
             rows, report = build_replay(sources, **kwargs)
         sys.stderr.write(json.dumps(report, sort_keys=True) + "\n")

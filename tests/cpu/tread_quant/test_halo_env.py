@@ -20,7 +20,7 @@ from tests.cpu.tread_quant.workdir_sandbox import WorkdirSandbox
 from tread_quant.controls import LITERAL_OUTPUT, controls_for
 from tread_quant.families import get_family
 from tread_quant.generate import generate
-from tread_quant.halo_env import SYSTEM_PROMPT, VERDICT_KEY, TreadQuantEnvironment
+from tread_quant.halo_env import SYSTEM_PROMPT, VERDICT_KEY, TreadQuantEnvironment, build_tools
 from tread_quant.oracle_provenance import oracle_digest
 from tread_quant.oracles import grade, grade_seed
 from tread_quant.row_provenance import recorded_oracle
@@ -440,6 +440,35 @@ def test_a_sealed_staged_read_is_truncated_without_suggesting_a_run(staged):
     assert len(item.predict_files["data/prices.csv"]) > 2048 and len(reply) <= 2048
     head, notice, tail = _split_reply(reply)
     assert "chars omitted" in notice and "run_bash_command" not in notice and "run_python" not in notice
+
+
+def test_a_bare_source_string_is_the_argument_of_a_one_string_parameter_tool():
+    env = TreadQuantEnvironment.__new__(TreadQuantEnvironment)
+    env.registry = build_tools()
+    # The hosted teacher's real run_python call: the source, with no {"code": ...} around it.
+    source = "import pandas as pd, numpy as np, json, os, sys, math, pathlib, textwrap, warnings, csv, io"
+
+    def call(name, arguments):
+        return {"id": "c", "function": {"name": name, "arguments": arguments}}
+
+    calls = env._coerce_tool_calls(
+        [
+            call("run_python", source),
+            call("run_bash_command", "ls data"),
+            call("write_file", "import os"),  # two required parameters: nothing to assign it to
+            call("run_python", '{"code": "print(1)"}'),
+            call("run_python", '{"code": "print(1)"'),  # a truncated object is not source
+            call("run_solution", "fit"),  # no required parameter
+        ]
+    )
+    assert [c.arguments for c in calls] == [
+        {"code": source},
+        {"command": "ls data"},
+        {},
+        {"code": "print(1)"},
+        {},
+        {},
+    ]
 
 
 if __name__ == "__main__":

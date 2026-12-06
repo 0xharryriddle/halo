@@ -20,6 +20,8 @@ from pathlib import Path
 
 from scripts.tread.eval_matrix import (
     HARMONY_DATE,
+    HARMONY_TOOL_PLUGIN,
+    HARMONY_TOOL_PLUGIN_RELATIVE,
     RECEIPT_FILE,
     ROOT,
     VLLM_IMAGE,
@@ -168,7 +170,10 @@ def resolve_engine(requested: str, env: dict[str, str], family: str = "qwen") ->
 def build_server(
     engine: str, model: str, family: str, port: int, output: Path, cache: Path, *, offline: bool = False
 ) -> ServerPlan:
-    argv = build_vllm_command(model, family, port=port, host="127.0.0.1")
+    # A local engine reads the text tool parser from this checkout; the compose server gets that file mounted.
+    argv = build_vllm_command(
+        model, family, port=port, host="127.0.0.1", plugin=HARMONY_TOOL_PLUGIN if engine == "docker" else None
+    )
     if engine == "vllm":
         return ServerPlan(argv, vllm_argv=argv)
     if engine != "docker":
@@ -215,10 +220,16 @@ def build_server(
     if offline:
         service["pull_policy"] = "never"
         service["environment"].update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    volumes = []
+    if "--tool-parser-plugin" in argv:
+        source = str(ROOT / HARMONY_TOOL_PLUGIN_RELATIVE).replace("$", "$$")
+        volumes.append({"type": "bind", "source": source, "target": str(HARMONY_TOOL_PLUGIN), "read_only": True})
     if local:
-        service["volumes"] = [
+        volumes.append(
             {"type": "bind", "source": model.replace("$", "$$"), "target": "/tread-model", "read_only": True}
-        ]
+        )
+    if volumes:
+        service["volumes"] = volumes
     # The Docker host need not have Halo's Python stack. Run the evaluator in the public training image without GPU access.
     evaluator = {
         "image": EVALUATOR_IMAGE,

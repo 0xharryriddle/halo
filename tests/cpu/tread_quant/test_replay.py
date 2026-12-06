@@ -1,5 +1,6 @@
 """Local licensed-source adapters, deterministic replay and mocked native student generation."""
 
+import argparse
 import json
 from pathlib import Path
 
@@ -11,10 +12,10 @@ from transformers import AutoTokenizer
 from tests.cpu.tread_quant.test_teacher import tokenizer_dir as _teacher_tokenizer_dir
 from tests.cpu.tread_quant.test_traces import qwen_tokenizer_dir as _qwen_tokenizer_dir
 from tread_quant.budgets import load_budget_preregistration
-from tread_quant.replay import SOURCES_PATH, build_replay, main, validate_source
+from tread_quant.replay import SOURCES_PATH, _MeteredTransport, build_replay, main, validate_source
 from tread_quant.row_audit import audit_rows
 from tread_quant.store import read_jsonl, write_jsonl
-from tread_quant.teacher import OpenAITransport
+from tread_quant.teacher import OpenAITransport, TeacherAbort
 from tread_quant.traces import ANALYSIS_CONTENT, MAX_SFT_TOKENS, TRACKS, render_check
 
 FIXTURES = Path(__file__).with_name("fixtures_replay")
@@ -238,3 +239,30 @@ def test_replay_drops_rows_over_the_track_token_limit(tmp_path, sources, qwen_to
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_hosted_generation_needs_a_cap_and_withholds_what_it_cannot_cover(tmp_path, monkeypatch):
+    out = str(tmp_path / "r.jsonl")
+    base = ["--track", "ft-gpt-oss", "--rows-per-source", "1", "--mode", "generate", "--out", out]
+    with pytest.raises(SystemExit):
+        main([*base, "--base-url", "https://api.example.com/v1/"])
+    sent = []
+
+    class Transport:
+        live = True
+
+        def complete(self, **request):
+            sent.append(request)
+            return {"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+    monkeypatch.setenv("REPLAY_KEY", "k" * 12)
+    args = argparse.Namespace(max_usd="0.001", price_in_per_m="0.05", price_out_per_m="0.25")
+    metered = _MeteredTransport(Transport(), "k" * 12, args, "ft-gpt-oss")
+    with pytest.raises(TeacherAbort, match="worst-case request"):
+        metered.complete(model="m", messages=[])
+    assert sent == []
+    generous = _MeteredTransport(
+        Transport(), "k" * 12, argparse.Namespace(**{**vars(args), "max_usd": "1"}), "ft-gpt-oss"
+    )
+    generous.complete(model="m", messages=[])
+    assert len(sent) == 1 and generous.receipt()["responses"] == 1

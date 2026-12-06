@@ -14,6 +14,8 @@ from tread_quant import accounting
 from tread_quant.families.base import (
     IMPORTS,
     PORTFOLIO_REPORT,
+    PRICE_DECIMALS,
+    PRICE_FORMAT,
     PortfolioFamily,
     Script,
     World,
@@ -132,11 +134,12 @@ def _reprice_tail(
         by_bar.setdefault(bar, []).append((column, ratio, rate))
     for bar in range(cut + 1, n_days):
         previous = prices[bar - 1]
-        prices[bar] = previous * (1.0 + moves[bar - cut])
+        close = previous * (1.0 + moves[bar - cut])
         for column, ratio, rate in by_bar.get(bar, ()):
-            cash = float(previous[column] * rate)
-            prices[bar, column] = (prices[bar, column] - cash) / ratio
+            cash = round(float(previous[column] * rate), PRICE_DECIMALS)
+            close[column] = (close[column] - cash) / ratio
             actions.append(Action(bar, column, ratio, cash))
+        prices[bar] = np.round(close, PRICE_DECIMALS)
     return ActionWorld(world.days, world.names, prices, tuple(actions))
 
 
@@ -172,7 +175,7 @@ class CorporateActions(PortfolioFamily):
         days = trading_days("2018-01-02", n_days)
         names = symbols(n_assets, rng)
         prices = np.empty((n_days, n_assets))
-        prices[0] = rng.uniform(35.0, 135.0, n_assets)
+        prices[0] = np.round(rng.uniform(35.0, 135.0, n_assets), PRICE_DECIMALS)
         schedule = _schedule(1, n_days - 1, n_assets, rng)
         start = 10
         bars = rng.choice(np.arange(start, n_days - 1), size=3, replace=False)
@@ -205,6 +208,7 @@ class CorporateActions(PortfolioFamily):
             growth = 1.0 + self.asset_returns(world)
             growth[0] = 1.0
             prices = world.prices[0] * np.cumprod(growth, axis=0)
+        # The raw closes are rounded in the world; the adjusted ones are an IEEE chain over them, so both are exact.
         price_text = io.StringIO()
         writer = csv.writer(price_text, lineterminator="\n")
         writer.writerow(("date", *world.names))
@@ -218,7 +222,7 @@ class CorporateActions(PortfolioFamily):
             if event.ratio != 1.0:
                 writer.writerow((*key, "split", event.ratio, 0.0))
             if event.cash:
-                writer.writerow((*key, "dividend", 1.0, event.cash))
+                writer.writerow((*key, "dividend", 1.0, PRICE_FORMAT % event.cash))
         return {self.price_file(variant): price_text.getvalue(), ACTION_FILE: action_text.getvalue()}
 
     def prompt(self, variant: str, params: dict[str, Any]) -> str:
@@ -273,8 +277,10 @@ class CorporateActions(PortfolioFamily):
         other = _reprice_tail(world, 0, schedule, rng)
         # Change the opening closes without changing any split or cash-entitlement key.
         scale = rng.uniform(0.8, 1.2, len(world.names))
-        other.prices *= scale
-        other.actions = tuple(replace(event, cash=event.cash * scale[event.column]) for event in other.actions)
+        other.prices = np.round(other.prices * scale, PRICE_DECIMALS)
+        other.actions = tuple(
+            replace(event, cash=round(event.cash * scale[event.column], PRICE_DECIMALS)) for event in other.actions
+        )
         return other
 
     def known_table(self, name: str, text: str, cut: str, variant: str) -> str:

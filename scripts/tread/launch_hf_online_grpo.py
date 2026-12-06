@@ -18,7 +18,15 @@ from pathlib import Path
 
 from ruamel.yaml import YAML, YAMLError
 
-from scripts.tread.eval_matrix import FAMILIES, ROOT, build_train_command, option, require_commit, require_run_name
+from scripts.tread.eval_matrix import (
+    FAMILIES,
+    HARMONY_TOOL_PLUGIN_RELATIVE,
+    ROOT,
+    build_train_command,
+    option,
+    require_commit,
+    require_run_name,
+)
 from scripts.tread.launch_spend import (
     Allocation,
     add_spend_args,
@@ -124,7 +132,7 @@ def _server_command(model: str, family: str, template: str | None, revision: str
             [
                 "--enable-return-routed-experts",
                 "--tool-parser-plugin",
-                "/opt/gpt_oss_text_tool_parser.py",
+                str(HARMONY_TOOL_PLUGIN_RELATIVE),  # the server script runs from the pinned checkout
                 "--reasoning-parser-plugin",
                 "/opt/gpt_oss_reasoning_parser.py",
                 "--reasoning-parser",

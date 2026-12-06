@@ -70,7 +70,10 @@ def test_server_commands_use_the_same_family_contract(family, parser, tmp_path):
             score_model.ROOT / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
         ).read_text().replace('strftime_now("%Y-%m-%d")', '"2026-12-03"')
         assert native[native.index("--reasoning-parser") + 1] == "openai_gptoss"
-        assert native[native.index("--tool-parser-plugin") + 1] == "/opt/gpt_oss_text_tool_parser.py"
+        # The reviewed parser from the checkout, not the copy baked into the public image.
+        assert native[native.index("--tool-parser-plugin") + 1] == str(
+            score_model.ROOT / "docker/vllm/plugins/gpt_oss_text_tool_parser.py"
+        )
         assert native[native.index("--reasoning-parser-plugin") + 1] == "/opt/gpt_oss_reasoning_parser.py"
         assert "--generation-config" not in native
     else:
@@ -78,6 +81,14 @@ def test_server_commands_use_the_same_family_contract(family, parser, tmp_path):
     compose = score_model.build_server("docker", model, family, 9001, tmp_path, tmp_path / "hf")
     assert compose.image == compose.env["VLLM_IMAGE"] == eval_matrix.VLLM_IMAGE
     assert compose.argv[:4] == ["docker", "compose", "--env-file", "/dev/null"]
+    server = compose.override["services"]["vllm-server"]
+    plugin = server["command"][server["command"].index("--tool-parser-plugin") + 1] if family == "gpt-oss" else None
+    assert plugin == (str(eval_matrix.HARMONY_TOOL_PLUGIN) if family == "gpt-oss" else None)
+    assert [v["target"] for v in server.get("volumes", [])] == ([plugin] if plugin else [])
+    assert all(
+        v["source"] == str(score_model.ROOT / eval_matrix.HARMONY_TOOL_PLUGIN_RELATIVE)
+        for v in server.get("volumes", [])
+    )
     assert compose.argv[compose.argv.index("-f") + 1] == "docker-compose.vllm.yml"
     assert compose.argv[-1] == "vllm-server"
     assert "--no-build" in compose.argv
@@ -86,7 +97,9 @@ def test_server_commands_use_the_same_family_contract(family, parser, tmp_path):
     assert compose.env["VLLM_TOOL_PARSER"] == parser
     service = compose.override["services"]["vllm-server"]
     rendered = [compose.env.get(word[2:-1], word.replace("$$", "$")) for word in service["command"]]
-    assert rendered == native[2:]
+    checkout_plugin = str(score_model.ROOT / eval_matrix.HARMONY_TOOL_PLUGIN_RELATIVE)
+    # Only the parser's location differs: the container sees the checkout file at the canonical path.
+    assert rendered == [str(eval_matrix.HARMONY_TOOL_PLUGIN) if w == checkout_plugin else w for w in native[2:]]
     assert service["environment"]["HF_HUB_DISABLE_TELEMETRY"] == "1"
     assert service["environment"]["HF_TOKEN"] == ""
     assert service["environment"]["VLLM_SERVER_DEV_MODE"] == "0"
@@ -192,10 +205,8 @@ def test_path_gpt_oss_refuses_stock_vllm_before_loading_a_model(tmp_path, monkey
     vllm.write_text(f"#!{sys.executable}\nraise AssertionError('must not launch vLLM')\n")
     vllm.chmod(0o755)
     source_check = tmp_path / "patch_vllm_source.py"
-    tool_plugin, reasoning_plugin = (tmp_path / name for name in ("tool.py", "reasoning.py"))
-    tool_plugin.touch()
+    reasoning_plugin = tmp_path / "reasoning.py"
     reasoning_plugin.touch()
-    monkeypatch.setattr(eval_matrix, "HARMONY_TOOL_PLUGIN", tool_plugin)
     monkeypatch.setattr(eval_matrix, "HARMONY_REASONING_PLUGIN", reasoning_plugin)
     monkeypatch.setattr(eval_matrix, "HALO_VLLM_SOURCE_CHECK", source_check)
     env = {"PATH": str(tmp_path)}
