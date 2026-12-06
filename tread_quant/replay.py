@@ -9,6 +9,7 @@ import re
 import sys
 from collections import Counter
 from collections.abc import Iterator
+from fractions import Fraction
 from pathlib import Path
 from random import Random
 from typing import Any
@@ -207,6 +208,22 @@ def _hermes_row(row: dict) -> tuple[str, list[dict], list[dict]]:
     return row["id"], messages, tools
 
 
+def _abstention_pool(sources: list[tuple[dict, Path | None]]) -> list[tuple[str, str, list[dict]]]:
+    """Tool schema sets of every valid Hermes row from the selected pinned source(s), ordered by upstream ID."""
+    pool = []
+    for source, path in sources:
+        if source["adapter"] != "hermes":
+            continue
+        tag = f"replay:{source['hub_id']}@{source['revision']}"
+        for row in sorted(_local_records(source, path), key=lambda row: row["id"]):
+            try:
+                upstream_id, _, tools = _hermes_row(row)
+            except (KeyError, TypeError, ValueError):
+                continue
+            pool.append((tag, upstream_id, tools))
+    return pool
+
+
 def _call_signature(calls: list[dict]) -> list[tuple[str, str]]:
     return [
         (c["function"]["name"], json.dumps(_json_object(c["function"]["arguments"]), sort_keys=True, allow_nan=False))
@@ -288,8 +305,14 @@ def build_replay(
     mode: str | None = None,
     transport: TeacherTransport | None = None,
     model: str | None = None,
+    abstention_fraction: float | str = 0,
 ) -> tuple[list[dict], dict]:
-    """Return seeded, deduplicated SFT rows and report counts per pinned source."""
+    """Return seeded, deduplicated SFT rows and report counts per pinned source.
+
+    ``abstention_fraction`` (dataset mode) renders that exact share of the tool-free rows, in selection order,
+    with a tool schema set borrowed from a pinned Hermes row (picked by prompt hash) and the original answer
+    unchanged, so the model also sees tools offered but not needed. Such rows carry ``stratum`` and ``tools_from``.
+    """
     spec = TRACKS[track]
     mode = mode or DEFAULT_MODE[track]
     if mode not in ("dataset", "generate") or (mode == "generate") != (transport is not None):
@@ -298,6 +321,12 @@ def build_replay(
         raise ValueError("Replay needs at least one source and a positive rows-per-source quota")
     for source, _ in sources:
         validate_source(source)
+    fraction = Fraction(str(abstention_fraction))
+    if not 0 <= fraction <= 1 or (fraction and mode != "dataset"):
+        raise ValueError("abstention_fraction must be within [0, 1] and needs dataset mode")
+    pool = _abstention_pool(sources) if fraction else []
+    if fraction and not pool:
+        raise ValueError("Tool abstention needs a selected Hermes source with at least one valid tool schema")
     renderer = TraceRenderer(str(tokenizer), spec.chat_template, spec.marker, spec.packing, local_only=True)
     preregistration = load_budget_preregistration()
     max_turn_tokens = preregistration.families[TRACK_FAMILIES[track]].rollout_max_tokens
@@ -318,7 +347,7 @@ def build_replay(
         else:
             raise ValueError(f"Unsupported replay adapter: {adapter}")
         drops: Counter[str] = Counter()
-        kept = 0
+        kept = abstained = 0
         while kept < rows_per_source:
             try:
                 upstream_id, messages, tools = next(candidates)
@@ -337,6 +366,10 @@ def build_replay(
             if digest in seen:
                 drops["duplicate prompt"] += 1
                 continue
+            # The kept-th slot is an abstention slot iff the running quota floor(kept * fraction) steps up.
+            abstain = not tools and int((kept + 1) * fraction) > int(kept * fraction)
+            if abstain:
+                tools_tag, tools_id, tools = pool[int(digest, 16) % len(pool)]
             try:
                 if transport is not None:
                     messages = _regenerate(
@@ -369,6 +402,8 @@ def build_replay(
                     "generated_by": (model or spec.model) if transport else None,
                 },
             }
+            if abstain:
+                row |= {"stratum": "tool-abstention", "tools_from": {"source": tools_tag, "upstream_id": tools_id}}
             checked = render_check(
                 [row], renderer.model, spec.chat_template, spec.marker, spec.packing, renderer=renderer
             )
@@ -381,7 +416,10 @@ def build_replay(
             seen.add(digest)
             rows.append(row)
             kept += 1
+            abstained += abstain
         report[tag] = {"kept": kept, "requested": rows_per_source, "drops": dict(sorted(drops.items()))}
+        if fraction:
+            report[tag]["abstention"] = abstained
     return rows, report
 
 
@@ -401,6 +439,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--rows-per-source", type=int, required=True)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--abstention-fraction",
+        default="0",
+        help="dataset mode: share of tool-free rows rendered with an unneeded Hermes tool schema set (e.g. 0.5)",
+    )
     parser.add_argument("--mode", choices=("dataset", "generate"))
     parser.add_argument(
         "--base-url", default="http://127.0.0.1:8000/v1", help="loopback OpenAI-compatible base student"
@@ -420,6 +463,7 @@ def main(argv: list[str] | None = None) -> int:
         "seed": args.seed,
         "mode": args.mode,
         "model": args.model,
+        "abstention_fraction": args.abstention_fraction,
     }
     try:
         if (args.mode or DEFAULT_MODE[args.track]) == "generate":
