@@ -6,7 +6,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from scripts.tread.fit_export_smoke import _frozen_base, compare_logits, finite_steps
+from scripts.tread.fit_export_smoke import _frozen_base, _server_url, compare_logits, finite_steps
 from scripts.tread.serve_parity import first_mismatch, inspect_tool_turn
 from tread_quant.exhibit import select_cases, verify_submission
 from tread_quant.runner import script_digest
@@ -27,6 +27,22 @@ def test_smoke_requires_a_finite_loss_for_each_step(losses):
     state = {"global_step": 2, "log_history": [{"step": i, "loss": x} for i, x in enumerate(losses, 1)]}
     with pytest.raises(ValueError):
         finite_steps(state, 2)
+
+
+def test_golden_server_url_matches_the_sandbox_that_grades():
+    assert _server_url("http://127.0.0.1:8000/v1/", "bubblewrap") == "http://127.0.0.1:8000/v1"
+    assert _server_url("https://a.r1.modal.host/v1", "modal") == "https://a.r1.modal.host/v1"
+    for bad, sandbox in (
+        ("https://a.r1.modal.host/v1", "bubblewrap"),
+        ("http://127.0.0.1:8000/v1", "modal"),
+        ("http://a.r1.modal.host/v1", "modal"),
+        ("https://evil.example/v1", "modal"),
+        ("https://a.modal.host.evil.example/v1", "modal"),
+        ("https://user:key@a.r1.modal.host/v1", "modal"),
+        ("https://a.r1.modal.host/other", "modal"),
+    ):
+        with pytest.raises(ValueError):
+            _server_url(bad, sandbox)
 
 
 def test_first_mismatch_reports_substitution_and_truncation():

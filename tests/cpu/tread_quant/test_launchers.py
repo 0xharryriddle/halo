@@ -263,6 +263,97 @@ def test_modal_general_preview_is_admitted_on_the_eval_route(offline_launcher, m
     }
 
 
+def test_modal_smoke_routes_run_the_fit_checks_on_the_volume_artifacts(
+    offline_launcher, monkeypatch, capsys, tmp_path
+):
+    fit = {
+        "track": "ft-hf",
+        "export": "/outputs/exp/model",
+        "output_name": "smoke",
+        "commit": PIN,
+        "gpu": "B200",
+        "timeout": 3600,
+    }
+    weights = modal_app.build_spec("smoke-weights", run="/outputs/fit/training", steps=11, **fit)
+    assert weights["gpu"] == "B200" and weights["env"]["HF_HUB_OFFLINE"] == "1"
+    assert weights["argv"] == [
+        *("python", "-m", "scripts.tread.fit_export_smoke", "weights", "--track", "ft-hf"),
+        *("--run", "/outputs/fit/training", "--steps", "11", "--export", "/outputs/exp/model"),
+        *("--out", "/outputs/smoke/weights.json"),
+    ]
+    golden = modal_app.build_spec(
+        "smoke-golden", weights="/outputs/smoke/weights.json", vllm_secret="tread-vllm", startup_timeout=600, **fit
+    )
+    # The golden check requires /models to name the tested directory as both the served ID and the root.
+    assert (
+        golden["server_argv"][2] == eval_matrix.option(golden["server_argv"], "--served-model-name") == fit["export"]
+    )
+    assert golden["family"] == "qwen" and golden["hf_secret"] is None
+    for kind, extra in (
+        ("smoke-weights", {"run": "/outputs/fit/training", "steps": 11}),
+        ("smoke-golden", {"weights": "/outputs/smoke/weights.json", "vllm_secret": "tread-vllm"}),
+    ):
+        for fault in (
+            {"export": "/tmp/model"},
+            {"export": "/outputs/../tmp/model"},
+            {"track": "other"},
+            {"gpus": 2},
+            {"hf_secret": "tread-hub"},
+            *({"steps": 0}, {"vllm_secret": "tread-vllm"}) * (kind == "smoke-weights"),
+            *({"weights": "/tmp/weights.json"}, {"vllm_secret": None}) * (kind == "smoke-golden"),
+        ):
+            with pytest.raises(ValueError):
+                modal_app.build_spec(kind, **{**fit, **extra, **fault})
+    price = offline_launcher.with_name("pricing.json")
+    for route, job, cost in (("weights", weights, "6"), ("golden", golden, "9")):
+        price.write_text(json.dumps(_pricing(f"modal-smoke-{route}")))
+        args = ["smoke-" + route, "--gpu", "B200", "--track", "ft-hf", "--export", "/outputs/exp/model"]
+        args += ["--output-name", "smoke", "--workspace", "research", "--timeout", "3600"]
+        args += (
+            ["--run", "/outputs/fit/training", "--steps", "11"]
+            if route == "weights"
+            else [
+                *(
+                    "--weights",
+                    "/outputs/smoke/weights.json",
+                    "--vllm-secret",
+                    "tread-vllm",
+                    "--startup-timeout",
+                    "600",
+                )
+            ]
+        )
+        _run_launcher(monkeypatch, modal_app, args, "--max-usd", "11", "--pricing", str(price))
+        out = json.loads(capsys.readouterr().out)
+        assert (
+            out["argv" if route == "weights" else "server_argv"]
+            == job["argv" if route == "weights" else "server_argv"]
+        )
+        assert sum(Decimal(v) for v in out["spend_admission"]["allocations_usd"].values()) == Decimal(cost)
+    with pytest.raises(ValueError, match="tested export"):
+        modal_app.run_modal(
+            {**golden, "server_argv": [*golden["server_argv"], "--trust-remote-code"]},
+            cache_volume="tread-hf-cache",
+            output_volume="tread-runs",
+            root=tmp_path,
+            workspace="research",
+            max_usd="11",
+            pricing=price,
+        )
+
+
+def test_modal_golden_grades_through_modal_sandboxes_on_the_tunnel(monkeypatch, tmp_path):
+    job = {"weights": "/outputs/smoke/weights.json"}
+    commands = []
+    monkeypatch.setattr(modal_app.subprocess, "run", lambda argv, check: commands.append(argv))
+    modal_app._run_golden(job, "https://abc.r1.modal.host", tmp_path)
+    (argv,) = commands
+    assert argv[:5] == ["python", "-m", "scripts.tread.fit_export_smoke", "golden", "--weights"]
+    assert argv[argv.index("--base-url") + 1] == "https://abc.r1.modal.host/v1"
+    assert argv[argv.index("--sandbox") + 1] == "modal"
+    assert argv[argv.index("--out") + 1] == str(tmp_path / "golden.json")
+
+
 @pytest.mark.parametrize(
     "family,model,trainer_gpus,servers",
     [
@@ -474,7 +565,7 @@ def _pricing(route):
         ceilings = [
             _ceiling("modal", "research", 11, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs"),
         ]
-        if route == "modal-eval":
+        if route in ("modal-eval", "modal-smoke-golden"):
             rates.append(_rate("modal", "research", "CPU", 2))
             ceilings[0]["covers"].append("eval-sandboxes")
     return {"schema": "tread-launch-pricing/1", "route": route, "rates": rates, "ceilings": ceilings}
