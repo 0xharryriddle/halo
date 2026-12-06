@@ -943,7 +943,7 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
     downloads, commands = [], []
     monkeypatch.setattr("huggingface_hub.snapshot_download", lambda hub, **kwargs: downloads.append((hub, kwargs)))
     monkeypatch.setattr(modal_app.subprocess, "run", lambda argv, check: commands.append(argv))
-    modal_app._run_replay(job, "https://abc.r1.modal.host", Path("/outputs/rep"))
+    modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", Path("/outputs/rep"))
     assert [(hub, kwargs["revision"], kwargs["allow_patterns"]) for hub, kwargs in downloads] == [
         (s["hub_id"], s["revision"], s["files"]) for s in sources
     ]

@@ -474,7 +474,7 @@ def _run_replay(job: dict, endpoint: str, output: Path) -> None:
     """Regenerate gpt-oss SFT replay replies from the served pinned base; sources come from their pinned Hub revisions."""
     from huggingface_hub import snapshot_download  # noqa: PLC0415 - heavy; only this route needs it
 
-    for source in json.loads((ROOT / "tread_quant/replay_sources.json").read_text())["sources"]:
+    for source in json.loads((Path(job["cwd"]) / "tread_quant/replay_sources.json").read_text())["sources"]:
         snapshot_download(
             source["hub_id"],
             repo_type="dataset",
