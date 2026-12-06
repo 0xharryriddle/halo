@@ -1,4 +1,5 @@
-"""Preview Modal eval, training, checkpoint export or weight staging; --execute requires pricing and a gross USD cap.
+"""Preview Modal eval, training, checkpoint export, fit/export smoke checks or weight staging; --execute requires
+pricing and a gross USD cap.
 Use Modal Image Builder 2025.06+ and existing volumes. Authenticate locally with the Modal CLI or SDK.
 Eval uses its container identity for grading sandboxes and a named VLLM_API_KEY secret for the engine.
 Optional private Hub access uses a separate HF_TOKEN secret.
@@ -43,12 +44,15 @@ from scripts.tread.launch_spend import (
     require_launch_spend,
     require_max_usd,
 )
+from tread_quant.budgets import TRACK_FAMILIES
 from tread_quant.gate_policy import file_sha256, write_receipt
 from tread_quant.general.items import DEFAULT_SEED, EVAL_SETTINGS, MAX_TURNS, panel_digest
 
 GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
-KINDS = ("stage-weights", "eval", "export", *TRAIN_SCRIPTS)
+SMOKE_KINDS = ("smoke-weights", "smoke-golden")
+SERVING_KINDS = ("eval", "smoke-golden")
+KINDS = ("stage-weights", "eval", "export", *SMOKE_KINDS, *TRAIN_SCRIPTS)
 EXPORT_TRACKS = {"ft-gpt-oss": "openai/gpt-oss-20b", "ft-hf": "Qwen/Qwen3-4B-Instruct-2507"}
 CACHE = "/hf-cache"
 HUB_CACHE = f"{CACHE}/hub"
@@ -76,6 +80,16 @@ def declared_model_revision(model: str) -> str | None:
     return None
 
 
+def _on_volume(value: str | None) -> bool:
+    path = Path(value or "")
+    return path.is_relative_to(OUTPUTS) and ".." not in path.parts
+
+
+def _golden_server(model: str, family: str) -> list[str]:
+    # Served under the export path itself: the golden check requires /models to name the tested directory.
+    return build_vllm_command(model, family, port=8000, host="0.0.0.0", served_name=model)
+
+
 def build_spec(
     kind: str,
     *,
@@ -88,6 +102,10 @@ def build_spec(
     family: str | None = None,
     track: str | None = None,
     checkpoint: str | None = None,
+    run: str | None = None,
+    export: str | None = None,
+    steps: int | None = None,
+    weights: str | None = None,
     dataset: str | None = None,
     manifest: str | None = None,
     prompt: str | None = None,
@@ -125,6 +143,8 @@ def build_spec(
             raise ValueError("export uses CPU only and does not accept secrets")
     elif gpu not in GPUS or gpus not in (1, 2, 4, 8):
         raise ValueError("eval and training need --gpu and 1, 2, 4 or 8 GPUs")
+    if kind in SMOKE_KINDS and (gpus != 1 or hf_secret or (kind == "smoke-weights" and vllm_secret)):
+        raise ValueError("smoke checks use one GPU and no Hub secret; only smoke-golden takes --vllm-secret")
     if output_name is None:
         raise ValueError("eval, training and export need --output-name")
     require_run_name(output_name)
@@ -150,8 +170,7 @@ def build_spec(
         "secret_names": [name for name in (hf_secret, vllm_secret) if name],
     }
     if exporting:
-        path = Path(checkpoint or "")
-        if track not in EXPORT_TRACKS or not path.is_relative_to(OUTPUTS) or ".." in path.parts:
+        if track not in EXPORT_TRACKS or not _on_volume(checkpoint):
             raise ValueError("export needs --track and a --checkpoint directory on the outputs volume")
         base = EXPORT_TRACKS[track]
         job["env"]["HF_HUB_OFFLINE"] = "1"
@@ -159,6 +178,35 @@ def build_spec(
             *("python", "-m", "scripts.tread.export_checkpoint", "--track", track, "--checkpoint", checkpoint),
             *("--base", base, "--base-revision", BASE_REVISIONS[base], "--out", str(output / "model")),
         ]
+        return job
+    if kind in SMOKE_KINDS:
+        golden = kind == "smoke-golden"
+        if track not in EXPORT_TRACKS or not _on_volume(export) or not _on_volume(weights if golden else run):
+            raise ValueError(
+                "smoke checks need --track, --export and --weights (golden) or --run (weights) on /outputs"
+            )
+        job["env"]["HF_HUB_OFFLINE"] = "1"
+        if not golden:
+            if not steps or steps < 1:
+                raise ValueError("smoke-weights needs a positive --steps")
+            job["argv"] = [
+                *("python", "-m", "scripts.tread.fit_export_smoke", "weights", "--track", track, "--run", run),
+                *("--steps", str(steps), "--export", export, "--out", str(output / "weights.json")),
+            ]
+            return job
+        if not vllm_secret:
+            raise ValueError("smoke-golden needs --vllm-secret")
+        job.update(
+            server_image=VLLM_IMAGE,
+            server_argv=_golden_server(export, TRACK_FAMILIES[track]),
+            server_env={"HF_HOME": CACHE, "VLLM_SERVER_DEV_MODE": "0", "HF_HUB_OFFLINE": "1"},
+            startup_timeout=startup_timeout,
+            hf_secret=None,
+            vllm_secret=vllm_secret,
+            model=export,
+            family=TRACK_FAMILIES[track],
+            weights=weights,
+        )
         return job
     if kind != "eval":
         if not config or Path(config).suffix not in (".yaml", ".yml"):
@@ -371,6 +419,14 @@ def _run_general(job: dict, endpoint: str, output: Path) -> None:
     )
 
 
+def _run_golden(job: dict, endpoint: str, output: Path) -> None:
+    """Grade one smoke episode against the served export; the receipt carries the verdict, a miss exits nonzero."""
+    argv = ["python", "-m", "scripts.tread.fit_export_smoke", "golden", "--weights", job["weights"]]
+    subprocess.run(
+        [*argv, "--base-url", endpoint + "/v1", "--sandbox", "modal", "--out", str(output / "golden.json")], check=True
+    )
+
+
 def _spend_admission(
     job: dict,
     *,
@@ -403,7 +459,7 @@ def _spend_admission(
         if gpu not in GPUS or (separator and count not in ("2", "4", "8")):
             raise ValueError("expected a supported Modal GPU allocation")
         devices = int(count or 1)
-        if kind == "eval":
+        if kind in SERVING_KINDS:
             startup = job.get("startup_timeout")
             if type(startup) is not int or startup < 1:
                 raise ValueError("Modal server startup timeout must be positive")
@@ -425,7 +481,7 @@ def _spend_admission(
 
 def _limits(job: dict) -> dict:
     """CPU and memory limits (MiB) that the all-in rates assume; Modal bills usage above a bare request."""
-    if job["kind"] == "eval":
+    if job["kind"] in SERVING_KINDS:
         return {"cpu": (2, 4), "memory": (4096, 8192)}
     if job["kind"] == "export":
         return {"cpu": (2, 4), "memory": (8192, 32768)}
@@ -453,9 +509,11 @@ def run_modal(
         max_usd=max_usd,
         pricing=pricing,
     )
-    is_eval = job["kind"] == "eval"
-    if is_eval:
+    serves = job["kind"] in SERVING_KINDS
+    if job["kind"] == "eval":
         eval_launch_binding(job)
+    elif serves and job["server_argv"] != _golden_server(job["model"], job["family"]):
+        raise ValueError("Modal server command differs from the tested export")
     job = {**job, "spend_admission": admission}
     print(json.dumps(admission), flush=True)
 
@@ -504,7 +562,7 @@ def run_modal(
             .env(job["env"])
             .add_local_dir(stage, remote_path=job["cwd"], copy=True)
         )
-        if is_eval:
+        if serves:
             secrets = [modal.Secret.from_name(job["vllm_secret"], required_keys=["VLLM_API_KEY"])]
             if job["hf_secret"]:
                 secrets.append(modal.Secret.from_name(job["hf_secret"], required_keys=["HF_TOKEN"]))
@@ -513,9 +571,9 @@ def run_modal(
 
         @app.function(
             image=image,
-            gpu=None if is_eval else job["gpu"],
+            gpu=None if serves else job["gpu"],
             timeout=job["timeout"],
-            nonpreemptible=is_eval or job["gpu"] is None,
+            nonpreemptible=serves or job["gpu"] is None,
             **_limits(job),
             retries=0,
             volumes=volumes,
@@ -530,13 +588,20 @@ def run_modal(
                 if endpoint is None:
                     subprocess.run(spec["argv"], check=True)
                 else:
-                    (_run_general if spec.get("panel") == "general" else _run_eval)(spec, endpoint, output)
+                    runner = (
+                        _run_golden
+                        if spec["kind"] == "smoke-golden"
+                        else _run_general
+                        if spec.get("panel") == "general"
+                        else _run_eval
+                    )
+                    runner(spec, endpoint, output)
             finally:
                 cache.commit()
                 outputs.commit()
 
         with modal.enable_output(), app.run():
-            if not is_eval:
+            if not serves:
                 execute.remote(job, snapshot)
                 return
             engine_image = modal.Image.from_registry(job["server_image"]).entrypoint([]).env(job["server_env"])
@@ -575,8 +640,16 @@ def main() -> None:
     parser.add_argument("--timeout", type=int, default=14400, help="Modal function timeout (seconds)")
     parser.add_argument("--startup-timeout", type=int, default=900, help="Maximum seconds to wait for vLLM")
     parser.add_argument("--config", help="Training config in the checkout or on the outputs volume")
-    parser.add_argument("--track", choices=sorted(EXPORT_TRACKS), help="Export track; picks the official base")
+    parser.add_argument(
+        "--track", choices=sorted(EXPORT_TRACKS), help="Export or smoke track; picks the official base"
+    )
     parser.add_argument("--checkpoint", help="Export: completed training checkpoint directory on the outputs volume")
+    parser.add_argument("--run", help="smoke-weights: short SFT output root on the outputs volume")
+    parser.add_argument(
+        "--export", help="smoke-weights/smoke-golden: standalone export directory on the outputs volume"
+    )
+    parser.add_argument("--steps", type=int, help="smoke-weights: optimizer steps the fit must record")
+    parser.add_argument("--weights", help="smoke-golden: passing weights receipt on the outputs volume")
     parser.add_argument("--model", help="Pinned public Hub ID for staging; Hub ID or staged checkpoint path for eval")
     parser.add_argument("--family", choices=FAMILIES, help="Eval model family; picks the serving recipe")
     parser.add_argument("--dataset", help="Eval rows on the outputs volume or in the checkout")
