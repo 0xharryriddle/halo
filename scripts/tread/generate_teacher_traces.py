@@ -18,7 +18,6 @@ if __name__ == "__main__" and not __package__:
 
 from halo.environments.sandbox.bubblewrap import BubblewrapSandbox  # noqa: E402
 from halo.environments.sandbox.local import LocalSubprocessSandbox  # noqa: E402
-from halo.environments.sandbox.modal_sandbox import ModalSandbox  # noqa: E402
 from tread_quant.halo_env import TreadQuantEnvironment  # noqa: E402
 from tread_quant.items import TRAIN  # noqa: E402
 from tread_quant.teacher import (  # noqa: E402
@@ -134,7 +133,9 @@ def _deployment(http: httpx.Client, base_url: str, secret: str, model: str) -> d
     entries = [m for m in reply.json().get("data", []) if m.get("id") == model]
     if len(entries) != 1:
         raise ValueError(f"The endpoint does not list exactly one {model!r}")
-    return entries[0]
+    # `created` is re-stamped on every listing; the rest (quantization, regions, prices, limits) identifies the
+    # deployment, together with each response's system_fingerprint.
+    return {key: value for key, value in entries[0].items() if key != "created"}
 
 
 @contextmanager
@@ -142,20 +143,25 @@ def _environment(
     manifest: Path, effort: str, *, trusted_local: bool, sandbox: str = "bubblewrap"
 ) -> Iterator[TreadQuantEnvironment]:
     # Do not inherit remote sandbox settings or permit host execution for live model output. Bubblewrap needs root;
-    # a non-root host runs model tools in isolated Modal sandboxes while grading stays in the confined local jail.
-    executor = (
-        LocalSubprocessSandbox() if trusted_local else ModalSandbox() if sandbox == "modal" else BubblewrapSandbox()
-    )
-    with closing(executor) as sandbox:
-        yield TreadQuantEnvironment(
-            manifest=str(manifest),
-            sandbox=sandbox,
-            reasoning_effort=effort,
-            # The gpt-oss eval contract the matched teacher screen passed under (eval_matrix.eval_env_kwargs).
-            carry_reasoning="current_turn",
-            grader_backend="local" if trusted_local else "auto",
-            allow_unconfined_grader=trusted_local,
-        )
+    # a non-root host runs model tools in isolated Modal sandboxes that the environment builds with the same pinned
+    # NumPy/pandas image as the evaluator, while grading stays in the confined local jail.
+    common = {
+        "manifest": str(manifest),
+        "reasoning_effort": effort,
+        # The gpt-oss eval contract the matched teacher screen passed under (eval_matrix.eval_env_kwargs).
+        "carry_reasoning": "current_turn",
+        "grader_backend": "local" if trusted_local else "auto",
+        "allow_unconfined_grader": trusted_local,
+    }
+    if sandbox == "modal" and not trusted_local:
+        env = TreadQuantEnvironment(sandbox_backend="modal", **common)
+        try:
+            yield env
+        finally:
+            env.close()
+        return
+    with closing(LocalSubprocessSandbox() if trusted_local else BubblewrapSandbox()) as executor:
+        yield TreadQuantEnvironment(sandbox=executor, **common)
 
 
 def main(argv: list[str] | None = None) -> int:
