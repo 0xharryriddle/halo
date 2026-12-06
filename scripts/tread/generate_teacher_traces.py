@@ -1,6 +1,7 @@
 """Generate SFT-ready Tread-Quant teacher trajectories; --help documents replay and billing."""
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Iterator
@@ -124,6 +125,18 @@ def _tokenizer(path: Path | None) -> Path:
     return Path(cached).parent
 
 
+def _deployment(http: httpx.Client, base_url: str, secret: str, model: str) -> dict:
+    """The provider's model entry (creation stamp, quantization, regions, prices): the closest exposed revision."""
+    reply = http.get(
+        base_url.rstrip("/") + "/models", params={"verbose": "true"}, headers={"Authorization": f"Bearer {secret}"}
+    )
+    reply.raise_for_status()
+    entries = [m for m in reply.json().get("data", []) if m.get("id") == model]
+    if len(entries) != 1:
+        raise ValueError(f"The endpoint does not list exactly one {model!r}")
+    return entries[0]
+
+
 @contextmanager
 def _environment(
     manifest: Path, effort: str, *, trusted_local: bool, sandbox: str = "bubblewrap"
@@ -138,6 +151,8 @@ def _environment(
             manifest=str(manifest),
             sandbox=sandbox,
             reasoning_effort=effort,
+            # The gpt-oss eval contract the matched teacher screen passed under (eval_matrix.eval_env_kwargs).
+            carry_reasoning="current_turn",
             grader_backend="local" if trusted_local else "auto",
             allow_unconfined_grader=trusted_local,
         )
@@ -184,7 +199,13 @@ def main(argv: list[str] | None = None) -> int:
                 OpenAI(base_url=args.base_url, api_key=secret, max_retries=0, http_client=http) as sdk,
                 _environment(args.manifest, args.reasoning_effort, trusted_local=False, sandbox=args.sandbox) as env,
             ):
+                before = _deployment(http, args.base_url, secret, args.model)
                 collect(OpenAITransport(sdk), env, items, args.out_dir, options)
+                after = _deployment(http, args.base_url, secret, args.model)
+                record = {"schema": "tread-teacher-deployment/1", "before": before, "after": after}
+                (args.out_dir / "teacher_deployment.json").write_text(json.dumps(record, indent=2, sort_keys=True))
+                if before != after:
+                    raise ValueError("The hosted teacher deployment changed during collection; traces are not bound")
     except (ValueError, OSError, RuntimeError) as exc:
         message = str(exc)
         for value in (secret, os.environ.get(args.api_key_env, "")):

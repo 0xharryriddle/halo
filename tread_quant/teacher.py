@@ -158,6 +158,7 @@ class _Episode:
     attempt: int = 1
     usage: RequestUsage = field(default_factory=RequestUsage)
     raw_reasoning: list[dict[str, Any]] = field(default_factory=list)
+    responses: list[dict[str, Any]] = field(default_factory=list)
     missing_reasoning: bool = False
 
 
@@ -236,6 +237,8 @@ class _Meter:
     def _turn(self, episode: _Episode, reply: dict[str, Any]) -> TurnGeneration:
         turn, raw = assistant_turn(reply, reply["usage"]["completion_tokens"])
         episode.raw_reasoning.append(raw)
+        # Provider identity of this exact response, for release provenance (D-051).
+        episode.responses.append({key: reply.get(key) for key in ("id", "model", "system_fingerprint")})
         if not turn.reasoning:
             episode.missing_reasoning = True
             with self.spend.condition:
@@ -339,6 +342,7 @@ def _episode_log(episode: _Episode, status: str) -> dict[str, Any]:
         "status": status,
         "turns": len(episode.raw_reasoning),
         "raw_reasoning": episode.raw_reasoning,
+        "responses": episode.responses,
         "api_errors": episode.usage.api_errors,
         "api_retries": episode.usage.api_retries,
         "input_tokens": episode.usage.input_tokens,
@@ -368,8 +372,11 @@ def collect(
             validate_client(transport, secret, options.base_url)
         if transport.live and not (env.sandbox.isolated and env.grader.confined):
             raise ValueError("Live teacher collection requires an isolated tool sandbox and confined grader")
-        if env.max_turns != TreadQuantEnvironment.DEFAULT_MAX_TURNS or env.carry_reasoning:
-            raise ValueError("Teacher requires the standard turn cap and an observation without carried reasoning")
+        if env.max_turns != TreadQuantEnvironment.DEFAULT_MAX_TURNS or env.carry_reasoning not in (
+            False,
+            "current_turn",
+        ):
+            raise ValueError("Teacher requires the standard turn cap and at most the current turn's carried reasoning")
         if contains_secret([options.model, options.base_url], secret):
             raise ValueError("Credential detected in model or endpoint; supply it only through the API key env")
         if not items or len({item.item_id for item in items}) != len(items):
