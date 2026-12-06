@@ -34,10 +34,12 @@ def test_a_config_parses_through_the_sft_script(config):
     pinned = {
         "lora_r": 32,
         "lora_alpha": 64,
-        "learning_rate": 1e-4,
+        "learning_rate": 3e-5,
         "lr_scheduler_type": "cosine",
-        "warmup_steps": 0.05,
-        "num_train_epochs": 1.0,
+        "warmup_steps": 0.1,
+        "num_train_epochs": 2.0,
+        "gradient_accumulation_steps": 4,
+        "packing": False,
         "seed": 42,
         "max_length": 16384,
     }
@@ -45,14 +47,12 @@ def test_a_config_parses_through_the_sft_script(config):
     assert {key: parsed_field(parsed, key) for key in pinned} == pinned
     attention = ["q_proj", "k_proj", "v_proj", "o_proj"]
     if config.name == "sft-gpt-oss-20b-lora.yaml":
-        assert parsed_field(parsed, "packing") is False
         assert parsed_field(parsed, "reset_sinks") is False
         assert parsed_field(parsed, "moe_balancing") == "none"
         assert parsed_field(parsed, "chat_template") == "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
         assert parsed_field(parsed, "assistant_message_template") == "<|start|>assistant"
         assert parsed_field(parsed, "lora_target_modules") == attention + ["gate_up_proj", "down_proj"]
     else:
-        assert parsed_field(parsed, "packing") is True
         assert parsed_field(parsed, "lora_target_modules") == attention + ["gate_proj", "up_proj", "down_proj"]
 
 

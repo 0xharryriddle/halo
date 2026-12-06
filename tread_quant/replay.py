@@ -38,6 +38,11 @@ from tread_quant.traces import (
 SOURCES_PATH = Path(__file__).with_name("replay_sources.json")
 ALLOWED_LICENSES = frozenset({"apache-2.0", "mit", "cc-by-4.0", "odc-by"})
 DEFAULT_MODE = {"ft-gpt-oss": "generate", "ft-hf": "dataset"}
+# Refusals that blame the offered tools leak into tool-free tasks (observed on general:dev after SFT).
+_TOOL_REFUSAL = re.compile(
+    r"(?i)provided (?:functions|tools)|none of the (?:provided|available)|cannot be used|"
+    r"do(?:n't| not) have access to.*tool"
+)
 
 
 class ReplayDrop(ValueError):
@@ -330,7 +335,8 @@ def build_replay(
     renderer = TraceRenderer(str(tokenizer), spec.chat_template, spec.marker, spec.packing, local_only=True)
     preregistration = load_budget_preregistration()
     max_turn_tokens = preregistration.families[TRACK_FAMILIES[track]].rollout_max_tokens
-    serving_window = preregistration.raise_rule.serving_window
+    # A generated row longer than the SFT row limit is dropped anyway, so it bounds the request too.
+    serving_window = min(preregistration.raise_rule.serving_window, MAX_SFT_TOKENS)
     rows, report, seen = [], {}, set()
     for source, path in sources:
         tag = f"replay:{source['hub_id']}@{source['revision']}"
@@ -360,6 +366,9 @@ def build_replay(
                 len(m.get("tool_calls", [])) > 1 or (m.get("tool_calls") and m["content"]) for m in messages
             ):
                 drops["unsupported Harmony tool turn"] += 1
+                continue
+            if any(m["role"] == "assistant" and _TOOL_REFUSAL.search(m.get("content") or "") for m in messages):
+                drops["tool refusal"] += 1
                 continue
             prompt = [(m["role"], " ".join(m["content"].split())) for m in messages if m["role"] in ("system", "user")]
             digest = hashlib.sha256(_json(prompt).encode()).hexdigest()

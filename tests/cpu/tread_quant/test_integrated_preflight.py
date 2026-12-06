@@ -659,7 +659,7 @@ def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
     common = [{k: v for k, v in arm.items() if k not in excluded} for arm in arms.values()]
     assert common[0] == common[1] == common[2]
     assert common[0]["engine"] == {"name": "vllm", "image": None, "version": "cpu-wire-fixture"}
-    assert common[0]["budgets"]["max_turns"] == 6
+    assert common[0]["budgets"]["max_turns"] == 8
     assert common[0]["sampler"]["seeds"] == [0, 1, 2]
     meta = next(read_jsonl(output / "raw-base" / "seed-0.jsonl"))
     assert (
@@ -674,7 +674,7 @@ def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
         else "fixture-native"
     )
     assert common[0]["chat_template"]["sha256"] == hashlib.sha256(expected_template.encode()).hexdigest()
-    assert common[0]["budgets"]["max_episode_tokens"] == (6144 if family == "gpt-oss" else 4608)
+    assert common[0]["budgets"]["max_episode_tokens"] == (9216 if family == "gpt-oss" else 6912)
     expected_ids = {row["item_id"] for row in read_jsonl(manifest)}
     schedule = {"raw-base": [0, 0, 0], "prompted-base": [2, 0, 0], "trained": [4, 4, 2]}
     for arm, counts in schedule.items():
@@ -695,7 +695,7 @@ def test_matched_matrix_runs_all_arms_and_seeds(family, tmp_path, eval_runtime):
         assert r["system"] == (SYSTEM_PROMPT + "\n\n" + METHOD if r["arm"] == "prompted-base" else SYSTEM_PROMPT)
         assert r["model"] == ("fixture/trained" if r["arm"] == "trained" else "fixture/base")
         assert (r["reasoning_effort"], r["temperature"], r["max_tokens"], r["stop_token_ids"]) == (
-            ("medium", 1.0, 2048, [200012]) if family == "gpt-oss" else (None, 0.7, 1536, None)
+            ("medium", 1.0, 2560, [200012]) if family == "gpt-oss" else (None, 0.7, 2048, None)
         )
 
 
@@ -770,7 +770,7 @@ def test_judged_shell_command_scores_selected_bundle(model, track, split, tmp_pa
     wire = list(read_jsonl(tmp_path / "requests.jsonl"))
     assert len(wire) == 4 and {r["seed"] for r in wire} == {17}
     controls = {(r["temperature"], r["max_tokens"], tuple(r["stop_token_ids"] or ())) for r in wire}
-    assert controls == ({(1.0, 2048, (200012,))} if track == "ft-gpt-oss" else {(0.7, 1536, ())})
+    assert controls == ({(1.0, 2560, (200012,))} if track == "ft-gpt-oss" else {(0.7, 2048, ())})
 
 
 def test_modal_stages_importable_checkout_at_the_requested_commit(tmp_path, monkeypatch):

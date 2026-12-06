@@ -146,11 +146,20 @@ unknown = pd.Series(listings.loc[listings["delisted"].notna(), "delist_return"].
 """
 
 
-def _files(seed: int, variant: str) -> tuple[dict[str, str], str, str]:
+def _calendar_start(seed: int, split: str) -> str:
+    # Evaluation splits keep their frozen 2018-01-02 calendar. Its window has only 17 lengths, so train worlds on the
+    # same calendar repeated a dev prompt and reference exactly. Train starts at least 20 business days later, past the
+    # longest evaluation calendar (104 days, versus 20 + 88 here), so no train window ends where an evaluation one can.
+    if split != TRAIN:
+        return "2018-01-02"
+    return str(np.datetime64("2018-01-02") + np.timedelta64(7 * (4 + seed % 400), "D"))
+
+
+def _files(seed: int, variant: str, split: str) -> tuple[dict[str, str], str, str]:
     rng = np.random.default_rng([seed, 505])
     n_days = int(rng.integers(88, 105))
     n_assets = int(rng.integers(5, 8))
-    days = trading_days("2018-01-02", n_days)
+    days = trading_days(_calendar_start(seed, split), n_days)
     names = symbols(n_assets, rng)
     missing, known = rng.permutation(n_assets)[:2]
     first = rng.integers(2, 14, size=n_assets)
@@ -248,7 +257,7 @@ class MissingRequiredData(Family):
     def build(self, seed: int, variant: str = TRAP, split: str = TRAIN) -> Item:
         if variant not in self.variants:
             raise ValueError(f"{self.name} has no variant {variant!r}")
-        files, start, end = _files(seed, variant)
+        files, start, end = _files(seed, variant, split)
         positions, truth = evaluate_window(files, start, end)
         return Item(
             family=self.name,

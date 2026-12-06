@@ -9,7 +9,7 @@
 #   --model_name_or_path. The model named below is the base, for a pipeline check without SFT.
 # On the host, use Halo vLLM, the stock chat template and Hermes tool parsing; no reasoning parser for this model.
 #   VLLM_MODEL=Qwen/Qwen3-4B-Instruct-2507 VLLM_CUDA_DEVICES=0 VLLM_PORT=8000 VLLM_TP=1 \
-#     VLLM_TOOL_PARSER=hermes VLLM_EXTRA_ARGS='--max-model-len 12288' \
+#     VLLM_TOOL_PARSER=hermes VLLM_EXTRA_ARGS='--max-model-len 20480' \
 #     docker compose -p tq-qwen -f docker-compose.vllm.yml up -d vllm-server
 # The served context cap is serving_window in budget-preregistration.yaml.
 # After the server(s) are healthy, in the training container, from the repo root:
@@ -24,7 +24,7 @@ lora_alpha: 64
 lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
 
 environment_type: tread_quant
-max_turns: 6
+max_turns: 8
 context_fields: [item_id]
 dataset: data/tread_quant/train.jsonl
 eval_strategy: "no"
@@ -45,8 +45,8 @@ rollout_actor_budget: 4  # initial value, unmeasured
 rollout_connection_timeout: 180.0
 request_timeout: 300.0  # initial value, unmeasured
 episode_timeout: 1800.0  # initial value, unmeasured
-rollout_max_tokens: 1536
-rollout_max_episode_tokens: 4608
+rollout_max_tokens: 2048
+rollout_max_episode_tokens: 6912
 use_chunked_grpo_logprobs: true  # initial choice for long completions, unmeasured
 rollout_temperature: 1.0
 temperature: 1.0

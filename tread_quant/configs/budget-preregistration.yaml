@@ -1,16 +1,17 @@
-version: 1
+version: 2
+# Version 2 applies the version 1 dev raise once (amendment-3-2026-12-06.yaml); no further raise is allowed.
 families:
   gpt-oss:
-    max_turns: 6
-    rollout_max_tokens: 2048
-    rollout_max_episode_tokens: 6144
+    max_turns: 8
+    rollout_max_tokens: 2560
+    rollout_max_episode_tokens: 9216
   qwen:
-    max_turns: 6
-    rollout_max_tokens: 1536
-    rollout_max_episode_tokens: 4608
+    max_turns: 8
+    rollout_max_tokens: 2048
+    rollout_max_episode_tokens: 6912
 raise_rule:
   split: dev
   max_raises: 1
   exhaustion_threshold_percent: 10
   episode_budget_multiplier: 1.5
-  serving_window: 12288
+  serving_window: 20480

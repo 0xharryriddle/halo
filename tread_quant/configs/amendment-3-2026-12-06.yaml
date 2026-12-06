@@ -1,0 +1,16 @@
+# Preregistration amendment 3, dated 2026-12-06 (D-090 in tread/docs/18-decision-log.md). Dev evidence only:
+# final, fresh and general:locked remain unopened.
+# The version 1 raise rule fired on its exhaustion test (Qwen dev headroom, 177bd1df: 56.9% raw-base, 67.3% prompted-base
+# episodes ended on output_budget_exhausted, threshold 10%) but returned no_raise because the longest dev trajectory
+# (13,178 tokens) already exceeded the 12,288-token serving window, so even the original budget does not fit it.
+# The raise is applied once, together with the window it needs: ~4k prompt + 6,912 generated + up to 8 tool replies of
+# 2,048 characters must fit. No further raise is allowed (max_raises consumed). Every run scored before this amendment
+# used the version 1 budgets and is not comparable with runs after it; baselines are re-run under version 2.
+version: 1
+date: "2026-12-06"
+budget_preregistration:
+  from_version: 1
+  to_version: 2
+  serving_window: {from: 12288, to: 20480}
+  qwen: {max_turns: [6, 8], rollout_max_tokens: [1536, 2048], rollout_max_episode_tokens: [4608, 6912]}
+  gpt-oss: {max_turns: [6, 8], rollout_max_tokens: [2048, 2560], rollout_max_episode_tokens: [6144, 9216]}

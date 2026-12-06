@@ -49,6 +49,18 @@ def test_dataset_keeps_native_tool_results_and_deduplicates(tmp_path, sources, q
     assert len(list(read_jsonl(out))) == 2
 
 
+def test_dataset_drops_answers_that_refuse_because_of_offered_tools(tmp_path, sources, qwen_tokenizer_dir):
+    lines = (FIXTURES / "oasst.jsonl").read_text().splitlines()
+    lines[1] = lines[1].replace("Call it The Seed Ledger.", "None of the provided functions can be used for this.")
+    path = tmp_path / "oasst.jsonl"
+    path.write_text("\n".join(lines) + "\n")
+    opts = {"track": "ft-hf", "tokenizer": qwen_tokenizer_dir, "rows_per_source": 2, "seed": 17}
+    rows, report = build_replay([(sources[0][0], path), sources[1]], **opts)
+    general = next(iter(report.values()))
+    assert (general["kept"], general["drops"]) == (1, {"tool refusal": 1})
+    assert all("provided functions" not in m["content"] for r in rows for m in r["messages"])
+
+
 def test_abstention_offers_hermes_tools_without_a_call_and_is_audited(tmp_path, sources, qwen_tokenizer_dir):
     opts = {"track": "ft-hf", "tokenizer": qwen_tokenizer_dir, "rows_per_source": 2, "seed": 17}
     plain, _ = build_replay(sources, **opts)
@@ -156,7 +168,7 @@ def test_gpt_oss_regenerates_every_assistant_turn_with_reasoning(sources, tokeni
 
 
 def test_replay_limits_the_request_to_remaining_context(tmp_path, sources, tokenizer_dir):
-    window = load_budget_preregistration().raise_rule.serving_window
+    window = min(load_budget_preregistration().raise_rule.serving_window, MAX_SFT_TOKENS)
     tokenizer = AutoTokenizer.from_pretrained(tokenizer_dir, local_files_only=True)
     empty_prompt = tokenizer.apply_chat_template(
         [{"role": "user", "content": ""}], add_generation_prompt=True, tokenize=False

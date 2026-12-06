@@ -63,7 +63,7 @@ def test_server_commands_use_the_same_family_contract(family, parser, tmp_path):
     assert run.argv == native
     assert run.image is None
     assert native[native.index("--tool-call-parser") + 1] == parser
-    assert native[native.index("--max-model-len") + 1] == "12288"
+    assert native[native.index("--max-model-len") + 1] == "20480"
     assert native[native.index("--dtype") + 1] == "bfloat16"
     if family == "gpt-oss":
         assert native[native.index("--chat-template") + 1] == (
