@@ -74,6 +74,7 @@ def _local_records(source: dict, path: Path | None) -> Iterator[dict]:
                 source["hub_id"],
                 repo_type="dataset",
                 revision=source["revision"],
+                allow_patterns=source["files"],
                 local_files_only=True,
             )
         )
