@@ -107,7 +107,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-usd", required=True, type=Decimal)
     parser.add_argument("--price-in-per-m", required=True, type=Decimal)
     parser.add_argument("--price-out-per-m", required=True, type=Decimal)
-    parser.add_argument("--prompt-bound", type=int, default=20_480, help="worst-case prompt tokens per request")
+    parser.add_argument(
+        "--prompt-bound", type=int, default=131_072, help="endpoint hard context limit; bounds any request's prompt"
+    )
     parser.add_argument("--output-bound", type=int, default=4_096, help="largest completion bound accepted")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--receipt", required=True, type=Path)
