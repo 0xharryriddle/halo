@@ -31,11 +31,17 @@ from halo.model_loading.parallel.loader import load_distributed_model
 from halo.model_loading.parallel.peft_setup import build_peft_config, split_expert_lora_targets
 from halo.models.attention.gpt_oss_sinks import neutralized_sink_floor
 from scripts.tread.eval_matrix import BASE_REVISIONS, HARMONY_CALL_TOKEN_ID, ROOT, build_eval_contract, eval_env_kwargs
-from scripts.tread.export_checkpoint import RECEIPT, load_tokenizer, validate_checkpoint, verify_tokenizer
+from scripts.tread.export_checkpoint import (
+    RECEIPT,
+    load_tokenizer,
+    resolve_warm_start,
+    validate_checkpoint,
+    verify_tokenizer,
+)
 from scripts.tread.serve_parity import local_base_url
 from tread_quant.budgets import TRACK_FAMILIES
 from tread_quant.evalsum import episode_end_reason
-from tread_quant.gate_policy import file_sha256, read_object, write_receipt
+from tread_quant.gate_policy import file_sha256, read_object, tree_sha256, write_receipt
 from tread_quant.halo_env import ITEM_ID_FIELD, VERDICT_KEY, TreadQuantEnvironment
 from tread_quant.items import CLEAN_TWIN, DEV
 from tread_quant.oracle_provenance import oracle_digest
@@ -149,9 +155,20 @@ def _fit_checks(args, receipt):
         raise ValueError("standalone export does not have the pinned track and base revision")
     directory = Path(resume_adapter_dir(str(checkpoint)) or checkpoint)
     adapter = read_adapter_config(str(directory))
-    if (adapter.get("base_model_name_or_path"), adapter.get("revision")) != (spec.model, revision):
-        raise ValueError("the smoke adapter does not name the SFT recipe's original pinned base")
-    base = Path(snapshot_download(spec.model, revision=revision, local_files_only=True))
+    if args.base is None:
+        if "warm_start" in origin or (adapter.get("base_model_name_or_path"), adapter.get("revision")) != (
+            spec.model,
+            revision,
+        ):
+            raise ValueError("the smoke adapter does not name the SFT recipe's original pinned base")
+        base = Path(snapshot_download(spec.model, revision=revision, local_files_only=True))
+    else:
+        # A warm-start lineage must agree three ways: the adapter's recorded base, the base's own receipt and the
+        # export's recorded path and content digest.
+        base = resolve_warm_start(str(args.base), adapter, track, spec, revision)
+        if origin.get("warm_start") != {"path": str(base), "tree_sha256": tree_sha256(base)}:
+            raise ValueError("the export does not record --base's path and content as its warm start")
+        receipt["warm_start"] = origin["warm_start"]
     validate_checkpoint(export, spec, standalone=True)
     tokenizer = load_tokenizer(export)
     verify_tokenizer(tokenizer, load_tokenizer(base), spec)
@@ -281,6 +298,9 @@ def main(argv=None):
     weights.add_argument("--run", type=Path, required=True, help="short SFT output root containing checkpoint-N")
     weights.add_argument("--steps", type=int, default=20, help="optimizer steps the short fit must record")
     weights.add_argument("--export", type=Path, required=True, help="standalone exported model directory")
+    weights.add_argument(
+        "--base", type=Path, help="absolute local warm start the short fit trained on and was folded onto"
+    )
     golden = commands.add_parser("golden", help="grade the same export after its local server takes over the GPU")
     golden.add_argument("--weights", type=Path, required=True, help="passing weights receipt")
     golden.add_argument("--base-url", required=True, help="vLLM /v1 URL, with the export as its served name")

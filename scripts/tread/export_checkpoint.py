@@ -23,6 +23,7 @@ from halo.checkpoint.reading import (
     resolve_checkpoint_weights,
 )
 from halo.checkpoint.tools.adapter_merge import merge_peft_adapter
+from tread_quant.gate_policy import tree_sha256
 from tread_quant.traces import TRACKS, TrackRender
 
 RECEIPT = "tread_export.json"
@@ -80,6 +81,20 @@ def verify_tokenizer(tokenizer, reference, spec: TrackRender) -> None:
         raise ValueError("checkpoint tokenizer differs from the pinned base tokenizer")
 
 
+def resolve_warm_start(base: str, adapter: dict, track: str, spec: TrackRender, revision: str) -> Path:
+    """The local warm start an adapter was trained on; its recorded base must be exactly this directory."""
+    if not Path(base).is_absolute():
+        raise ValueError("--base must be the official Hub ID or an absolute local warm-start path")
+    base_dir = Path(base).resolve(strict=True)
+    recorded = adapter.get("base_model_name_or_path")
+    if not recorded or Path(recorded).resolve() != base_dir or adapter.get("revision") is not None:
+        raise ValueError(f"adapter base does not match the local warm start {base_dir}: {recorded!r}")
+    origin = json.loads((base_dir / RECEIPT).read_text(encoding="utf-8"))
+    if (origin.get("track"), origin.get("base_model"), origin.get("base_revision")) != (track, spec.model, revision):
+        raise ValueError(f"{base_dir}: the warm start's base revision or track does not match --base-revision/--track")
+    return base_dir
+
+
 def export_checkpoint(
     track: str, checkpoint: Path, base: str, revision: str, output: Path, *, check_only: bool
 ) -> None:
@@ -109,20 +124,7 @@ def export_checkpoint(
         if find_hub_snapshot(str(base_dir)) != (base, revision):
             raise ValueError(f"cached base snapshot does not match {base}@{revision}")
     else:
-        if not Path(base).is_absolute():
-            raise ValueError("--base must be the official Hub ID or an absolute local warm-start path")
-        base_dir = Path(base).resolve(strict=True)
-        if not recorded or Path(recorded).resolve() != base_dir or adapter.get("revision") is not None:
-            raise ValueError(f"adapter base does not match the local warm start {base_dir}: {recorded!r}")
-        origin = json.loads((base_dir / RECEIPT).read_text(encoding="utf-8"))
-        if (origin.get("track"), origin.get("base_model"), origin.get("base_revision")) != (
-            track,
-            spec.model,
-            revision,
-        ):
-            raise ValueError(
-                f"{base_dir}: the warm start's base revision or track does not match --base-revision/--track"
-            )
+        base_dir = resolve_warm_start(base, adapter, track, spec, revision)
     if output.is_relative_to(base_dir):
         raise ValueError("--out must be outside the adapter's base")
     validate_checkpoint(base_dir, spec, standalone=not merged_adapter or base != spec.model)
@@ -133,6 +135,10 @@ def export_checkpoint(
     verify_tokenizer(tokenizer, load_tokenizer(base_dir), spec)
     if check_only:
         return
+    # A warm-start export names its exact base by path and content, so later checks can refuse any other lineage.
+    warm_start = (
+        {"warm_start": {"path": str(base_dir), "tree_sha256": tree_sha256(base_dir)}} if base != spec.model else {}
+    )
     with TemporaryDirectory(prefix=".tread-export-", dir=output.parent) as staging:
         staged = Path(staging) / "model"
         if merged_adapter:
@@ -150,7 +156,8 @@ def export_checkpoint(
         verify_tokenizer(load_tokenizer(staged), tokenizer, spec)
         tag_model_card(str(staged))
         (staged / RECEIPT).write_text(
-            json.dumps({"track": track, "base_model": spec.model, "base_revision": revision}, indent=2) + "\n",
+            json.dumps({"track": track, "base_model": spec.model, "base_revision": revision, **warm_start}, indent=2)
+            + "\n",
             encoding="utf-8",
         )
         staged.rename(output)

@@ -260,9 +260,12 @@ def build_eval_run(
     prompt_sha256: str | None = None,
     interpreter: str = "python",
     keep_reasoning: bool = False,
+    model: str = SERVED_MODEL,
 ) -> dict:
-    if split not in ("dev", "final", "fresh") or max_workers < 1 or sandbox not in ("bubblewrap", "modal"):
-        raise ValueError("use split dev/final/fresh, positive worker count and a confined bubblewrap or modal sandbox")
+    if split not in ("dev", "final", "fresh", "train") or max_workers < 1 or sandbox not in ("bubblewrap", "modal"):
+        raise ValueError(
+            "use split dev/final/fresh/train, positive worker count and a confined bubblewrap or modal sandbox"
+        )
     prefix = "fresh-" if split == "fresh" else ""
     trajectory = output / f"{prefix}seed-{seed}.jsonl"
     kwargs = eval_env_kwargs(family, manifest, sandbox)
@@ -287,7 +290,7 @@ def build_eval_run(
             "--env_kwargs",
             json.dumps(kwargs),
             "--model",
-            SERVED_MODEL,
+            model,
             "--base_url",
             base_url,
             "--max_turns",

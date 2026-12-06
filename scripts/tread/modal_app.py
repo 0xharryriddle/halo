@@ -1,5 +1,5 @@
-"""Preview Modal eval, gpt-oss replay generation, training, checkpoint export, fit/export smoke checks or weight
-staging; --execute requires pricing and a gross USD cap.
+"""Preview Modal eval, train-split rollouts, gpt-oss replay generation, training, checkpoint export, fit/export smoke
+checks or weight staging; --execute requires pricing and a gross USD cap.
 Use Modal Image Builder 2025.06+ and existing volumes. Authenticate locally with the Modal CLI or SDK.
 Eval uses its container identity for grading sandboxes and a named VLLM_API_KEY secret for the engine.
 Optional private Hub access uses a separate HF_TOKEN secret.
@@ -48,15 +48,16 @@ from scripts.tread.launch_spend import (
     require_max_usd,
 )
 from tread_quant.budgets import TRACK_FAMILIES
-from tread_quant.gate_policy import file_sha256, write_receipt
+from tread_quant.gate_policy import file_sha256, tree_sha256, write_receipt
 from tread_quant.general.items import DEFAULT_SEED, EVAL_SETTINGS, MAX_TURNS, panel_digest
+from tread_quant.items import TRAIN
 
 GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
 SMOKE_KINDS = ("smoke-weights", "smoke-golden")
-SERVING_KINDS = ("eval", "replay", "smoke-golden")
+SERVING_KINDS = ("eval", "rollout", "replay", "smoke-golden")
 CPU_KINDS = ("export", "convert-bf16")
-KINDS = ("stage-weights", "eval", "replay", *CPU_KINDS, *SMOKE_KINDS, *TRAIN_SCRIPTS)
+KINDS = ("stage-weights", "eval", "rollout", "replay", *CPU_KINDS, *SMOKE_KINDS, *TRAIN_SCRIPTS)
 EXPORT_TRACKS = {"ft-gpt-oss": "openai/gpt-oss-20b", "ft-hf": "Qwen/Qwen3-4B-Instruct-2507"}
 REPLAY_BASE = EXPORT_TRACKS["ft-gpt-oss"]
 REPLAY_FILE = "oss-replay.jsonl"
@@ -65,6 +66,8 @@ HUB_CACHE = f"{CACHE}/hub"
 OUTPUTS = "/outputs"
 ARM_SCHEMA = "tread-modal-eval-arm/1"
 GENERAL_ARM_SCHEMA = "tread-modal-general-arm/1"
+ROLLOUT_ARM_SCHEMA = "tread-modal-rollout-arm/1"
+MAX_SAMPLES = 16
 GENERAL_DATASET = "tread_quant/general/data/dev.jsonl"
 DEFAULT_EVAL_WORKERS = 16
 LOCKED_PANEL = "tread_quant/general/data/locked*.jsonl"
@@ -89,6 +92,18 @@ def declared_model_revision(model: str) -> str | None:
 def _on_volume(value: str | None) -> bool:
     path = Path(value or "")
     return path.is_relative_to(OUTPUTS) and ".." not in path.parts
+
+
+def _export_base(track: str, base: str | None) -> str | None:
+    """A warm-start directory on the volume, or None for the track's pinned official base (also accepted as ID@rev)."""
+    official = EXPORT_TRACKS[track]
+    if base is None or base == f"{official}@{BASE_REVISIONS[official]}":
+        return None
+    if not _on_volume(base):
+        raise ValueError(
+            "--base must be the track's pinned official ID@revision or a warm-start directory on /outputs"
+        )
+    return base
 
 
 def _base_snapshot(base: str) -> str:
@@ -119,6 +134,8 @@ def build_spec(
     run: str | None = None,
     export: str | None = None,
     steps: int | None = None,
+    base: str | None = None,
+    samples: int | None = None,
     weights: str | None = None,
     dataset: str | None = None,
     manifest: str | None = None,
@@ -153,6 +170,10 @@ def build_spec(
             "timeout": timeout,
         }
     exporting = kind in CPU_KINDS
+    if base is not None and kind not in ("export", "smoke-weights"):
+        raise ValueError("--base only applies to export and smoke-weights")
+    if (samples is not None) != (kind == "rollout"):
+        raise ValueError("rollout needs --samples and no other route takes it")
     if exporting:
         if gpu is not None or gpus != 1 or hf_secret or vllm_secret:
             raise ValueError("export uses CPU only and does not accept secrets")
@@ -199,11 +220,12 @@ def build_spec(
     if exporting:
         if track not in EXPORT_TRACKS or not _on_volume(checkpoint):
             raise ValueError("export needs --track and a --checkpoint directory on the outputs volume")
-        base = EXPORT_TRACKS[track]
+        official = EXPORT_TRACKS[track]
         job["env"]["HF_HUB_OFFLINE"] = "1"
         job["argv"] = [
             *("python", "-m", "scripts.tread.export_checkpoint", "--track", track, "--checkpoint", checkpoint),
-            *("--base", base, "--base-revision", BASE_REVISIONS[base], "--out", str(output / "model")),
+            *("--base", _export_base(track, base) or official, "--base-revision", BASE_REVISIONS[official]),
+            *("--out", str(output / "model")),
         ]
         return job
     if kind in SMOKE_KINDS:
@@ -216,9 +238,11 @@ def build_spec(
         if not golden:
             if not steps or steps < 1:
                 raise ValueError("smoke-weights needs a positive --steps")
+            warm = _export_base(track, base)
             job["argv"] = [
                 *("python", "-m", "scripts.tread.fit_export_smoke", "weights", "--track", track, "--run", run),
-                *("--steps", str(steps), "--export", export, "--out", str(output / "weights.json")),
+                *("--steps", str(steps), "--export", export, *(("--base", warm) if warm else ())),
+                *("--out", str(output / "weights.json")),
             ]
             return job
         if not vllm_secret:
@@ -250,25 +274,46 @@ def build_spec(
             rows_per_source=rows_per_source,
         )
         return job
-    if kind != "eval":
+    if kind not in ("eval", "rollout"):
         if not config or Path(config).suffix not in (".yaml", ".yml"):
             raise ValueError("training needs a checkout-relative or volume-mounted --config YAML file")
         job["argv"] = build_train_command(TRAIN_SCRIPTS[kind], config, output / "training", gpus)
         if hf_secret:
             job["hf_secret"] = hf_secret
         return job
+    rollout = kind == "rollout"
     if not model or family not in FAMILIES or not (general or (dataset and manifest)):
         raise ValueError("eval needs --model, --family, --dataset and --manifest (or --general)")
     if general and (dataset or manifest or prompt or keep_reasoning or split != "dev"):
         raise ValueError("--general fixes the dev panel and its settings")
     declared_model_revision(model)
-    if split not in ("dev", "final") or max_workers < 1:
-        raise ValueError("eval needs split dev/final and a positive max-workers")
+    if rollout:
+        # Offline GRPO's rollouts: the gpt-oss eval contract is its online sampling contract. Train rows only, and the
+        # checkpoint's own name is the producer the trajectories record.
+        if (
+            general
+            or prompt
+            or family != "gpt-oss"
+            or split != "train"
+            or not (_on_volume(dataset) and _on_volume(manifest))
+            or not samples
+            or not 2 <= samples <= MAX_SAMPLES
+        ):
+            raise ValueError(
+                f"rollout needs --family gpt-oss, --split train, --dataset/--manifest on /outputs, --samples 2..{MAX_SAMPLES}"
+            )
+        keep_reasoning = True
+    elif split not in ("dev", "final"):
+        raise ValueError("eval needs split dev/final")
+    if max_workers < 1:
+        raise ValueError("eval needs a positive max-workers")
     if not vllm_secret or vllm_secret == hf_secret:
         raise ValueError("eval needs --vllm-secret and a distinct optional --hf-secret")
     job.update(
         server_image=VLLM_IMAGE,
-        server_argv=build_vllm_command(model, family, port=8000, host="0.0.0.0", tp=gpus, **_served(model, general)),
+        server_argv=build_vllm_command(
+            model, family, port=8000, host="0.0.0.0", tp=gpus, **_served(model, general or rollout)
+        ),
         server_env={
             "HF_HOME": CACHE,
             "VLLM_SERVER_DEV_MODE": "0",
@@ -283,7 +328,7 @@ def build_spec(
         manifest=manifest,
         prompt=prompt,
         split=split,
-        seeds=[DEFAULT_SEED] if general else list(SEEDS),
+        seeds=[DEFAULT_SEED] if general else list(range(samples)) if rollout else list(SEEDS),
         max_workers=max_workers,
         keep_reasoning=keep_reasoning,
         **({"panel": "general"} if general else {}),
@@ -333,19 +378,20 @@ def _prepare_remote_output(job: dict, snapshot: str) -> Path:
     return output
 
 
-def _served(model: str, general: bool) -> dict:
-    # General arms serve under the checkpoint name itself so the trajectory names the arm the gate compares.
+def _served(model: str, named: bool) -> dict:
+    # General arms and rollouts serve under the checkpoint name itself, so the trajectory names the arm or producer.
     # The engine sandbox holds no checkout, so the staged parser is copied to HARMONY_TOOL_PLUGIN where the engine sandbox is created.
-    return {"plugin": HARMONY_TOOL_PLUGIN, **({"served_name": model} if general else {})}
+    return {"plugin": HARMONY_TOOL_PLUGIN, **({"served_name": model} if named else {})}
 
 
 def eval_launch_binding(job: dict) -> dict:
     """Read checkpoint identity from the launched vLLM command, never from its request alias."""
     model, family, argv = job["model"], job["family"], job["server_argv"]
     general = job.get("panel") == "general"
+    rollout = job["kind"] == "rollout"
     if (
-        job["kind"] != "eval"
-        or job["split"] not in ("dev", "final")
+        job["kind"] not in ("eval", "rollout")
+        or job["split"] not in (("train",) if rollout else ("dev", "final"))
         or not isinstance(model, str)
         or not model.strip()
         or (general and (job["dataset"], job["split"], job["seeds"]) != (GENERAL_DATASET, "dev", [DEFAULT_SEED]))
@@ -355,7 +401,9 @@ def eval_launch_binding(job: dict) -> dict:
     if not isinstance(job["gpu"], str):
         raise ValueError("missing Modal GPU topology")
     tp = int(job["gpu"].partition(":")[2] or 1)
-    if argv != build_vllm_command(model, family, port=8000, host="0.0.0.0", tp=tp, **_served(model, general)):
+    if argv != build_vllm_command(
+        model, family, port=8000, host="0.0.0.0", tp=tp, **_served(model, general or rollout)
+    ):
         raise ValueError("Modal server command differs from the declared checkpoint or serving recipe")
     return {
         "model": argv[2],
@@ -378,17 +426,32 @@ def _checkpoint_pin(model: str, revision: str | None) -> str:
         return resolved
     if not (root / "config.json").is_file():
         raise ValueError(f"{root}: stage the same standalone checkpoint on both Modal mounts")
-    digest = hashlib.sha256()
-    for path in sorted(p for p in root.rglob("*") if p.is_file()):
-        digest.update(os.fsencode(path.relative_to(root)) + b"\0" + bytes.fromhex(file_sha256(path)))
-    return "tree-sha256:" + digest.hexdigest()
+    return tree_sha256(root)
+
+
+def _require_train_manifest(path: str) -> None:
+    with open(path, encoding="utf-8") as rows:
+        if any(line.strip() and json.loads(line)["split"] != TRAIN for line in rows):
+            raise ValueError(f"{path}: rollouts read train manifests only")
+
+
+def _require_producer(trajectory: Path, producer: str) -> None:
+    meta = json.loads(trajectory.read_text(encoding="utf-8").partition("\n")[0])
+    if (meta.get("type"), meta.get("model"), meta.get("split")) != ("meta", producer, TRAIN):
+        raise ValueError(f"{trajectory}: not a train-split trajectory from {producer}")
 
 
 def _run_eval(job: dict, endpoint: str, output: Path) -> None:
+    """One evaluator pass per seed. A rollout job is the same run over train rows, served and requested under the
+    checkpoint's own name: offline_rows takes that name (receipt ``producer``) as the producer it selects."""
     binding = eval_launch_binding(job)
+    rollout = job["kind"] == "rollout"
+    if rollout:
+        _require_train_manifest(job["manifest"])
     receipt = {
-        "schema": ARM_SCHEMA,
+        "schema": ROLLOUT_ARM_SCHEMA if rollout else ARM_SCHEMA,
         **binding,
+        **({"producer": job["model"]} if rollout else {}),
         "checkpoint_pin": _checkpoint_pin(job["model"], binding["model_revision"]),
         "launch_sha256": file_sha256(output / "launch.json"),
         "trajectories": {},
@@ -425,11 +488,14 @@ def _run_eval(job: dict, endpoint: str, output: Path) -> None:
                 family=job["family"],
                 sandbox="modal",
                 max_workers=job["max_workers"],
+                model=job["model"] if rollout else SERVED_MODEL,
                 prompt=prompt,
                 prompt_sha256=receipt["prompt_sha256"],
                 keep_reasoning=job["keep_reasoning"],
             )
             subprocess.run(run["argv"], env={**os.environ, **run["env"]}, check=True)
+            if rollout:
+                _require_producer(Path(run["trajectory"]), job["model"])
             receipt["trajectories"][str(seed)] = file_sha256(Path(run["trajectory"]))
     write_receipt(output / "arm.json", receipt)
 
@@ -577,7 +643,7 @@ def run_modal(
         pricing=pricing,
     )
     serves = job["kind"] in SERVING_KINDS
-    if job["kind"] == "eval":
+    if job["kind"] in ("eval", "rollout"):
         eval_launch_binding(job)
     elif job["kind"] == "replay":
         if job["server_argv"] != _replay_server():
@@ -728,13 +794,18 @@ def main() -> None:
         "--export", help="smoke-weights/smoke-golden: standalone export directory on the outputs volume"
     )
     parser.add_argument("--steps", type=int, help="smoke-weights: optimizer steps the fit must record")
+    parser.add_argument(
+        "--base",
+        help="export/smoke-weights: warm-start directory on /outputs the adapter trained on, or the pinned official ID@revision",
+    )
+    parser.add_argument("--samples", type=int, help="rollout: samples per train item (one seeded pass each)")
     parser.add_argument("--weights", help="smoke-golden: passing weights receipt on the outputs volume")
     parser.add_argument("--model", help="Pinned public Hub ID for staging; Hub ID or staged checkpoint path for eval")
     parser.add_argument("--family", choices=FAMILIES, help="Eval model family; picks the serving recipe")
     parser.add_argument("--dataset", help="Eval rows on the outputs volume or in the checkout")
     parser.add_argument("--manifest", help="Trusted item manifest on the outputs volume or in the checkout")
     parser.add_argument("--prompt", help="Optional methodology prompt in the checkout or on the outputs volume")
-    parser.add_argument("--split", choices=("dev", "final"), default="dev", help="Eval split")
+    parser.add_argument("--split", choices=("dev", "final", "train"), help="Eval split (dev), or train for rollout")
     parser.add_argument("--max-workers", type=int, default=DEFAULT_EVAL_WORKERS, help="Concurrent eval episodes")
     parser.add_argument("--rows-per-source", type=int, help="replay: licensed replay rows to generate per source")
     parser.add_argument("--keep-reasoning", action="store_true", help="Keep reasoning in saved eval trajectories")
@@ -750,6 +821,7 @@ def main() -> None:
     add_spend_args(parser)
     parser.add_argument("--execute", action="store_true", help="Run on Modal instead of printing the job spec")
     kwargs = vars(parser.parse_args())
+    kwargs["split"] = kwargs["split"] or ("train" if kwargs["kind"] == "rollout" else "dev")
     execute = kwargs.pop("execute")
     spend = {
         key: kwargs.pop(key)

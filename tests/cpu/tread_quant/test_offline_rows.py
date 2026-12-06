@@ -118,6 +118,25 @@ def test_build_groups_exact_oracle_rewards_and_drops_out_of_scope_episodes(corpu
     assert any(tool["function"]["name"] == "run_solution" for tool in json.loads(row["tools"]))
 
 
+def test_modal_rollout_trajectories_select_by_the_served_checkpoint_name(tmp_path, corpus):
+    """The rollout route records the checkpoint path as the trajectory's model; no per-episode producer is stored."""
+    _, manifest, mixed = corpus
+    checkpoint = "/outputs/oss-sft-v3-export/model"
+    samples = [_sample(mixed, 1), _sample(mixed, 0), _sample(mixed, 1), _sample(mixed, 0)]
+    for sample in samples:
+        del sample["trajectory"]["info"]["producer"]
+    paths = []
+    for seed in (0, 1):
+        path = tmp_path / f"seed-{seed}.jsonl"
+        meta = {"model": checkpoint, "split": "train", "env_type": "tread_quant"}
+        group = {"id": mixed.item_id, "samples": samples[2 * seed : 2 * seed + 2]}
+        write_trajectories_jsonl(str(path), meta, [group])
+        paths.append(path)
+    (row,) = build(paths, [manifest], producer=checkpoint)
+    assert (row["producer"], row["source"], row["rewards"]) == (checkpoint, checkpoint, [1, 0, 1, 0])
+    assert build(paths, [manifest], producer="tread-quant-eval") == []  # the shared eval alias is not the checkpoint
+
+
 def test_offline_missing_program_is_a_valid_zero_but_a_stale_grader_is_not(corpus):
     paths, manifest, _ = corpus
     header, miss = read_jsonl(paths[1])
