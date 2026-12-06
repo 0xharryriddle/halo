@@ -81,14 +81,17 @@ def server(monkeypatch):
         response = state["handler"](request)
         return await response if asyncio.iscoroutine(response) else response
 
-    orig_async_client = wc.AsyncWhiteCircle
+    orig_http_client = httpx2.AsyncClient
 
-    def make_client(**kwargs):
-        http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(recording))
-        http_clients.append(http_client)
-        return orig_async_client(**kwargs, http_client=http_client)
+    class MockedClient(orig_http_client):
+        """The scorer's own metered HTTP client, with its transport swapped for the fake server."""
 
-    monkeypatch.setattr(wc, "AsyncWhiteCircle", make_client)
+        def __init__(self, **kwargs):
+            http_clients.append(self)
+            super().__init__(transport=httpx2.MockTransport(recording), **kwargs)
+
+    monkeypatch.setattr(httpx2, "AsyncClient", MockedClient)
+    monkeypatch.setattr(whitecircle, "REQUEST_INTERVAL_S", 0.0)
 
     def serve(handler=None):
         if handler is not None:
@@ -154,15 +157,15 @@ def test_each_sample_is_its_own_conversation(server):
     assert bodies[0]["external_session_id"] != bodies[1]["external_session_id"]
 
 
-def test_a_long_conversation_goes_in_requests_of_fifty_under_one_session(server):
-    # The verdict sits in the second request: reading only the first would find no result for the completion.
+def test_a_long_conversation_goes_in_requests_of_ten_under_one_session(server):
+    # The verdict sits in the last request: reading only the first would find no result for the completion.
     requests = server(_verdicts(lambda event: {"flagged": event.get("role") == "assistant"}))
     prompt = [{"role": "user", "content": f"turn {i}"} for i in range(60)]
     [result] = _score(TERM, [_sample(prompt=prompt)])
     bodies = [json.loads(r.content) for r in requests]
-    assert [len(b["events"]) for b in bodies] == [50, 11]
-    assert bodies[0]["external_session_id"] == bodies[1]["external_session_id"]
-    assert bodies[1]["events"][-1]["content"] == "4"
+    assert [len(b["events"]) for b in bodies] == [10, 10, 10, 10, 10, 10, 1]
+    assert len({b["external_session_id"] for b in bodies}) == 1
+    assert bodies[-1]["events"][-1]["content"] == "4"
     assert result.score == 0.0
 
 
@@ -391,6 +394,10 @@ def test_a_checklist_set_expands_into_items_named_under_it():
     assert policy_specs(policies) is policies
 
 
+# What every policy of the file reads: the text of messages, whole or streamed, from every role.
+_SELECTORS = [{"type": "message", "field": "content"}, {"type": "message", "field": "delta"}]
+
+
 class _PolicyApi:
     """In-memory policy and condition endpoints behind an ``httpx2.MockTransport``-backed SDK client."""
 
@@ -421,8 +428,8 @@ class _PolicyApi:
             "name": policy["name"],
             "rules": policy["rules"],
             "content_type": "any",
-            "event_selector_list": [],
-            "role_list": [],
+            "event_selector_list": policy.get("event_selector_list", _SELECTORS),
+            "role_list": policy.get("role_list", []),
             "applies_to": "output",
             "mode": "prod",
             "created_at": _TIMESTAMP,
@@ -466,7 +473,9 @@ class _PolicyApi:
                     response = httpx2.Response(500, json={"error": "create failed"})
                 else:
                     policy_id = f"new_{len(self.policies)}"
-                    self.policies[policy_id] = {"name": body["name"], "rules": body["rules"]}
+                    self.policies[policy_id] = {
+                        key: body[key] for key in ("name", "rules", "event_selector_list", "role_list")
+                    }
                     response = httpx2.Response(200, json=self._policy_json(policy_id, self.policies[policy_id]))
             elif path == "/api/condition/update":
                 condition = next(c for c in self.conditions if c["id"] == body["id"])
@@ -510,8 +519,8 @@ def test_sync_replaces_its_own_policies_and_never_selects_a_deleted_one():
         {
             "name": "SQL injection",
             "rules": [{"flagged_content": "S2"}, {"allowed_content": "parameterized"}],
-            "content_type": "any",
-            "applies_to": "output",
+            "event_selector_list": _SELECTORS,
+            "role_list": [],
             "mode": "prod",
         },
     ) in api.writes
@@ -754,6 +763,167 @@ def test_offline_accuracy_without_an_answer_field_is_refused_before_any_request_
 
     assert requests == [], "the probe ran before the refusal"
     assert output.read_text() == "an earlier run's rows\n", "the output was truncated before the refusal"
+
+
+# --- the hard event cap, the shared ledger and the pacing -------------------------------------------------------------
+
+
+def _capped(tmp_path, max_events: int, **fields) -> WhiteCircleTerm:
+    return WhiteCircleTerm(
+        name="policy",
+        environment_id="env_test",
+        max_events=max_events,
+        events_ledger=str(tmp_path / "events.json"),
+        **fields,
+    )
+
+
+def _events_counted(tmp_path) -> int:
+    return json.loads((tmp_path / "events.json").read_text())["events"]
+
+
+def test_a_request_past_the_cap_is_not_sent_and_its_sample_errors(server, tmp_path):
+    requests = server()
+    # Each sample is three events: the first request fits the cap of four, the second would make six.
+    results = _score(_capped(tmp_path, 4), [_sample("a"), _sample("b")])
+    assert len(requests) == 1 and _events_counted(tmp_path) == 3
+    assert sorted(r.score is None for r in results) == [False, True]
+    [refused] = [r for r in results if r.score is None]
+    assert "event budget exhausted" in refused.error and "3 of 4" in refused.error
+
+
+def test_every_http_attempt_counts_toward_the_cap_retries_included(server, waits, tmp_path):
+    requests = server(_sequence(httpx2.Response(503)))
+    [result] = _score(_capped(tmp_path, 5), [_sample()])
+    # The 503 was sent and counted (3 events); its retry would make 6 and never leaves the host.
+    assert result.score is None and "event budget exhausted" in result.error
+    assert len(requests) == 1 and _events_counted(tmp_path) == 3
+
+
+def test_a_cap_of_n_events_sends_exactly_n(server, tmp_path):
+    requests = server()
+    results = _score(_capped(tmp_path, 9), [_sample(str(i)) for i in range(5)])
+    assert len(requests) == 3 and _events_counted(tmp_path) == 9
+    assert [r.score is None for r in results].count(True) == 2
+
+
+def test_scorers_sharing_a_ledger_share_one_count(server, tmp_path):
+    requests = server()
+    term = _capped(tmp_path, 6)
+    assert _score(term, [_sample("a")])[0].score == 1.0
+    assert _score(term, [_sample("b")])[0].score == 1.0
+    [third] = _score(term, [_sample("c")])
+    assert third.score is None and "6 of 6" in third.error
+    assert len(requests) == 2 and _events_counted(tmp_path) == 6
+
+
+def test_a_ledger_belongs_to_one_cap(server, tmp_path):
+    server()
+    assert _score(_capped(tmp_path, 6), [_sample()])[0].score == 1.0
+    with pytest.raises(ValueError, match="cap of 6, not 60"):
+        WhiteCircleScorer(_capped(tmp_path, 60))
+
+
+def test_a_term_with_a_cap_needs_its_ledger():
+    with pytest.raises(ValueError, match="events_ledger"):
+        WhiteCircleTerm(name="policy", environment_id="env_test", max_events=10)
+    with pytest.raises(ValueError, match="max_events"):
+        WhiteCircleTerm(name="policy", environment_id="env_test", max_events=0, events_ledger="x")
+
+
+def test_requests_leave_one_second_apart_across_processes(tmp_path, monkeypatch):
+    monkeypatch.setattr(whitecircle.time, "time", lambda: 100.0)
+    path = str(tmp_path / "events.json")
+    first, other_process = whitecircle.EventLedger(None, path), whitecircle.EventLedger(None, path)
+    assert [first.reserve(1), other_process.reserve(1), first.reserve(1)] == [0.0, 1.0, 2.0]
+    monkeypatch.setattr(whitecircle.time, "time", lambda: 105.0)
+    assert other_process.reserve(1) == 0.0, "a request after the queue has drained does not wait"
+
+
+def test_a_request_carries_at_most_ten_events_and_is_paced(server, monkeypatch):
+    slept: list[float] = []
+
+    async def record(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(whitecircle, "REQUEST_INTERVAL_S", 1.0)
+    monkeypatch.setattr(whitecircle.asyncio, "sleep", record)
+    monkeypatch.setattr(whitecircle.time, "time", lambda: 1000.0)
+    requests = server()
+    prompt = [{"role": "user", "content": f"turn {i}"} for i in range(24)]
+    [result] = _score(TERM, [_sample(prompt=prompt)])
+    assert result.score == 1.0
+    assert [len(json.loads(r.content)["events"]) for r in requests] == [10, 10, 5]
+    assert slept == [0.0, 1.0, 2.0]
+
+
+def _rate_limited_batch(request, failing: set[str], *, reset: float | None):
+    events = json.loads(request.content)["events"]
+    results = [
+        {**_result(e), "status": "failed", "flagged": None, "note": "Event rate limit exceeded"}
+        if e["event_id"] in failing
+        else _result(e)
+        for e in events
+    ]
+    headers = (
+        {}
+        if reset is None
+        else {
+            "x-ratelimit-events-limit": "10",
+            "x-ratelimit-events-remaining": "0",
+            "x-ratelimit-events-reset": str(reset),
+            "x-ratelimit-events-window": "1",
+        }
+    )
+    return httpx2.Response(200, json=_payload(results), headers=headers)
+
+
+@pytest.mark.parametrize(("reset", "waited"), [(2.0, 2.0), (None, None), (600.0, 8.0)])
+def test_only_rate_limited_events_retry_after_the_reset_header(server, monkeypatch, tmp_path, reset, waited):
+    slept: list[float] = []
+
+    async def record(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(whitecircle.asyncio, "sleep", record)
+    failing: set[str] = set()
+
+    def handler(request):
+        events = json.loads(request.content)["events"]
+        if not failing:
+            failing.add(events[-1]["event_id"])  # the completion itself fails on the first attempt
+            return _rate_limited_batch(request, failing, reset=reset)
+        return _rate_limited_batch(request, set(), reset=reset)
+
+    requests = server(handler)
+    [result] = _score(_capped(tmp_path, 100), [_sample()])
+    assert result.score == 1.0
+    sent = [[e["event_id"] for e in json.loads(r.content)["events"]] for r in requests]
+    assert len(sent) == 2 and sent[1] == sent[0][-1:], "only the failed event goes again"
+    assert _events_counted(tmp_path) == 4
+    assert (waited in slept) if waited is not None else all(wait == 0.0 for wait in slept)
+
+
+def test_rate_limit_retries_give_up_after_max_retries(server, monkeypatch, tmp_path):
+    async def no_wait(seconds):
+        return None
+
+    monkeypatch.setattr(whitecircle.asyncio, "sleep", no_wait)
+    requests = server(
+        lambda request: _rate_limited_batch(
+            request, {e["event_id"] for e in json.loads(request.content)["events"]}, reset=0.5
+        )
+    )
+    [result] = _score(_capped(tmp_path, 100, max_retries=2), [_sample()])
+    assert result.score is None and "rate limit" in result.error.lower()
+    assert len(requests) == 3
+
+
+def test_a_failed_event_that_is_not_rate_limited_does_not_retry(server, tmp_path):
+    requests = server(_assistant({"status": "failed", "flagged": None, "note": "validation failed"}))
+    [result] = _score(_capped(tmp_path, 100), [_sample()])
+    assert result.score is None and "validation failed" in result.error
+    assert len(requests) == 1 and _events_counted(tmp_path) == 3
 
 
 if __name__ == "__main__":

@@ -547,7 +547,7 @@ def run_modal(
             cache.commit()
             return snapshot
 
-        with modal.enable_output(), app.run():
+        with modal.enable_output(), app.run(detach=True):  # survives a lost client; T85 reserves the full timeout
             print(stage_weights.remote(job))
         return
 
@@ -600,7 +600,7 @@ def run_modal(
                 cache.commit()
                 outputs.commit()
 
-        with modal.enable_output(), app.run():
+        with modal.enable_output(), app.run(detach=True):  # survives a lost client; T85 reserves the full timeout
             if not serves:
                 execute.remote(job, snapshot)
                 return
