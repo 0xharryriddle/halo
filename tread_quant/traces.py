@@ -110,7 +110,7 @@ TRACKS = {
         "sft-gpt-oss-20b-lora.yaml",
     ),
     "ft-hf": TrackRender(
-        "Qwen/Qwen3-4B-Instruct-2507", "qwen3", None, "<|im_start|>assistant\n", True, "sft-qwen3-4b-lora.yaml"
+        "Qwen/Qwen3-4B-Instruct-2507", "qwen3", None, "<|im_start|>assistant\n", False, "sft-qwen3-4b-lora.yaml"
     ),
 }
 

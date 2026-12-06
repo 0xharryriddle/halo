@@ -50,6 +50,8 @@ def _trajectory_tokens(tokenizer, row: dict, meta: dict, *, harmony: bool) -> in
 def decide(matrix: Path, tokenizer_path: Path) -> dict:
     """Use only a complete dev run at the original caps; never apply a raise."""
     preregistration = load_budget_preregistration()
+    if preregistration.version != 1:
+        raise ValueError("the one preregistered raise is already applied (amendment 3); no further raise exists")
     rule = preregistration.raise_rule
     receipt = json.loads((matrix / RECEIPT_FILE).read_text(encoding="utf-8"))
     if receipt.get("split") != rule.split or receipt.get("schema") != "tread-eval-run/1":

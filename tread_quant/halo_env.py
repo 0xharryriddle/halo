@@ -54,12 +54,12 @@ VERDICT_KEY = (
 # Per episode, so concurrent episodes on one environment instance each work in their own session.
 _ACTIVE_SESSION: ContextVar = ContextVar("tread_quant_active_session", default=None)
 
-_DEFAULT_MAX_TURNS = 6
+_DEFAULT_MAX_TURNS = 8
 _DEFAULT_MAX_TOOL_CALLS_PER_TURN = 1
 # One tool reply, in characters. Digit-dense CSV costs about one Qwen token per character, and the serving window is
-# 12288 tokens, of which the prompt takes up to ~2.5k and the episode's generations up to 4608 (6144 for gpt-oss, whose
-# tokenizer packs digits): Halo's default 16384 chars was one reply bigger than the whole window. 2048 leaves room for
-# about three full replies in one episode.
+# 20480 tokens, of which the prompt takes up to ~4k and the episode's generations up to 6912 (9216 for gpt-oss, whose
+# tokenizer packs digits): Halo's default 16384 chars was one reply bigger than the whole window. 2048 keeps all eight
+# replies of an episode inside the window.
 _DEFAULT_MAX_OBSERVATION_CHARS = 2048
 _SLICE_LINES = 20
 _OMITTED = "\n…[{dropped} of {total} chars omitted.{hint}]\n"

@@ -30,6 +30,11 @@ class RaiseRule:
 class BudgetPreregistration:
     families: dict[str, EpisodeBudget]
     raise_rule: RaiseRule
+    version: int = 1
+
+
+# Version 2 (amendment 3) applied the one dev raise together with the serving window that the raise needs.
+_SERVING_WINDOW = {1: 12_288, 2: 20_480}
 
 
 def _require_fields(value, keys, field: str) -> dict:
@@ -48,13 +53,14 @@ def _require_int(value, field: str) -> int:
 
 
 def load_budget_preregistration(path: Path = BUDGET_PREREGISTRATION) -> BudgetPreregistration:
-    """Load version 1, rejecting duplicate, missing, unknown or malformed fields."""
+    """Load version 1 or the once-raised version 2, rejecting duplicate, missing, unknown or malformed fields."""
     try:
         raw = YAML(typ="safe").load(path)
     except YAMLError as exc:
         raise ValueError("invalid budget preregistration YAML") from exc
     _require_fields(raw, {"version", "families", "raise_rule"}, "budget preregistration")
-    if _require_int(raw["version"], "version") != 1:
+    version = _require_int(raw["version"], "version")
+    if version not in _SERVING_WINDOW:
         raise ValueError("unsupported budget preregistration version")
     fields = EpisodeBudget.__dataclass_fields__.keys()
     families = {
@@ -70,15 +76,18 @@ def load_budget_preregistration(path: Path = BUDGET_PREREGISTRATION) -> BudgetPr
         or _require_int(rule.exhaustion_threshold_percent, "exhaustion_threshold_percent") != 10
         or type(rule.episode_budget_multiplier) is not float
         or rule.episode_budget_multiplier != 1.5
-        or _require_int(rule.serving_window, "serving_window") != 12_288
+        or _require_int(rule.serving_window, "serving_window") != _SERVING_WINDOW[version]
     ):
-        raise ValueError("raise_rule must retain the version 1 dev-only thresholds")
+        raise ValueError("raise_rule must retain the preregistered dev-only thresholds")
     for family, budget in families.items():
-        raised = Fraction(budget.rollout_max_episode_tokens) * Fraction(str(rule.episode_budget_multiplier))
+        # Version 1 must leave room for its one raise; version 2 has consumed it.
+        episode = Fraction(budget.rollout_max_episode_tokens)
+        if version == 1:
+            episode *= Fraction(str(rule.episode_budget_multiplier))
         if not (
-            raised.denominator == 1
+            episode.denominator == 1
             and budget.rollout_max_tokens <= budget.rollout_max_episode_tokens
-            and raised <= min(rule.serving_window, budget.max_turns * budget.rollout_max_tokens)
+            and episode <= min(rule.serving_window, budget.max_turns * budget.rollout_max_tokens)
         ):
             raise ValueError(f"{family}: inconsistent turn, episode or serving budgets")
-    return BudgetPreregistration(families, rule)
+    return BudgetPreregistration(families, rule, version)

@@ -31,18 +31,19 @@ lora_target_modules:
 - down_proj
 
 # --- Sequence length and packing ---
+# Unpacked (D-090): the packed fit made 11 optimizer steps of ~128k tokens and degenerated into tool-call loops.
 max_length: 16384
-packing: true  # Halo isolates packed documents on the dense Qwen3 path.
+packing: false
 
 # --- Training schedule ---
 per_device_train_batch_size: 1
-per_device_eval_batch_size: 1  # The default 8 packed 16k rows OOMs the eval loss on one GPU.
-gradient_accumulation_steps: 8
-num_train_epochs: 1.0
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4
+num_train_epochs: 2.0  # one save per epoch; the dev warm-start panel picks the epoch
 seed: 42
-learning_rate: 1.0e-04
+learning_rate: 3.0e-05
 lr_scheduler_type: cosine
-warmup_steps: 0.05
+warmup_steps: 0.1
 
 # --- Output ---
 output_dir: checkpoints/tread-quant-sft-qwen3-4b-lora

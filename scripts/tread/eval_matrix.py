@@ -197,8 +197,8 @@ def build_eval_contract(family: str) -> dict:
             "rollout_top_k": -1,
             "rollout_min_p": 0.0,
             "rollout_repetition_penalty": 1.0,
-            "rollout_max_tokens": 2048,
-            "rollout_max_episode_tokens": 6144,
+            "rollout_max_tokens": 2560,
+            "rollout_max_episode_tokens": 9216,
         }
     return {
         "rollout_temperature": 0.7,
@@ -207,8 +207,8 @@ def build_eval_contract(family: str) -> dict:
         "rollout_min_p": 0.0,
         "rollout_repetition_penalty": 1.0,
         "rollout_thinking": False,
-        "rollout_max_tokens": 1536,
-        "rollout_max_episode_tokens": 4608,
+        "rollout_max_tokens": 2048,
+        "rollout_max_episode_tokens": 6912,
     }
 
 
@@ -276,7 +276,7 @@ def build_eval_run(
             "--base_url",
             base_url,
             "--max_turns",
-            "6",
+            "8",
             "--num_examples",
             "0",
             "--num_samples",

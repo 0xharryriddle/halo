@@ -136,12 +136,25 @@ def _licensed_replay(row, sources):
         or row.get("trace_sha256") != json_digest(row["messages"])
     ):
         raise ValueError("invalid bundled replay provenance")
-    return {
+    check = {
         "disposition": "licensed_replay",
         "source": row["source"],
         "upstream_id": origin["upstream_id"],
         "license": origin["license"],
     }
+    if row.get("stratum") is not None:
+        borrowed = row.get("tools_from") or {}
+        if (
+            row["stratum"] != "tool-abstention"
+            or mode != "dataset"
+            or sources.get(borrowed.get("source"), {}).get("adapter") != "hermes"
+            or not borrowed.get("upstream_id")
+            or not row.get("tools")
+            or any(m["role"] == "tool" or m.get("tool_calls") for m in row["messages"])
+        ):
+            raise ValueError("invalid tool-abstention replay row")
+        check |= {"stratum": row["stratum"], "tools_from": borrowed}
+    return check
 
 
 def _research(row, evidence, messages, reward, item, original, oracle_sha, rights, grader, target_track):
@@ -321,8 +334,9 @@ def audit_rows(rows: Path, manifests, *, seed, grader, trajectories=(), rights=N
             if row.get("replay_mode"):
                 if row["item_id"] in manifest:
                     raise ValueError("research item mislabelled as general replay")
-                entry["checks"].append(_licensed_replay(row, sources))
-                strata["licensed_replay"] += 1
+                check = _licensed_replay(row, sources)
+                entry["checks"].append(check)
+                strata["licensed_replay" + ("/" + check["stratum"] if "stratum" in check else "")] += 1
             else:
                 item = manifest.item(row["item_id"])
                 identity = manifest.record(item.item_id)

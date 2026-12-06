@@ -300,7 +300,7 @@ def test_refresh_reuses_render_and_refuses_bad_rows(
     cut["messages"][1]["untrainable"] = True
     good = _episode(train)
     over_budget = deepcopy(good)
-    over_budget["messages"][-1]["content"] = "x" * 1536
+    over_budget["messages"][-1]["content"] = "x" * 2048
     write_jsonl(
         path,
         [

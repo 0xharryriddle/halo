@@ -81,7 +81,7 @@ def test_tread_quant_is_registered_and_refuses_an_unconfined_grader(split):
             "allow_unconfined_grader": True,
         },
     )
-    assert isinstance(env, TreadQuantEnvironment) and env.max_turns == 6 and not env.requires_answer
+    assert isinstance(env, TreadQuantEnvironment) and env.max_turns == 8 and not env.requires_answer
     assert {"run_solution", "run_python", "run_bash_command", "write_file", "read_file", "list_files"} <= set(
         env.registry.names()
     )
@@ -106,7 +106,7 @@ def test_shared_task_prompt_uses_the_resolved_budgets(split, method, options, ca
     env = _env(manifest, max_turns=2, system_prompt=SYSTEM_PROMPT + method if method else None, **options)
     try:
         ids, (step,) = env.reset([row["prompt"]], [{"item_id": row["item_id"]}])
-        default_limit = "You have at most 6 turns, with one tool call per turn."
+        default_limit = "You have at most 8 turns, with one tool call per turn."
         assert env.max_tool_calls_per_turn == call_cap
         assert SYSTEM_PROMPT.endswith(default_limit)
         assert step.observation[0]["content"] == SYSTEM_PROMPT.removesuffix(default_limit) + limit + method
@@ -129,7 +129,7 @@ def test_custom_task_prompt_appends_the_resolved_budgets(split):
     try:
         _, (step,) = env.reset([row["prompt"]], [{"item_id": row["item_id"]}])
         assert step.observation[0]["content"] == (
-            "Use the documented assumptions.\n\nYou have at most 6 turns, with at most 3 tool calls per turn."
+            "Use the documented assumptions.\n\nYou have at most 8 turns, with at most 3 tool calls per turn."
         )
     finally:
         env.close()
