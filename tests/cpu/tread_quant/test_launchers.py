@@ -517,6 +517,9 @@ def _modal_args(kind):
         checkpoint = "/outputs/sft/training/checkpoint-3"
         run = ["--output-name", "test", "--workspace", "research", "--timeout", "3600"]
         return [kind, "--track", "ft-hf", "--checkpoint", checkpoint, *run]
+    if kind == "replay":
+        run = ["--gpu", "B200", "--output-name", "test", "--timeout", "3600", "--startup-timeout", "600"]
+        return [kind, *run, "--workspace", "research", "--rows-per-source", "7", "--vllm-secret", "tread-vllm"]
     common = [kind, "--gpu", "B200", "--gpus", "2", "--output-name", "test", "--timeout", "3600"]
     if kind != "eval":
         return [*common, "--config", "/outputs/train.yaml", "--workspace", "research"]
@@ -579,14 +582,15 @@ def _pricing(route):
         ceilings = [
             _ceiling("modal", "research", 11, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs"),
         ]
-        if route in ("modal-eval", "modal-smoke-golden"):
+        if route in ("modal-eval", "modal-replay", "modal-smoke-golden"):
             rates.append(_rate("modal", "research", "CPU", 2))
-            ceilings[0]["covers"].append("eval-sandboxes")
+            if route != "modal-replay":
+                ceilings[0]["covers"].append("eval-sandboxes")
     return {"schema": "tread-launch-pricing/1", "route": route, "rates": rates, "ceilings": ceilings}
 
 
 @pytest.mark.parametrize(
-    "route", ["modal-eval", "modal-stage-weights", "modal-sft", "modal-offline-grpo", "hf-online-grpo"]
+    "route", ["modal-eval", "modal-replay", "modal-stage-weights", "modal-sft", "modal-offline-grpo", "hf-online-grpo"]
 )
 @pytest.mark.parametrize("cap", [None, "nan", "inf", "-inf", "0", "-0.01", "not-a-quote"])
 def test_execution_refuses_invalid_cap_without_side_effects(route, cap, offline_launcher, monkeypatch, capsys):
@@ -808,6 +812,7 @@ def test_hf_refuses_other_external_rewards_before_submission(source, offline_lau
         ("sft", "12"),
         ("offline-grpo", "12"),
         ("eval", "16"),
+        ("replay", "11"),
         ("stage-weights", "2"),
         ("export", "2"),
         ("convert-bf16", "2"),
@@ -882,12 +887,13 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
             "/hf-cache/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554"
         )
         return
-    cpu_only = kind in ("eval", "export", "convert-bf16")
+    cpu_only = kind in ("eval", "replay", "export", "convert-bf16")
     assert observations["function"]["gpu"] == (None if cpu_only else "B200:2")
     assert observations["volumes"] == ["tread-hf-cache", "tread-runs"]
     assert observations["function"]["nonpreemptible"] is cpu_only
     assert {key: observations["function"][key] for key in ("cpu", "memory")} == {
         "eval": {"cpu": (2, 4), "memory": (4096, 8192)},
+        "replay": {"cpu": (2, 4), "memory": (4096, 8192)},
         "export": {"cpu": (2, 4), "memory": (8192, 32768)},
         "convert-bf16": {"cpu": (2, 4), "memory": (8192, 32768)},
     }.get(kind, {"cpu": (2, 16), "memory": (8192, 131072)})
@@ -896,21 +902,80 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
         snapshot = "models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee"
         assert f"--source /hf-cache/hub/{snapshot} --out /outputs/test/model && " in command
         assert command.endswith("--verify /outputs/test/model")
-    if kind == "eval":
+    if kind in ("eval", "replay"):
         assert observations["sandbox"]["timeout"] == 4200
         # The engine sandbox holds no checkout: it receives the reviewed parser at the path its command names.
         assert observations["engine_files"] == ["/workspace/docker/vllm/plugins/gpt_oss_text_tool_parser.py"]
-        assert observations["sandbox"]["gpu"] == "B200:2"
-        assert receipt["accounts"] == [{"provider": "modal", "account": "research", "reserved_usd": "16"}]
+        assert observations["sandbox"]["gpu"] == ("B200:2" if kind == "eval" else "B200")
+        assert receipt["accounts"] == [{"provider": "modal", "account": "research", "reserved_usd": cap}]
         assert (
             observations["function"]["secrets"]
             == observations["sandbox"]["secrets"]
             == [("tread-vllm", ("VLLM_API_KEY",))]
         )
-        assert {name: Decimal(cost) for name, cost in receipt["allocations_usd"].items()} == {
-            "server": 14,
-            "evaluator": 2,
-        }
+        assert {name: Decimal(cost) for name, cost in receipt["allocations_usd"].items()} == (
+            {"server": 14, "evaluator": 2} if kind == "eval" else {"server": 7, "evaluator": 2}
+        )
+    if kind == "replay":
+        assert observations["remote"]["rows_per_source"] == 7 and observations["remote"]["output"] == "/outputs/test"
+
+
+def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_the_tunnel(tmp_path, monkeypatch):
+    options = {"gpu": "B200", "commit": PIN, "output_name": "rep", "vllm_secret": "tread-vllm"}
+    job = modal_app.build_spec("replay", rows_per_source=50, timeout=3600, startup_timeout=600, **options)
+    evaluation = modal_app.build_spec(
+        "eval",
+        model="openai/gpt-oss-20b",
+        family="gpt-oss",
+        dataset="/outputs/d.jsonl",
+        manifest="/outputs/m",
+        **options,
+    )
+    assert job["server_argv"] == evaluation["server_argv"] and job["server_env"] == evaluation["server_env"]
+    assert job["gpu"] == "B200" and job["hf_secret"] is None and job["secret_names"] == ["tread-vllm"]
+    for fault in ({"gpus": 2}, {"hf_secret": "tread-hub"}, {"vllm_secret": None}, {"rows_per_source": 0}):
+        with pytest.raises(ValueError, match="replay needs"):
+            modal_app.build_spec("replay", **{"rows_per_source": 50, **options, **fault})
+    with pytest.raises(ValueError, match="replay needs"):
+        modal_app.build_spec("replay", **options)
+
+    sources = json.loads((modal_app.ROOT / "tread_quant/replay_sources.json").read_text())["sources"]
+    downloads, commands = [], []
+    monkeypatch.setattr("huggingface_hub.snapshot_download", lambda hub, **kwargs: downloads.append((hub, kwargs)))
+    monkeypatch.setattr(modal_app.subprocess, "run", lambda argv, check: commands.append(argv))
+    modal_app._run_replay(job, "https://abc.r1.modal.host", Path("/outputs/rep"))
+    assert [(hub, kwargs["revision"], kwargs["allow_patterns"]) for hub, kwargs in downloads] == [
+        (s["hub_id"], s["revision"], s["files"]) for s in sources
+    ]
+    assert all(k["repo_type"] == "dataset" and k["token"] is False for _, k in downloads)
+    (argv,) = commands
+    snapshot = "/hf-cache/hub/models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee"
+    assert argv[:3] == ["python", "-m", "tread_quant.replay"]
+    expected = {
+        "--track": "ft-gpt-oss",
+        "--mode": "generate",
+        "--tokenizer": snapshot,
+        "--rows-per-source": "50",
+        "--base-url": "https://abc.r1.modal.host/v1",
+        "--model": eval_matrix.option(job["server_argv"], "--served-model-name"),
+        "--api-key-env": "VLLM_API_KEY",
+        "--out": "/outputs/rep/oss-replay.jsonl",
+    }
+    assert {flag: eval_matrix.option(argv, flag) for flag in expected} == expected
+    assert "--abstention-fraction" not in argv  # tool abstention is dataset-mode only
+
+    price = tmp_path / "pricing.json"
+    price.write_text(json.dumps(_pricing("modal-replay")))
+    with pytest.raises(ValueError, match="pinned gpt-oss"):
+        modal_app.run_modal(
+            {**job, "server_argv": [*job["server_argv"], "--trust-remote-code"]},
+            cache_volume="tread-hf-cache",
+            output_volume="tread-runs",
+            root=tmp_path,
+            workspace="research",
+            max_usd="11",
+            pricing=price,
+        )
 
 
 def test_modal_export_runs_the_pinned_offline_export_on_cpu():

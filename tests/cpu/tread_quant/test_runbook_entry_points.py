@@ -506,7 +506,7 @@ def test_runbook_training_servers_use_the_frozen_eval_window():
         for line, argv in _runbook_commands()
         if argv[:2] == ["docker", "compose"] and "up" in argv and "vllm-server" in argv
     ]
-    assert [int(option(shlex.split(args), "--max-model-len")) for args in servers] == [window] * 4
+    assert [int(option(shlex.split(args), "--max-model-len")) for args in servers] == [window] * 3
 
 
 @pytest.fixture
