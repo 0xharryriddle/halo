@@ -16,6 +16,7 @@ from halo.environments.episodes.episode_keys import COMPLETED_KEY, SANDBOX_FAULT
 from halo.environments.episodes.messages import EnvStep
 from halo.environments.rollouts.episode_loop import TurnGeneration, step_context_from_generation
 from halo.environments.rollouts.eval_runner import serialize_trajectory
+from tread_quant.budgets import load_budget_preregistration
 from tread_quant.families import FAMILIES
 from tread_quant.halo_env import ITEM_ID_FIELD, VERDICT_KEY, TreadQuantEnvironment
 from tread_quant.items import TRAIN, Item
@@ -56,8 +57,10 @@ GPT_OSS_RENDER = TRACKS["ft-gpt-oss"]
 STUDENT_MODEL = GPT_OSS_RENDER.model
 GPT_OSS_CONTEXT_TOKENS = 131_072
 # Twice the largest student turn cap leaves room for the teacher to finish its reasoning and tool call.
-TEACHER_MAX_TURN_TOKENS = 4_096
-TEACHER_MAX_EPISODE_TOKENS = 12_288
+# The gpt-oss student's preregistered caps, so every collected trace fits the student (no paid drops at bundling).
+_STUDENT_BUDGET = load_budget_preregistration().families["gpt-oss"]
+TEACHER_MAX_TURN_TOKENS = _STUDENT_BUDGET.rollout_max_tokens
+TEACHER_MAX_EPISODE_TOKENS = _STUDENT_BUDGET.rollout_max_episode_tokens
 MAX_ATTEMPTS = 4
 MAX_CONCURRENCY = 8
 

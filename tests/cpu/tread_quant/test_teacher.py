@@ -378,11 +378,14 @@ def test_teacher_caps_requests_and_keeps_a_complete_episode_at_the_storage_ceili
     last = (
         _reply(content=canonical_message(item)) if finish == "answer" else _reply(calls=[_call("more", "list_files")])
     )
+    turn, episode_cap = TEACHER_MAX_TURN_TOKENS, TEACHER_MAX_EPISODE_TOKENS
+    tail = episode_cap - 3 * turn  # the fourth turn's cap is the episode remainder, not a full turn
     replies = iter(
         [
-            (_reply(calls=[_call("save", "write_file", path="solution.py", content=script)]), 4086),
-            (_reply(calls=[_call("ls", "list_files")]), 4096),
-            (_reply(calls=[_call("check", "run_solution")]), 4096),
+            (_reply(calls=[_call("save", "write_file", path="solution.py", content=script)]), turn),
+            (_reply(calls=[_call("ls", "list_files")]), turn),
+            (_reply(calls=[_call("look", "list_files")]), turn),
+            (_reply(calls=[_call("check", "run_solution")]), tail - 10),
             (last, 10),
         ]
     )
@@ -398,14 +401,14 @@ def test_teacher_caps_requests_and_keeps_a_complete_episode_at_the_storage_ceili
 
     out = tmp_path / "out"
     result = collect(Fixture(), _env(dataset), [item], out, TeacherOptions(tokenizer=tokenizer_dir))
-    assert caps == [TEACHER_MAX_TURN_TOKENS] * 3 + [10]
-    assert result["output_tokens"] == TEACHER_MAX_EPISODE_TOKENS == 12_288
+    assert caps == [turn] * 3 + [tail, 10]
+    assert result["output_tokens"] == TEACHER_MAX_EPISODE_TOKENS == 9_216
     (episode,) = read_jsonl(out / "teacher_episodes.jsonl")
     assert episode["status"] == ("accepted" if finish == "answer" else "incomplete")
     _, *saved = read_jsonl(out / "teacher_traces.jsonl")
     assert len(saved) == (1 if finish == "answer" else 0)
     if saved:
-        assert saved[0]["stats"]["completion_tokens"] == 12_288
+        assert saved[0]["stats"]["completion_tokens"] == episode_cap
 
 
 class _ConcurrentFixture:
