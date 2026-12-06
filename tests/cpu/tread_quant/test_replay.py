@@ -11,8 +11,8 @@ from transformers import AutoTokenizer
 
 from tests.cpu.tread_quant.test_teacher import tokenizer_dir as _teacher_tokenizer_dir
 from tests.cpu.tread_quant.test_traces import qwen_tokenizer_dir as _qwen_tokenizer_dir
-from tread_quant.budgets import load_budget_preregistration
 from tread_quant import replay
+from tread_quant.budgets import load_budget_preregistration
 from tread_quant.replay import SOURCES_PATH, _MeteredTransport, build_replay, main, validate_source
 from tread_quant.row_audit import audit_rows
 from tread_quant.store import read_jsonl, write_jsonl
