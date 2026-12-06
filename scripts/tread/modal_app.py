@@ -61,6 +61,8 @@ KINDS = ("stage-weights", "eval", "rollout", "replay", *CPU_KINDS, *SMOKE_KINDS,
 EXPORT_TRACKS = {"ft-gpt-oss": "openai/gpt-oss-20b", "ft-hf": "Qwen/Qwen3-4B-Instruct-2507"}
 REPLAY_BASE = EXPORT_TRACKS["ft-gpt-oss"]
 REPLAY_FILE = "oss-replay.jsonl"
+REPLAY_SOURCES = "tread_quant/replay_sources.json"
+MAX_REPLAY_SHARDS = 16
 CACHE = "/hf-cache"
 HUB_CACHE = f"{CACHE}/hub"
 OUTPUTS = "/outputs"
@@ -145,6 +147,8 @@ def build_spec(
     max_workers: int = DEFAULT_EVAL_WORKERS,
     keep_reasoning: bool = False,
     rows_per_source: int | None = None,
+    replay_source: list[str] | None = None,
+    replay_shards: int = 1,
     timeout: int = 14400,
     startup_timeout: int = 900,
     hf_secret: str | None = None,
@@ -262,6 +266,12 @@ def build_spec(
     if kind == "replay":
         if gpus != 1 or hf_secret or not vllm_secret or not rows_per_source or rows_per_source < 1:
             raise ValueError("replay needs one GPU, --vllm-secret, a positive --rows-per-source and no Hub secret")
+        pinned = [src["hub_id"] for src in json.loads((ROOT / REPLAY_SOURCES).read_text())["sources"]]
+        selected = list(replay_source or pinned)
+        if len(set(selected)) != len(selected) or not set(selected) <= set(pinned):
+            raise ValueError(f"replay needs distinct --replay-source values from the pinned sources {pinned}")
+        if not 1 <= replay_shards <= MAX_REPLAY_SHARDS:
+            raise ValueError(f"replay needs --replay-shards between 1 and {MAX_REPLAY_SHARDS}")
         job.update(
             server_image=VLLM_IMAGE,
             server_argv=_replay_server(),
@@ -272,6 +282,8 @@ def build_spec(
             model=REPLAY_BASE,
             family="gpt-oss",
             rows_per_source=rows_per_source,
+            replay_sources=[hub for hub in pinned if hub in selected],
+            replay_shards=replay_shards,
         )
         return job
     if kind not in ("eval", "rollout"):
@@ -540,7 +552,11 @@ def _run_replay(job: dict, endpoint: str, output: Path) -> None:
     """Regenerate gpt-oss SFT replay replies from the served pinned base; sources come from their pinned Hub revisions."""
     from huggingface_hub import snapshot_download  # noqa: PLC0415 - heavy; only this route needs it
 
-    sources = json.loads((Path(job["cwd"]) / "tread_quant/replay_sources.json").read_text())["sources"]
+    sources = [
+        source
+        for source in json.loads((Path(job["cwd"]) / REPLAY_SOURCES).read_text())["sources"]
+        if source["hub_id"] in job["replay_sources"]
+    ]
     for source in sources:
         snapshot_download(
             source["hub_id"],
@@ -551,20 +567,27 @@ def _run_replay(job: dict, endpoint: str, output: Path) -> None:
         )  # into the volume cache, where replay reads them offline
     # replay.py takes a non-loopback endpoint only as a metered hosted one. The tunnel is our own GPU, already capped by the
     # launch admission, so the meter prices tokens at zero; it still enforces the per-request token bounds.
-    # Generation is one request per assistant turn, so each source runs as its own process against the shared server; a
-    # source writes only once its own quota fills, and the merged file exists only if every source filled.
-    parts = [output / f"{REPLAY_FILE}.{index}.part" for index in range(len(sources))]
+    # Generation is one request per assistant turn, so every (source, shard) runs as its own process against the
+    # shared server; a shard writes only once its own quota fills, and the merged file exists only if all of them did.
+    shards = job["replay_shards"]
+    runs = [
+        (source, shard, output / f"{REPLAY_FILE}.{i}.{shard}.part")
+        for i, source in enumerate(sources)
+        for shard in range(shards)
+    ]
+    parts = [part for _, _, part in runs]
     procs = [
         subprocess.Popen(
             [
                 *("python", "-m", "tread_quant.replay", "--track", "ft-gpt-oss", "--mode", "generate"),
-                *("--source", source["hub_id"], "--tokenizer", _base_snapshot(job["model"])),
+                *("--source", source["hub_id"], "--shard", f"{shard}/{shards}"),
+                *("--tokenizer", _base_snapshot(job["model"])),
                 *("--rows-per-source", str(job["rows_per_source"]), "--base-url", endpoint + "/v1"),
                 *("--model", SERVED_MODEL, "--api-key-env", "VLLM_API_KEY"),
                 *("--max-usd", "1", "--price-in-per-m", "0", "--price-out-per-m", "0", "--out", str(part)),
             ]
         )
-        for source, part in zip(sources, parts, strict=True)
+        for source, shard, part in runs
     ]
     failed = [proc.args for proc in procs if proc.wait() != 0]
     if failed:
@@ -828,6 +851,17 @@ def main() -> None:
     parser.add_argument("--split", choices=("dev", "final", "train"), help="Eval split (dev), or train for rollout")
     parser.add_argument("--max-workers", type=int, default=DEFAULT_EVAL_WORKERS, help="Concurrent eval episodes")
     parser.add_argument("--rows-per-source", type=int, help="replay: licensed replay rows to generate per source")
+    parser.add_argument(
+        "--replay-source",
+        action="append",
+        help="replay: pinned source Hub ID to generate (repeatable; default all pinned sources)",
+    )
+    parser.add_argument(
+        "--replay-shards",
+        type=int,
+        default=1,
+        help=f"replay: parallel processes per source, 1 to {MAX_REPLAY_SHARDS}",
+    )
     parser.add_argument("--keep-reasoning", action="store_true", help="Keep reasoning in saved eval trajectories")
     parser.add_argument("--general", action="store_true", help="Eval: score the general retention dev panel")
     parser.add_argument("--cache-volume", default="tread-hf-cache", help="Modal volume for the HF cache")

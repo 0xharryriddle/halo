@@ -10,7 +10,7 @@ import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -316,12 +316,18 @@ def build_replay(
     transport: TeacherTransport | None = None,
     model: str | None = None,
     abstention_fraction: float | str = 0,
+    shard: tuple[int, int] = (0, 1),
+    on_row: Callable[[dict], None] | None = None,
 ) -> tuple[list[dict], dict]:
     """Return seeded, deduplicated SFT rows and report counts per pinned source.
 
     ``abstention_fraction`` (dataset mode) renders that exact share of the tool-free rows, in selection order,
     with a tool schema set borrowed from a pinned Hermes row (picked by prompt hash) and the original answer
     unchanged, so the model also sees tools offered but not needed. Such rows carry ``stratum`` and ``tools_from``.
+
+    ``shard=(i, n)`` takes the candidates at positions ``p % n == i``, counting every attempt including malformed
+    rows, so shards of one source are disjoint and deterministic. Its quota is ``rows_per_source`` split evenly,
+    the first ``rows_per_source % n`` shards taking one more. ``on_row`` sees each accepted row as it is kept.
     """
     spec = TRACKS[track]
     mode = mode or DEFAULT_MODE[track]
@@ -329,6 +335,10 @@ def build_replay(
         raise ValueError("Supply a transport only for generate mode, and always in that mode")
     if rows_per_source < 1 or not sources:
         raise ValueError("Replay needs at least one source and a positive rows-per-source quota")
+    index, shards = shard
+    if shards < 1 or not 0 <= index < shards:
+        raise ValueError("shard must be I/N with 0 <= I < N")
+    quota = rows_per_source // shards + (index < rows_per_source % shards)
     for source, _ in sources:
         validate_source(source)
     fraction = Fraction(str(abstention_fraction))
@@ -358,14 +368,19 @@ def build_replay(
         else:
             raise ValueError(f"Unsupported replay adapter: {adapter}")
         drops: Counter[str] = Counter()
-        kept = abstained = 0
-        while kept < rows_per_source:
+        kept = abstained = position = 0
+        while kept < quota:
             try:
                 upstream_id, messages, tools = next(candidates)
             except StopIteration:
                 break
             except (KeyError, TypeError, ValueError):
-                drops["malformed native tool row"] += 1
+                position += 1
+                if (position - 1) % shards == index:
+                    drops["malformed native tool row"] += 1
+                continue
+            position += 1
+            if (position - 1) % shards != index:
                 continue
             if track == "ft-gpt-oss" and any(
                 len(m.get("tool_calls", [])) > 1 or (m.get("tool_calls") and m["content"]) for m in messages
@@ -429,13 +444,13 @@ def build_replay(
                 continue
             seen.add(digest)
             rows.append(row)
+            if on_row is not None:
+                on_row(row)
             kept += 1
             abstained += abstain
             if transport is not None and kept % 25 == 0:
-                sys.stderr.write(
-                    f"replay progress {tag}: kept {kept}/{rows_per_source}, drops {sum(drops.values())}\n"
-                )
-        report[tag] = {"kept": kept, "requested": rows_per_source, "drops": dict(sorted(drops.items()))}
+                sys.stderr.write(f"replay progress {tag}: kept {kept}/{quota}, drops {sum(drops.values())}\n")
+        report[tag] = {"kept": kept, "requested": quota, "drops": dict(sorted(drops.items()))}
         if fraction:
             report[tag]["abstention"] = abstained
     return rows, report
@@ -479,6 +494,11 @@ def main(argv: list[str] | None = None) -> int:
         help="local file or directory from the approved pin; defaults to the pinned Hub cache",
     )
     parser.add_argument("--rows-per-source", type=int, required=True)
+    parser.add_argument(
+        "--shard",
+        default="0/1",
+        help="I/N: take every Nth candidate from offset I and a 1/N share of the quota (parallel generation)",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--abstention-fraction",
@@ -501,7 +521,14 @@ def main(argv: list[str] | None = None) -> int:
     if len(local) != len(args.local) or local.keys() - set(selected):
         parser.error("Each --local HUB_ID must name a distinct selected source")
     sources = [(known[hub], Path(local[hub]) if hub in local else None) for hub in selected]
+    try:
+        shard = tuple(int(part) for part in args.shard.split("/"))
+        if len(shard) != 2:
+            raise ValueError
+    except ValueError:
+        parser.error("--shard must be I/N, for example 0/8")
     kwargs = {
+        "shard": shard,
         "track": args.track,
         "tokenizer": args.tokenizer or TRACKS[args.track].model,
         "rows_per_source": args.rows_per_source,
@@ -528,15 +555,23 @@ def main(argv: list[str] | None = None) -> int:
             key = os.environ.get(args.api_key_env, "") if args.api_key_env else "EMPTY"
             if not key.strip():
                 parser.error(f"set {args.api_key_env}")
+            partial = args.out.with_name(args.out.name + ".partial")
             with (
                 httpx.Client(follow_redirects=False, trust_env=False, timeout=180) as http,
                 OpenAI(base_url=args.base_url, api_key=key, max_retries=0, http_client=http) as sdk,
+                partial.open("w", encoding="utf-8") as sink,
             ):
+
+                def keep(row: dict) -> None:
+                    # Accepted rows outlive a crash or a quota shortfall; the file is not read back (no resume).
+                    sink.write(json.dumps(row, sort_keys=True) + "\n")
+                    sink.flush()
+
                 transport = OpenAITransport(sdk)
                 if args.max_usd:
                     transport = _MeteredTransport(transport, key, args, kwargs["track"])
                 try:
-                    rows, report = build_replay(sources, transport=transport, **kwargs)
+                    rows, report = build_replay(sources, transport=transport, on_row=keep, **kwargs)
                 finally:
                     if isinstance(transport, _MeteredTransport):
                         sys.stderr.write(json.dumps({"spend": transport.receipt()}, sort_keys=True) + "\n")
@@ -546,6 +581,8 @@ def main(argv: list[str] | None = None) -> int:
         if any(v["kept"] != v["requested"] for v in report.values()):
             parser.error("One or more replay sources did not fill the requested quota; no output written")
         write_jsonl(args.out, rows)
+        if (args.mode or DEFAULT_MODE[args.track]) == "generate":
+            partial.unlink()
     except (ValueError, OSError, TeacherAbort) as exc:
         parser.error(str(exc))
     except APIError:

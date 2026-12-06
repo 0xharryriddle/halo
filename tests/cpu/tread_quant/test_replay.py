@@ -11,6 +11,7 @@ from transformers import AutoTokenizer
 
 from tests.cpu.tread_quant.test_teacher import tokenizer_dir as _teacher_tokenizer_dir
 from tests.cpu.tread_quant.test_traces import qwen_tokenizer_dir as _qwen_tokenizer_dir
+from tread_quant import replay
 from tread_quant.budgets import load_budget_preregistration
 from tread_quant.replay import SOURCES_PATH, _MeteredTransport, build_replay, main, validate_source
 from tread_quant.row_audit import audit_rows
@@ -266,3 +267,61 @@ def test_hosted_generation_needs_a_cap_and_withholds_what_it_cannot_cover(tmp_pa
     )
     generous.complete(model="m", messages=[])
     assert len(sent) == 1 and generous.receipt()["responses"] == 1
+
+
+@pytest.mark.parametrize("rows,shards", [(5, 2), (4, 3)])
+def test_shards_are_disjoint_deterministic_and_split_the_quota_evenly(rows, shards, sources, qwen_tokenizer_dir):
+    opts = {"track": "ft-hf", "tokenizer": qwen_tokenizer_dir, "mode": "dataset"}
+    whole, _ = build_replay(sources[:1], rows_per_source=rows, **opts)
+    ids, requested = [], []
+    for index in range(shards):
+        got, report = build_replay(sources[:1], rows_per_source=rows, shard=(index, shards), **opts)
+        (entry,) = report.values()
+        requested.append(entry["requested"])
+        assert entry["kept"] == len(got) <= entry["requested"]
+        ids.append([row["item_id"] for row in got])
+    assert requested == [rows // shards + (i < rows % shards) for i in range(shards)] and sum(requested) == rows
+    flat = [item for part in ids for item in part]
+    assert len(flat) == len(set(flat)) == 2  # the fixture's two candidates, each taken by exactly one shard
+    assert all(len(part) <= 1 for part in ids)
+    # A shard's rows are exactly the whole run's candidates at its positions, never a reshuffle.
+    assert set(flat) <= {row["item_id"] for row in build_replay(sources[:1], rows_per_source=50, **opts)[0]}
+    again = [
+        [r["item_id"] for r in build_replay(sources[:1], rows_per_source=rows, shard=(i, shards), **opts)[0]]
+        for i in range(shards)
+    ]
+    assert again == ids and len(whole) <= rows
+    with pytest.raises(ValueError, match="shard"):
+        build_replay(sources[:1], rows_per_source=rows, shard=(shards, shards), **opts)
+
+
+def test_generation_keeps_accepted_rows_on_a_shortfall_and_drops_the_partial_on_success(
+    tmp_path, sources, tokenizer_dir, monkeypatch
+):
+    answers = iter([True, False, True, True])  # accept, then break one candidate's reply, then accept two
+
+    class Transport:
+        live = True
+
+        def complete(self, **request):
+            msg = {"role": "assistant", "content": "A new answer.", "reasoning_content": "Thinking."}
+            if not next(answers, True):
+                msg = {"role": "assistant", "content": None}
+            return {
+                "choices": [{"index": 0, "finish_reason": "stop", "message": msg}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            }
+
+    monkeypatch.setattr(replay, "OpenAITransport", lambda sdk: Transport())
+    out = tmp_path / "part.jsonl"
+    partial = tmp_path / "part.jsonl.partial"
+    base = ["--track", "ft-gpt-oss", "--mode", "generate", "--source", "OpenAssistant/oasst1"]
+    base += ["--local", "OpenAssistant/oasst1", str(FIXTURES / "oasst.jsonl"), "--tokenizer", str(tokenizer_dir)]
+    base += ["--out", str(out)]
+    with pytest.raises(SystemExit):  # a quota no fixture can fill
+        main([*base, "--rows-per-source", "1000"])
+    assert not out.exists()
+    kept = list(read_jsonl(partial))
+    assert kept and all(row["source"].startswith("replay:OpenAssistant/oasst1@") for row in kept)
+    assert main([*base, "--rows-per-source", "1"]) == 0
+    assert len(list(read_jsonl(out))) == 1 and not partial.exists()

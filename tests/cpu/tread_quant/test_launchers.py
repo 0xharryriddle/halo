@@ -948,13 +948,23 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
     )
     assert job["server_argv"] == evaluation["server_argv"] and job["server_env"] == evaluation["server_env"]
     assert job["gpu"] == "B200" and job["hf_secret"] is None and job["secret_names"] == ["tread-vllm"]
-    for fault in ({"gpus": 2}, {"hf_secret": "tread-hub"}, {"vllm_secret": None}, {"rows_per_source": 0}):
+    for fault in (
+        {"gpus": 2},
+        {"hf_secret": "tread-hub"},
+        {"vllm_secret": None},
+        {"rows_per_source": 0},
+        {"replay_shards": 0},
+        {"replay_shards": 17},
+        {"replay_source": ["Other/data"]},
+        {"replay_source": ["OpenAssistant/oasst1"] * 2},
+    ):
         with pytest.raises(ValueError, match="replay needs"):
             modal_app.build_spec("replay", **{"rows_per_source": 50, **options, **fault})
     with pytest.raises(ValueError, match="replay needs"):
         modal_app.build_spec("replay", **options)
 
     sources = json.loads((modal_app.ROOT / "tread_quant/replay_sources.json").read_text())["sources"]
+    assert job["replay_sources"] == [s["hub_id"] for s in sources] and job["replay_shards"] == 1
     downloads, commands = [], []
     output = tmp_path / "rep"
     output.mkdir()
@@ -987,6 +997,7 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
         "--api-key-env": "VLLM_API_KEY",
     }
     assert [eval_matrix.option(argv, "--source") for argv in commands] == [s["hub_id"] for s in sources]
+    assert {eval_matrix.option(argv, "--shard") for argv in commands} == {"0/1"}
     for argv in commands:
         assert argv[:3] == ["python", "-m", "tread_quant.replay"]
         assert {flag: eval_matrix.option(argv, flag) for flag in expected} == expected
@@ -1024,6 +1035,59 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
             max_usd="11",
             pricing=price,
         )
+
+
+def test_modal_replay_runs_one_process_per_selected_source_and_shard_and_keeps_partials_on_failure(
+    tmp_path, monkeypatch
+):
+    oasst = "OpenAssistant/oasst1"
+    options = {"gpu": "H100", "commit": PIN, "output_name": "rep", "vllm_secret": "tread-vllm", "rows_per_source": 642}
+    job = modal_app.build_spec("replay", replay_source=[oasst], replay_shards=3, **options)
+    assert job["replay_sources"] == [oasst] and job["replay_shards"] == 3
+    downloads, commands = [], []
+    output = tmp_path / "rep"
+    output.mkdir()
+
+    class FakeProc:
+        failing = None
+
+        def __init__(self, argv):
+            self.args = argv
+            commands.append(argv)
+            out = Path(eval_matrix.option(argv, "--out"))
+            shard = eval_matrix.option(argv, "--shard")
+            out.with_name(out.name + ".partial").write_text("accepted\n")  # replay.py keeps it on a shortfall
+            if shard != self.failing:
+                out.write_text(json.dumps({"item_id": f"replay:{oasst}@r:{shard[0]}"}) + "\n")
+                out.with_name(out.name + ".partial").unlink()
+
+        def wait(self):
+            return 1 if eval_matrix.option(self.args, "--shard") == self.failing else 0
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", lambda hub, **kwargs: downloads.append(hub))
+    monkeypatch.setattr(modal_app.subprocess, "Popen", FakeProc)
+    spec = {**job, "cwd": str(modal_app.ROOT)}
+    modal_app._run_replay(spec, "https://abc.r1.modal.host", output)
+    assert downloads == [oasst]  # the unselected Hermes source is neither downloaded nor generated
+    assert [(eval_matrix.option(a, "--source"), eval_matrix.option(a, "--shard")) for a in commands] == [
+        (oasst, "0/3"),
+        (oasst, "1/3"),
+        (oasst, "2/3"),
+    ]
+    assert {eval_matrix.option(a, "--rows-per-source") for a in commands} == {"642"}
+    assert [line.rsplit(":", 1)[1][:1] for line in (output / "oss-replay.jsonl").read_text().splitlines()] == [
+        "0",
+        "1",
+        "2",
+    ]
+    assert [p.name for p in output.iterdir()] == ["oss-replay.jsonl"]
+
+    (output / "oss-replay.jsonl").unlink()
+    FakeProc.failing = "1/3"
+    with pytest.raises(subprocess.CalledProcessError):
+        modal_app._run_replay(spec, "https://abc.r1.modal.host", output)
+    assert not (output / "oss-replay.jsonl").exists()
+    assert (output / "oss-replay.jsonl.0.1.part.partial").read_text() == "accepted\n"
 
 
 def test_modal_export_runs_the_pinned_offline_export_on_cpu():
