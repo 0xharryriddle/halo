@@ -499,6 +499,8 @@ def _hf_args(config, family="qwen"):
 def _modal_args(kind):
     if kind == "stage-weights":
         return [kind, "--model", "Qwen/Qwen3-4B-Instruct-2507", "--workspace", "research", "--timeout", "3600"]
+    if kind == "convert-bf16":
+        return [kind, "--output-name", "test", "--workspace", "research", "--timeout", "3600"]
     if kind == "export":
         checkpoint = "/outputs/sft/training/checkpoint-3"
         run = ["--output-name", "test", "--workspace", "research", "--timeout", "3600"]
@@ -557,7 +559,7 @@ def _pricing(route):
     elif route == "modal-stage-weights":
         rates = [_rate("modal", "research", "CPU", 2)]
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache")]
-    elif route == "modal-export":
+    elif route in ("modal-export", "modal-convert-bf16"):
         rates = [_rate("modal", "research", "CPU", 2)]
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs")]
     else:
@@ -789,7 +791,15 @@ def test_hf_refuses_other_external_rewards_before_submission(source, offline_lau
 
 
 @pytest.mark.parametrize(
-    "kind,cap", [("sft", "12"), ("offline-grpo", "12"), ("eval", "16"), ("stage-weights", "2"), ("export", "2")]
+    "kind,cap",
+    [
+        ("sft", "12"),
+        ("offline-grpo", "12"),
+        ("eval", "16"),
+        ("stage-weights", "2"),
+        ("export", "2"),
+        ("convert-bf16", "2"),
+    ],
 )
 def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
     kind, cap, offline_launcher, monkeypatch, capsys
@@ -859,13 +869,20 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
             "/hf-cache/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554"
         )
         return
-    assert observations["function"]["gpu"] == (None if kind in ("eval", "export") else "B200:2")
+    cpu_only = kind in ("eval", "export", "convert-bf16")
+    assert observations["function"]["gpu"] == (None if cpu_only else "B200:2")
     assert observations["volumes"] == ["tread-hf-cache", "tread-runs"]
-    assert observations["function"]["nonpreemptible"] is (kind in ("eval", "export"))
+    assert observations["function"]["nonpreemptible"] is cpu_only
     assert {key: observations["function"][key] for key in ("cpu", "memory")} == {
         "eval": {"cpu": (2, 4), "memory": (4096, 8192)},
         "export": {"cpu": (2, 4), "memory": (8192, 32768)},
+        "convert-bf16": {"cpu": (2, 4), "memory": (8192, 32768)},
     }.get(kind, {"cpu": (2, 16), "memory": (8192, 131072)})
+    if kind == "convert-bf16":
+        command = observations["remote"]["argv"][-1]
+        snapshot = "models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee"
+        assert f"--source /hf-cache/hub/{snapshot} --out /outputs/test/model && " in command
+        assert command.endswith("--verify /outputs/test/model")
     if kind == "eval":
         assert observations["sandbox"]["timeout"] == 4200
         assert observations["sandbox"]["gpu"] == "B200:2"

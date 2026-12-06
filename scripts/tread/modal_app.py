@@ -52,7 +52,8 @@ GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
 SMOKE_KINDS = ("smoke-weights", "smoke-golden")
 SERVING_KINDS = ("eval", "smoke-golden")
-KINDS = ("stage-weights", "eval", "export", *SMOKE_KINDS, *TRAIN_SCRIPTS)
+CPU_KINDS = ("export", "convert-bf16")
+KINDS = ("stage-weights", "eval", *CPU_KINDS, *SMOKE_KINDS, *TRAIN_SCRIPTS)
 EXPORT_TRACKS = {"ft-gpt-oss": "openai/gpt-oss-20b", "ft-hf": "Qwen/Qwen3-4B-Instruct-2507"}
 CACHE = "/hf-cache"
 HUB_CACHE = f"{CACHE}/hub"
@@ -137,7 +138,7 @@ def build_spec(
             "revision": BASE_REVISIONS[model],
             "timeout": timeout,
         }
-    exporting = kind == "export"
+    exporting = kind in CPU_KINDS
     if exporting:
         if gpu is not None or gpus != 1 or hf_secret or vllm_secret:
             raise ValueError("export uses CPU only and does not accept secrets")
@@ -169,6 +170,18 @@ def build_spec(
         },
         "secret_names": [name for name in (hf_secret, vllm_secret) if name],
     }
+    if kind == "convert-bf16":
+        base = EXPORT_TRACKS["ft-gpt-oss"]
+        source = f"{HUB_CACHE}/models--{base.replace('/', '--')}/snapshots/{BASE_REVISIONS[base]}"
+        out = str(output / "model")
+        job["env"]["HF_HUB_OFFLINE"] = "1"
+        convert = ("python", "-m", "scripts.tread.convert_gpt_oss_bf16")
+        job["argv"] = [
+            "bash",
+            "-c",
+            f"{shlex.join((*convert, '--source', source, '--out', out))} && {shlex.join((*convert, '--verify', out))}",
+        ]
+        return job
     if exporting:
         if track not in EXPORT_TRACKS or not _on_volume(checkpoint):
             raise ValueError("export needs --track and a --checkpoint directory on the outputs volume")
@@ -450,7 +463,7 @@ def _spend_admission(
     scopes[primary].update(("app-overhead", f"volume:{cache_volume}"))
     if kind == "stage-weights":
         allocations = {"stager": Allocation("CPU", 1, timeout)}
-    elif kind == "export":
+    elif kind in CPU_KINDS:
         scopes[primary].add(f"volume:{output_volume}")
         allocations = {"exporter": Allocation("CPU", 1, timeout)}
     else:
@@ -483,7 +496,7 @@ def _limits(job: dict) -> dict:
     """CPU and memory limits (MiB) that the all-in rates assume; Modal bills usage above a bare request."""
     if job["kind"] in SERVING_KINDS:
         return {"cpu": (2, 4), "memory": (4096, 8192)}
-    if job["kind"] == "export":
+    if job["kind"] in CPU_KINDS:
         return {"cpu": (2, 4), "memory": (8192, 32768)}
     devices = int(job["gpu"].partition(":")[2] or 1)
     return {"cpu": (2, 8 * devices), "memory": (8192, 65536 * devices)}
