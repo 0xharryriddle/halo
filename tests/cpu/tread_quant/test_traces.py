@@ -32,6 +32,7 @@ from tread_quant.store import Manifest, read_jsonl, write_jsonl
 from tread_quant.traces import (
     TRACKS,
     TraceRenderer,
+    _row_checks,
     budget_violations,
     build,
     bundle,
@@ -361,3 +362,17 @@ def test_student_render_counts_generated_reasoning_and_not_prompt_or_tool_tokens
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_an_assistant_quoting_a_tool_reply_is_not_a_mask_leak_but_a_trained_reply_is():
+    reply = '{"sharpe": -0.7720569065459634, "annual_return": 0.0123456789, "max_drawdown": 0.2}'
+    messages = [
+        {"role": "user", "content": "Compute the backtest and report its metrics in the required format."},
+        {"role": "tool", "content": reply},
+        {"role": "assistant", "content": '{"status": "completed", "claims": ' + reply + "}"},
+    ]
+    answer = messages[-1]["content"]
+    checks = dict(_row_checks(messages, [answer]))
+    assert checks["tool text trained"] is True
+    checks = dict(_row_checks(messages, [reply, answer]))
+    assert checks["tool text trained"] is False

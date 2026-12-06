@@ -719,6 +719,17 @@ def _segments(tokenizer, ids: list[int], labels: list[int]) -> list[str]:
 
 def _row_checks(messages: list[dict[str, Any]], trained: list[str]) -> Iterator[tuple[str, bool]]:
     trained_text = "\n".join(trained)
+    assistant_text = "\n".join(
+        str(field)
+        for message in messages
+        if message.get("role") == "assistant"
+        for field in (
+            message.get("content"),
+            message.get("thinking"),
+            *(_function(call).get("arguments") for call in message.get("tool_calls") or []),
+        )
+        if field
+    )
     final = messages[-1] if messages and messages[-1].get("role") == "assistant" else None
     reasoning = (final or {}).get("thinking") or ""
     if reasoning.strip() and not final.get("tool_calls"):  # type: ignore[union-attr]
@@ -745,7 +756,9 @@ def _row_checks(messages: list[dict[str, Any]], trained: list[str]) -> Iterator[
                     first = code.strip().splitlines()[0][:80]
                     yield "written program not trained", first in trained_text
         elif role in ("user", "tool", "system") and len(probe) >= 40:
-            yield f"{role} text trained", probe[:80] not in trained_text
+            # An assistant may quote a tool reply verbatim (e.g. its results file); the reply itself is masked only if
+            # the probe occurs in trained text no more often than in the assistant's own trainable fields.
+            yield f"{role} text trained", trained_text.count(probe[:80]) <= assistant_text.count(probe[:80])
 
 
 def bundle(
