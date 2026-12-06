@@ -297,19 +297,41 @@ def test_paid_transport_counts_retries_and_does_not_expose_error_body(
     assert all(secret not in path.read_text() for path in out.iterdir())
 
 
-def test_later_missing_reasoning_never_becomes_training_data(dataset, tokenizer_dir, tmp_path):
+def test_later_missing_reasoning_on_a_tool_turn_never_becomes_training_data(dataset, tokenizer_dir, tmp_path):
     item = select_items(dataset, max_items=1)[0]
     script = get_family(item.family).reference(item.variant).render(item)
-    transport = _replay(
-        tmp_path,
-        [
-            _reply(calls=[_call("write", "write_file", path="solution.py", content=script)]),
-            _reply(content=canonical_message(item), reasoning=None),
-        ],
+    write = _reply(calls=[_call("write", "write_file", path="solution.py", content=script)])
+    answer = _reply(content=canonical_message(item), reasoning=None)
+    options = TeacherOptions(tokenizer=tokenizer_dir, probe_responses=1)
+    for case in ("a", "b"):
+        (tmp_path / case).mkdir()
+    # A tool-call turn without analysis means the provider dropped reasoning: the win is not training data.
+    bare_tool = _reply(calls=[_call("check", "run_solution")], reasoning=None)
+    stats = collect(
+        _replay(tmp_path / "a", [write, bare_tool, answer]), _env(dataset), [item], tmp_path / "out-a", options
     )
+    assert (stats["graded"], stats["passed"], stats["accepted"]) == (1, 1, 0)
+    # A final answer may carry no analysis.
+    stats = collect(_replay(tmp_path / "b", [write, answer]), _env(dataset), [item], tmp_path / "out-b", options)
+    assert (stats["graded"], stats["passed"], stats["accepted"], stats["missing_reasoning"]) == (1, 1, 1, 1)
+
+
+def test_an_empty_turn_and_its_nudge_are_dropped_from_a_recovered_win(dataset, tokenizer_dir, tmp_path):
+    item = select_items(dataset, max_items=1)[0]
+    script = get_family(item.family).reference(item.variant).render(item)
+    replies = [
+        _reply(calls=[_call("write", "write_file", path="solution.py", content=script)]),
+        _reply(content=None, reasoning="Thinking without acting."),
+        _reply(content=canonical_message(item)),
+    ]
     out = tmp_path / "out"
-    stats = collect(transport, _env(dataset), [item], out, TeacherOptions(tokenizer=tokenizer_dir, probe_responses=1))
-    assert (stats["graded"], stats["passed"], stats["accepted"], stats["missing_reasoning"]) == (1, 1, 0, 1)
+    stats = collect(_replay(tmp_path, replies), _env(dataset), [item], out, TeacherOptions(tokenizer=tokenizer_dir))
+    assert stats["accepted"] == 1
+    _, saved = read_jsonl(out / "teacher_traces.jsonl")
+    assert saved["dropped_empty_turns"] == [4]
+    texts = [m.get("content") or "" for m in saved["messages"]]
+    assert not any(text.startswith("Your previous turn") for text in texts)
+    assert sum(m["role"] == "assistant" for m in saved["messages"]) == 2
 
 
 def test_cli_dry_run_without_key(dataset, tokenizer_dir, tmp_path, monkeypatch):

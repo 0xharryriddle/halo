@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from halo.environments.episodes.episode_keys import COMPLETED_KEY, SANDBOX_FAULT_INFRA, SANDBOX_FAULT_KEY
-from halo.environments.episodes.messages import EnvStep
+from halo.environments.episodes.messages import REASONING_KEYS, EnvStep
 from halo.environments.rollouts.episode_loop import TurnGeneration, step_context_from_generation
 from halo.environments.rollouts.eval_runner import serialize_trajectory
 from tread_quant.budgets import load_budget_preregistration
@@ -276,14 +276,54 @@ def _repair_bare_arguments(messages: list[dict], tools: list[dict]) -> list[dict
     return repairs
 
 
+_NUDGES = frozenset(
+    getattr(TreadQuantEnvironment, name)
+    for name in (
+        "LENGTH_CUTOFF_NUDGE",
+        "LENGTH_CUTOFF_IN_CALL_NUDGE",
+        "LENGTH_CUTOFF_IN_CALL_NUDGE_NO_REASONING",
+        "EMPTY_TURN_NUDGE",
+        "EMPTY_TURN_NUDGE_NO_REASONING",
+    )
+)
+
+
+def _drop_empty_turns(trajectory, messages: list[dict]) -> list[int] | None:
+    """Remove each untrainable assistant turn (no call, no answer: nothing reached the environment) together with the
+    environment's nudge that follows it, so a recovered win trains only on effectual turns, as RL masks them. Returns
+    the removed assistant indices, or None if an untrainable turn is not such a pair."""
+    if len(messages) != len(trajectory.messages):
+        return None
+    drop = []
+    for index, message in enumerate(trajectory.messages):
+        if message.role != "assistant" or not message.untrainable:
+            continue
+        following = messages[index + 1] if index + 1 < len(messages) else None
+        if messages[index].get("tool_calls") or (messages[index].get("content") or "").strip():
+            return None
+        if following is None or following.get("role") != "user" or following.get("content") not in _NUDGES:
+            return None
+        drop.append(index)
+    for index in reversed(drop):
+        del messages[index : index + 2]
+    return drop
+
+
 def _renderable_episode(episode: _Episode, tools: list[dict], renderer: TraceRenderer) -> tuple[str, dict | None]:
     trajectory = episode.step.trajectory
-    if episode.missing_reasoning:
-        return "missing_reasoning", None
-    if any(m.untrainable for m in trajectory.messages if m.role == "assistant"):
-        return "untrainable_turn", None
     record = serialize_trajectory(trajectory, include_reasoning=True)
     messages = record["messages"]
+    dropped = _drop_empty_turns(trajectory, messages)
+    if dropped is None:
+        return "untrainable_turn", None
+    if dropped:
+        record["dropped_empty_turns"] = dropped
+    # A tool-call turn without analysis means the provider dropped reasoning; a final answer may carry none.
+    if any(
+        m.get("tool_calls") and not any(str(m.get(k) or "").strip() for k in (*REASONING_KEYS, "reasoning"))
+        for m in messages
+    ):
+        return "missing_reasoning", None
     if repairs := _repair_bare_arguments(messages, tools):
         record["argument_repairs"] = repairs
     verdict = record["info"][VERDICT_KEY]
