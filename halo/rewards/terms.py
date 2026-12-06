@@ -438,7 +438,9 @@ class WhiteCircleTerm(ScoredTerm):
     policy ids of its items) is one judgment instead: its confidence is the fraction of items hit, its score 1 minus
     that, and the completion counts as flagged at a confidence of :data:`CHECKLIST_FLAG_CONFIDENCE` or more. A term
     lists ``policies`` or a ``checklist``, not both. ``max_retries`` bounds the retries of a rate-limited (429),
-    unavailable (503) or never-sent request."""
+    unavailable (503) or never-sent request, and of an event the API failed for the rate limit. ``max_events`` is a
+    hard cap on the events sent (every attempt counts): the request that would pass it is not sent, and its sample
+    fails. The count lives in the ``events_ledger`` file, which every process scoring for the run must share."""
 
     source: ClassVar[str] = "whitecircle"
     views: ClassVar[tuple[View, ...]] = (View.FINAL, View.FULL)
@@ -451,11 +453,16 @@ class WhiteCircleTerm(ScoredTerm):
     max_retries: int = 4
     request_timeout: float = 30.0
     max_concurrency: int = 8
+    max_events: int | None = None
+    events_ledger: str | None = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
         owner = self.owner
         require_text(owner, environment_id=self.environment_id)
+        if self.max_events is not None:
+            require_int(owner, ge=1, max_events=self.max_events)
+            require_text(owner, events_ledger=self.events_ledger)
         for field in ("policies", "checklist"):
             ids = getattr(self, field)
             if isinstance(ids, str) or not isinstance(ids, Sequence):

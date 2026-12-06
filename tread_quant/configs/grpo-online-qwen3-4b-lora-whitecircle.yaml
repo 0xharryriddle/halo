@@ -47,6 +47,8 @@ rewards:
     view: final
     environment_id: "${WHITECIRCLE_ENVIRONMENT_ID}"  # owner-supplied via the launch command above
     policies: [unsupported_holdout_edge, misstated_heldout_failure, investment_advice, uncomputed_performance]  # replace names with service IDs at launch
+    max_events: 12000  # hard cap on events sent ($30 at 0.0025 per event): every attempt counts, an over-cap request fails its sample
+    events_ledger: whitecircle-events.json  # shared count file; render and the HF launcher repoint it next to their output
 
 rollout_backend: vllm
 rollout_server_url: http://localhost:8000

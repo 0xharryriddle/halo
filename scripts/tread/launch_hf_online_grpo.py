@@ -86,6 +86,7 @@ if terms := [term for term in config.get('rewards', []) if term.get('source') ==
     from tread_quant.whitecircle_calibration import apply_calibration
     receipt = json.loads(os.environ['TREAD_WHITECIRCLE_RECEIPT'])
     apply_calibration(terms, receipt)
+    terms[0]['events_ledger'] = str(Path(dst).with_name('whitecircle-events.json'))
     write_receipt(Path(dst).with_name('whitecircle-calibration.json'), receipt)
 yaml.dump(config, Path(dst))
 """
