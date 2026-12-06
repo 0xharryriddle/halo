@@ -246,12 +246,12 @@ def test_bundle_counts_each_exclusion_before_the_replay_floor(tmp_path, qwen_tok
 
     # Byte-level fixture: one token per x, plus the rendered stop token.
     records = [
-        row("boundary", [1535] * 3),
-        row("too-many", [1] * 7),
-        row("long-turn", [1536]),
-        row("long-episode", [1535] * 3 + [1]),
-        row("multiple", [1536] * 7),
-        row("replay", [1535] * 3, "replay:fixture"),
+        row("boundary", [2047] * 3),
+        row("too-many", [1] * 9),
+        row("long-turn", [2048]),
+        row("long-episode", [2047] * 3 + [800]),
+        row("multiple", [2048] * 9),
+        row("replay", [2047] * 3, "replay:fixture"),
     ]
     path, out = tmp_path / "mixed.jsonl", tmp_path / "sft"
     write_jsonl(path, records)
@@ -346,7 +346,7 @@ def test_student_render_counts_generated_reasoning_and_not_prompt_or_tool_tokens
     call = _call("list_files")["tool_calls"][0]
     messages = [
         {"role": "user", "content": "very long prompt " * 3000},
-        {"role": "assistant", "content": "", "thinking": "check inputs " * 1200, "tool_calls": [call]},
+        {"role": "assistant", "content": "", "thinking": "check inputs " * 1600, "tool_calls": [call]},
         {"role": "tool", "name": "list_files", "tool_call_id": call["id"], "content": "many files " * 3000},
         {"role": "assistant", "content": "Done."},
     ]

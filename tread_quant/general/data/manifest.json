@@ -826,7 +826,7 @@
   "schema": "tread-general-panel/1",
   "scoring_sha256": {
     "environment.py": "f4999dae09ab4dd6e82513a34edde1c4e4e668c56f8ae0f22af87565a73bd4b7",
-    "graders.py": "88bf887a74ae9026e4d43a8b3921c9400f34ccc7db845094f7f70989c390ee34",
+    "graders.py": "b0623d8e12d40d350bb43ec9dba9282a887236c5c62d43cf8a55e7162fc462cf",
     "items.py": "ce90630f3f84d47fa89b60188128e0d75ff376fdd0085d429d32170246d929e0",
     "summary.py": "7499b8c5d8040c7962fc6d7e4220b5e6b1858896d175fa5200d33a28aef40232",
     "tools.py": "3771c72b90c181f2bd7e607711de1d817263541b6056936b6124374557ea9b20"

@@ -8,9 +8,24 @@ from tread_quant.runner import RunResult
 
 @pytest.mark.parametrize(
     ("answer", "passes"),
-    [("1,200.0", 1), ("Answer: 1200", 1), ("1,20", 0), ("2, 1200", 0), ("1200.0001", 0), ("1.2e3", 0)],
+    [
+        ("1,200.0", 1),
+        ("Answer: 1200", 1),
+        ("Working: 3 * 400\n1200", 1),
+        ("3 * 400 = 1200", 1),
+        ("The total is $1,200.", 1),
+        ("**1200**", 1),
+        ("#### 1200\nso done", 1),
+        ("guess \\boxed{1200} then 7", 1),
+        ("\\boxed{1200 dollars}", 0),
+        ("1200 apples later 5", 0),
+        ("1,20", 0),
+        ("1200.0001", 0),
+        ("1.2e3", 0),
+        ("", 0),
+    ],
 )
-def test_math_requires_one_normalized_exact_answer(answer, passes):
+def test_math_grades_the_marked_or_final_line_number(answer, passes):
     assert grade_math(answer, "1200").score == passes
 
 

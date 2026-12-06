@@ -154,8 +154,8 @@ def test_tool_and_final_shapes_through_eval(wire, case):
 @pytest.mark.parametrize(
     ("wire", "sampler", "effort", "template_kwargs", "stops"),
     [
-        ("gpt-oss", (1.0, 1.0, -1, 2048), "medium", None, [200012]),
-        ("qwen", (0.7, 0.8, 20, 1536), None, {"enable_thinking": False}, None),
+        ("gpt-oss", (1.0, 1.0, -1, 2560), "medium", None, [200012]),
+        ("qwen", (0.7, 0.8, 20, 2048), None, {"enable_thinking": False}, None),
     ],
     indirect=["wire"],
 )
@@ -177,10 +177,10 @@ def test_episode_terminal_events_use_the_halo_budget_stamp(wire, generation_budg
     cap = build_eval_contract(family)["rollout_max_tokens"]
     call = {"id": "call-list", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}
     tokens = cap - 1 if generation_budget else 1
-    turns = 3 if generation_budget else 6
+    turns = 3 if generation_budget else 8
     request, traj = asyncio.run(play([({"content": None, "tool_calls": [call]}, "tool_calls", tokens)] * turns))
     assert len(request) == turns and traj.done and traj.truncated and traj.total_reward == 0
-    assert episode_end_reason(serialize_trajectory(traj), 6) == (
+    assert episode_end_reason(serialize_trajectory(traj), 8) == (
         "output_budget_exhausted" if generation_budget else "turn_cap"
     )
 
