@@ -32,6 +32,7 @@ from tread_quant.teacher import (
     ReplayTransport,
     TeacherAbort,
     TeacherOptions,
+    bare_string_parameter,
     collect,
     select_items,
 )
@@ -296,19 +297,41 @@ def test_paid_transport_counts_retries_and_does_not_expose_error_body(
     assert all(secret not in path.read_text() for path in out.iterdir())
 
 
-def test_later_missing_reasoning_never_becomes_training_data(dataset, tokenizer_dir, tmp_path):
+def test_later_missing_reasoning_on_a_tool_turn_never_becomes_training_data(dataset, tokenizer_dir, tmp_path):
     item = select_items(dataset, max_items=1)[0]
     script = get_family(item.family).reference(item.variant).render(item)
-    transport = _replay(
-        tmp_path,
-        [
-            _reply(calls=[_call("write", "write_file", path="solution.py", content=script)]),
-            _reply(content=canonical_message(item), reasoning=None),
-        ],
+    write = _reply(calls=[_call("write", "write_file", path="solution.py", content=script)])
+    answer = _reply(content=canonical_message(item), reasoning=None)
+    options = TeacherOptions(tokenizer=tokenizer_dir, probe_responses=1)
+    for case in ("a", "b"):
+        (tmp_path / case).mkdir()
+    # A tool-call turn without analysis means the provider dropped reasoning: the win is not training data.
+    bare_tool = _reply(calls=[_call("check", "run_solution")], reasoning=None)
+    stats = collect(
+        _replay(tmp_path / "a", [write, bare_tool, answer]), _env(dataset), [item], tmp_path / "out-a", options
     )
+    assert (stats["graded"], stats["passed"], stats["accepted"]) == (1, 1, 0)
+    # A final answer may carry no analysis.
+    stats = collect(_replay(tmp_path / "b", [write, answer]), _env(dataset), [item], tmp_path / "out-b", options)
+    assert (stats["graded"], stats["passed"], stats["accepted"], stats["missing_reasoning"]) == (1, 1, 1, 1)
+
+
+def test_an_empty_turn_and_its_nudge_are_dropped_from_a_recovered_win(dataset, tokenizer_dir, tmp_path):
+    item = select_items(dataset, max_items=1)[0]
+    script = get_family(item.family).reference(item.variant).render(item)
+    replies = [
+        _reply(calls=[_call("write", "write_file", path="solution.py", content=script)]),
+        _reply(content=None, reasoning="Thinking without acting."),
+        _reply(content=canonical_message(item)),
+    ]
     out = tmp_path / "out"
-    stats = collect(transport, _env(dataset), [item], out, TeacherOptions(tokenizer=tokenizer_dir, probe_responses=1))
-    assert (stats["graded"], stats["passed"], stats["accepted"], stats["missing_reasoning"]) == (1, 1, 0, 1)
+    stats = collect(_replay(tmp_path, replies), _env(dataset), [item], out, TeacherOptions(tokenizer=tokenizer_dir))
+    assert stats["accepted"] == 1
+    _, saved = read_jsonl(out / "teacher_traces.jsonl")
+    assert saved["dropped_empty_turns"] == [4]
+    texts = [m.get("content") or "" for m in saved["messages"]]
+    assert not any(text.startswith("Your previous turn") for text in texts)
+    assert sum(m["role"] == "assistant" for m in saved["messages"]) == 2
 
 
 def test_cli_dry_run_without_key(dataset, tokenizer_dir, tmp_path, monkeypatch):
@@ -378,11 +401,14 @@ def test_teacher_caps_requests_and_keeps_a_complete_episode_at_the_storage_ceili
     last = (
         _reply(content=canonical_message(item)) if finish == "answer" else _reply(calls=[_call("more", "list_files")])
     )
+    turn, episode_cap = TEACHER_MAX_TURN_TOKENS, TEACHER_MAX_EPISODE_TOKENS
+    tail = episode_cap - 3 * turn  # the fourth turn's cap is the episode remainder, not a full turn
     replies = iter(
         [
-            (_reply(calls=[_call("save", "write_file", path="solution.py", content=script)]), 4086),
-            (_reply(calls=[_call("ls", "list_files")]), 4096),
-            (_reply(calls=[_call("check", "run_solution")]), 4096),
+            (_reply(calls=[_call("save", "write_file", path="solution.py", content=script)]), turn),
+            (_reply(calls=[_call("ls", "list_files")]), turn),
+            (_reply(calls=[_call("look", "list_files")]), turn),
+            (_reply(calls=[_call("check", "run_solution")]), tail - 10),
             (last, 10),
         ]
     )
@@ -398,14 +424,14 @@ def test_teacher_caps_requests_and_keeps_a_complete_episode_at_the_storage_ceili
 
     out = tmp_path / "out"
     result = collect(Fixture(), _env(dataset), [item], out, TeacherOptions(tokenizer=tokenizer_dir))
-    assert caps == [TEACHER_MAX_TURN_TOKENS] * 3 + [10]
-    assert result["output_tokens"] == TEACHER_MAX_EPISODE_TOKENS == 12_288
+    assert caps == [turn] * 3 + [tail, 10]
+    assert result["output_tokens"] == TEACHER_MAX_EPISODE_TOKENS == 9_216
     (episode,) = read_jsonl(out / "teacher_episodes.jsonl")
     assert episode["status"] == ("accepted" if finish == "answer" else "incomplete")
     _, *saved = read_jsonl(out / "teacher_traces.jsonl")
     assert len(saved) == (1 if finish == "answer" else 0)
     if saved:
-        assert saved[0]["stats"]["completion_tokens"] == 12_288
+        assert saved[0]["stats"]["completion_tokens"] == episode_cap
 
 
 class _ConcurrentFixture:
@@ -514,3 +540,47 @@ def test_concurrent_fixture_has_same_funnel_as_serial_replay(tokenizer_dir, tmp_
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_a_passing_episode_with_a_bare_source_argument_is_kept_with_canonical_history(
+    dataset, tokenizer_dir, tmp_path
+):
+    (item,) = select_items(dataset, max_items=1)
+    script = get_family(item.family).reference(item.variant).render(item)
+    bare = {"id": "probe", "type": "function", "function": {"name": "run_python", "arguments": "print(1 + 1)"}}
+    replies = iter(
+        [
+            _reply(calls=[bare]),
+            _reply(calls=[_call("save", "write_file", path="solution.py", content=script)]),
+            _reply(calls=[_call("check", "run_solution")]),
+            _reply(content=canonical_message(item)),
+        ]
+    )
+
+    class Fixture:
+        live = False
+
+        def complete(self, **request):
+            return {**next(replies), "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
+
+    out = tmp_path / "out"
+    collect(Fixture(), _env(dataset), [item], out, TeacherOptions(tokenizer=tokenizer_dir))
+    (episode,) = read_jsonl(out / "teacher_episodes.jsonl")
+    assert episode["status"] == "accepted"
+    _, saved = read_jsonl(out / "teacher_traces.jsonl")
+    (call,) = next(m for m in saved["messages"] if m.get("tool_calls"))["tool_calls"]
+    assert json.loads(call["function"]["arguments"]) == {"code": "print(1 + 1)"}
+    assert saved["argument_repairs"] == [{"message": 2, "tool": "run_python", "original": "print(1 + 1)"}]
+
+
+def test_bare_string_parameter_matches_the_environment_rule_for_every_tool(dataset):
+    env = _env(dataset)
+    try:
+        for schema in env.get_tools_schema():
+            name = schema["function"]["name"]
+            required = [p for p in env.registry.get(name).parameters if p.required]
+            expected = required[0].name if len(required) == 1 and required[0].type == "string" else None
+            assert bare_string_parameter(schema) == expected, name
+        assert bare_string_parameter({"function": {"name": "run_python", "parameters": {}}}) is None
+    finally:
+        env.close()

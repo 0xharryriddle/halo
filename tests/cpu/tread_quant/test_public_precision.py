@@ -41,3 +41,12 @@ def test_return_algebra_digest_survives_a_one_ulp_expm1(monkeypatch, variant):
     expm1 = np.expm1
     monkeypatch.setattr(np, "expm1", lambda x: np.nextafter(expm1(x), np.inf))
     assert family.build(11, variant).public_digest() == before
+
+
+@pytest.mark.parametrize("variant", [TRAP, CLEAN_TWIN])
+def test_survivorship_digest_survives_a_one_ulp_price_path(monkeypatch, variant):
+    family = FAMILIES["survivorship"]
+    before = family.build(11, variant).public_digest()
+    cumprod = np.cumprod
+    monkeypatch.setattr(np, "cumprod", lambda *a, **k: np.nextafter(cumprod(*a, **k), np.inf))
+    assert family.build(11, variant).public_digest() == before

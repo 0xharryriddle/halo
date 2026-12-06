@@ -1,6 +1,7 @@
 """Generate SFT-ready Tread-Quant teacher trajectories; --help documents replay and billing."""
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Iterator
@@ -101,6 +102,12 @@ def _parser() -> argparse.ArgumentParser:
         "--tokenizer", type=Path, help=f"local {STUDENT_MODEL} tokenizer snapshot; defaults to HF cache"
     )
     parser.add_argument(
+        "--sandbox",
+        choices=("bubblewrap", "modal"),
+        default="bubblewrap",
+        help="tool sandbox for model output: bubblewrap (root only) or isolated Modal sandboxes",
+    )
+    parser.add_argument(
         "--trusted_local_replay",
         action="store_true",
         help="only with --replay, allow unconfined tools for replay code you trust",
@@ -117,17 +124,44 @@ def _tokenizer(path: Path | None) -> Path:
     return Path(cached).parent
 
 
+def _deployment(http: httpx.Client, base_url: str, secret: str, model: str) -> dict:
+    """The provider's model entry (creation stamp, quantization, regions, prices): the closest exposed revision."""
+    reply = http.get(
+        base_url.rstrip("/") + "/models", params={"verbose": "true"}, headers={"Authorization": f"Bearer {secret}"}
+    )
+    reply.raise_for_status()
+    entries = [m for m in reply.json().get("data", []) if m.get("id") == model]
+    if len(entries) != 1:
+        raise ValueError(f"The endpoint does not list exactly one {model!r}")
+    # `created` is re-stamped on every listing; the rest (quantization, regions, prices, limits) identifies the
+    # deployment, together with each response's system_fingerprint.
+    return {key: value for key, value in entries[0].items() if key != "created"}
+
+
 @contextmanager
-def _environment(manifest: Path, effort: str, *, trusted_local: bool) -> Iterator[TreadQuantEnvironment]:
-    # Do not inherit remote sandbox settings or permit host execution for live model output.
-    with closing(LocalSubprocessSandbox() if trusted_local else BubblewrapSandbox()) as sandbox:
-        yield TreadQuantEnvironment(
-            manifest=str(manifest),
-            sandbox=sandbox,
-            reasoning_effort=effort,
-            grader_backend="local" if trusted_local else "auto",
-            allow_unconfined_grader=trusted_local,
-        )
+def _environment(
+    manifest: Path, effort: str, *, trusted_local: bool, sandbox: str = "bubblewrap"
+) -> Iterator[TreadQuantEnvironment]:
+    # Do not inherit remote sandbox settings or permit host execution for live model output. Bubblewrap needs root;
+    # a non-root host runs model tools in isolated Modal sandboxes that the environment builds with the same pinned
+    # NumPy/pandas image as the evaluator, while grading stays in the confined local jail.
+    common = {
+        "manifest": str(manifest),
+        "reasoning_effort": effort,
+        # The gpt-oss eval contract the matched teacher screen passed under (eval_matrix.eval_env_kwargs).
+        "carry_reasoning": "current_turn",
+        "grader_backend": "local" if trusted_local else "auto",
+        "allow_unconfined_grader": trusted_local,
+    }
+    if sandbox == "modal" and not trusted_local:
+        env = TreadQuantEnvironment(sandbox_backend="modal", **common)
+        try:
+            yield env
+        finally:
+            env.close()
+        return
+    with closing(LocalSubprocessSandbox() if trusted_local else BubblewrapSandbox()) as executor:
+        yield TreadQuantEnvironment(sandbox=executor, **common)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -160,16 +194,24 @@ def main(argv: list[str] | None = None) -> int:
         if args.replay is not None:
             with (
                 closing(ReplayTransport(args.replay)) as transport,
-                _environment(args.manifest, args.reasoning_effort, trusted_local=args.trusted_local_replay) as env,
+                _environment(
+                    args.manifest, args.reasoning_effort, trusted_local=args.trusted_local_replay, sandbox=args.sandbox
+                ) as env,
             ):
                 collect(transport, env, items, args.out_dir, options)
         else:
             with (
                 httpx.Client(follow_redirects=False, trust_env=False, timeout=180.0) as http,
                 OpenAI(base_url=args.base_url, api_key=secret, max_retries=0, http_client=http) as sdk,
-                _environment(args.manifest, args.reasoning_effort, trusted_local=False) as env,
+                _environment(args.manifest, args.reasoning_effort, trusted_local=False, sandbox=args.sandbox) as env,
             ):
+                before = _deployment(http, args.base_url, secret, args.model)
                 collect(OpenAITransport(sdk), env, items, args.out_dir, options)
+                after = _deployment(http, args.base_url, secret, args.model)
+                record = {"schema": "tread-teacher-deployment/1", "before": before, "after": after}
+                (args.out_dir / "teacher_deployment.json").write_text(json.dumps(record, indent=2, sort_keys=True))
+                if before != after:
+                    raise ValueError("The hosted teacher deployment changed during collection; traces are not bound")
     except (ValueError, OSError, RuntimeError) as exc:
         message = str(exc)
         for value in (secret, os.environ.get(args.api_key_env, "")):

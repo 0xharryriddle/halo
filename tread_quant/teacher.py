@@ -13,9 +13,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from halo.environments.episodes.episode_keys import COMPLETED_KEY, SANDBOX_FAULT_INFRA, SANDBOX_FAULT_KEY
-from halo.environments.episodes.messages import EnvStep
+from halo.environments.episodes.messages import REASONING_KEYS, EnvStep
 from halo.environments.rollouts.episode_loop import TurnGeneration, step_context_from_generation
 from halo.environments.rollouts.eval_runner import serialize_trajectory
+from tread_quant.budgets import load_budget_preregistration
 from tread_quant.families import FAMILIES
 from tread_quant.halo_env import ITEM_ID_FIELD, VERDICT_KEY, TreadQuantEnvironment
 from tread_quant.items import TRAIN, Item
@@ -56,8 +57,10 @@ GPT_OSS_RENDER = TRACKS["ft-gpt-oss"]
 STUDENT_MODEL = GPT_OSS_RENDER.model
 GPT_OSS_CONTEXT_TOKENS = 131_072
 # Twice the largest student turn cap leaves room for the teacher to finish its reasoning and tool call.
-TEACHER_MAX_TURN_TOKENS = 4_096
-TEACHER_MAX_EPISODE_TOKENS = 12_288
+# The gpt-oss student's preregistered caps, so every collected trace fits the student (no paid drops at bundling).
+_STUDENT_BUDGET = load_budget_preregistration().families["gpt-oss"]
+TEACHER_MAX_TURN_TOKENS = _STUDENT_BUDGET.rollout_max_tokens
+TEACHER_MAX_EPISODE_TOKENS = _STUDENT_BUDGET.rollout_max_episode_tokens
 MAX_ATTEMPTS = 4
 MAX_CONCURRENCY = 8
 
@@ -155,6 +158,7 @@ class _Episode:
     attempt: int = 1
     usage: RequestUsage = field(default_factory=RequestUsage)
     raw_reasoning: list[dict[str, Any]] = field(default_factory=list)
+    responses: list[dict[str, Any]] = field(default_factory=list)
     missing_reasoning: bool = False
 
 
@@ -233,6 +237,8 @@ class _Meter:
     def _turn(self, episode: _Episode, reply: dict[str, Any]) -> TurnGeneration:
         turn, raw = assistant_turn(reply, reply["usage"]["completion_tokens"])
         episode.raw_reasoning.append(raw)
+        # Provider identity of this exact response, for release provenance (D-051).
+        episode.responses.append({key: reply.get(key) for key in ("id", "model", "system_fingerprint")})
         if not turn.reasoning:
             episode.missing_reasoning = True
             with self.spend.condition:
@@ -242,14 +248,84 @@ class _Meter:
         return turn
 
 
+def bare_string_parameter(tool: dict) -> str | None:
+    """The one required string parameter of an OpenAI tool schema, if that is its only required parameter.
+
+    Same rule as ``TreadQuantEnvironment._coerce_tool_calls``, which repairs execution; this repairs training history.
+    """
+    function = tool.get("function", tool)
+    parameters = function.get("parameters") or {}
+    required = parameters.get("required") or []
+    properties = parameters.get("properties") or {}
+    if len(required) == 1 and (properties.get(required[0]) or {}).get("type") == "string":
+        return required[0]
+    return None
+
+
+def _repair_bare_arguments(messages: list[dict], tools: list[dict]) -> list[dict]:
+    """Rewrite bare-string arguments the environment executed as ``{param: raw}``; return the originals."""
+    single = {tool.get("function", tool)["name"]: name for tool in tools if (name := bare_string_parameter(tool))}
+    repairs = []
+    for index, message in enumerate(messages):
+        for call in message.get("tool_calls") or []:
+            function = call.get("function", call)
+            raw, name = function.get("arguments"), function.get("name")
+            if isinstance(raw, str) and raw.strip() and not raw.lstrip().startswith("{") and name in single:
+                function["arguments"] = json.dumps({single[name]: raw}, ensure_ascii=False)
+                repairs.append({"message": index, "tool": name, "original": raw})
+    return repairs
+
+
+_NUDGES = frozenset(
+    getattr(TreadQuantEnvironment, name)
+    for name in (
+        "LENGTH_CUTOFF_NUDGE",
+        "LENGTH_CUTOFF_IN_CALL_NUDGE",
+        "LENGTH_CUTOFF_IN_CALL_NUDGE_NO_REASONING",
+        "EMPTY_TURN_NUDGE",
+        "EMPTY_TURN_NUDGE_NO_REASONING",
+    )
+)
+
+
+def _drop_empty_turns(trajectory, messages: list[dict]) -> list[int] | None:
+    """Remove each untrainable assistant turn (no call, no answer: nothing reached the environment) together with the
+    environment's nudge that follows it, so a recovered win trains only on effectual turns, as RL masks them. Returns
+    the removed assistant indices, or None if an untrainable turn is not such a pair."""
+    if len(messages) != len(trajectory.messages):
+        return None
+    drop = []
+    for index, message in enumerate(trajectory.messages):
+        if message.role != "assistant" or not message.untrainable:
+            continue
+        following = messages[index + 1] if index + 1 < len(messages) else None
+        if messages[index].get("tool_calls") or (messages[index].get("content") or "").strip():
+            return None
+        if following is None or following.get("role") != "user" or following.get("content") not in _NUDGES:
+            return None
+        drop.append(index)
+    for index in reversed(drop):
+        del messages[index : index + 2]
+    return drop
+
+
 def _renderable_episode(episode: _Episode, tools: list[dict], renderer: TraceRenderer) -> tuple[str, dict | None]:
     trajectory = episode.step.trajectory
-    if episode.missing_reasoning:
-        return "missing_reasoning", None
-    if any(m.untrainable for m in trajectory.messages if m.role == "assistant"):
-        return "untrainable_turn", None
     record = serialize_trajectory(trajectory, include_reasoning=True)
     messages = record["messages"]
+    dropped = _drop_empty_turns(trajectory, messages)
+    if dropped is None:
+        return "untrainable_turn", None
+    if dropped:
+        record["dropped_empty_turns"] = dropped
+    # A tool-call turn without analysis means the provider dropped reasoning; a final answer may carry none.
+    if any(
+        m.get("tool_calls") and not any(str(m.get(k) or "").strip() for k in (*REASONING_KEYS, "reasoning"))
+        for m in messages
+    ):
+        return "missing_reasoning", None
+    if repairs := _repair_bare_arguments(messages, tools):
+        record["argument_repairs"] = repairs
     verdict = record["info"][VERDICT_KEY]
     script = written_solution(messages)
     if script is None or script_digest(script) != verdict.get("solution"):
@@ -306,6 +382,7 @@ def _episode_log(episode: _Episode, status: str) -> dict[str, Any]:
         "status": status,
         "turns": len(episode.raw_reasoning),
         "raw_reasoning": episode.raw_reasoning,
+        "responses": episode.responses,
         "api_errors": episode.usage.api_errors,
         "api_retries": episode.usage.api_retries,
         "input_tokens": episode.usage.input_tokens,
@@ -335,8 +412,11 @@ def collect(
             validate_client(transport, secret, options.base_url)
         if transport.live and not (env.sandbox.isolated and env.grader.confined):
             raise ValueError("Live teacher collection requires an isolated tool sandbox and confined grader")
-        if env.max_turns != TreadQuantEnvironment.DEFAULT_MAX_TURNS or env.carry_reasoning:
-            raise ValueError("Teacher requires the standard turn cap and an observation without carried reasoning")
+        if env.max_turns != TreadQuantEnvironment.DEFAULT_MAX_TURNS or env.carry_reasoning not in (
+            False,
+            "current_turn",
+        ):
+            raise ValueError("Teacher requires the standard turn cap and at most the current turn's carried reasoning")
         if contains_secret([options.model, options.base_url], secret):
             raise ValueError("Credential detected in model or endpoint; supply it only through the API key env")
         if not items or len({item.item_id for item in items}) != len(items):

@@ -1,5 +1,5 @@
-"""Preview Modal eval, training, checkpoint export, fit/export smoke checks or weight staging; --execute requires
-pricing and a gross USD cap.
+"""Preview Modal eval, gpt-oss replay generation, training, checkpoint export, fit/export smoke checks or weight
+staging; --execute requires pricing and a gross USD cap.
 Use Modal Image Builder 2025.06+ and existing volumes. Authenticate locally with the Modal CLI or SDK.
 Eval uses its container identity for grading sandboxes and a named VLLM_API_KEY secret for the engine.
 Optional private Hub access uses a separate HF_TOKEN secret.
@@ -27,6 +27,7 @@ from scripts.tread.eval_matrix import (
     HARMONY_TOOL_PLUGIN_RELATIVE,
     ROOT,
     SEEDS,
+    SERVED_MODEL,
     VLLM_IMAGE,
     WORKSPACE,
     build_eval_contract,
@@ -53,10 +54,12 @@ from tread_quant.general.items import DEFAULT_SEED, EVAL_SETTINGS, MAX_TURNS, pa
 GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
 SMOKE_KINDS = ("smoke-weights", "smoke-golden")
-SERVING_KINDS = ("eval", "smoke-golden")
+SERVING_KINDS = ("eval", "replay", "smoke-golden")
 CPU_KINDS = ("export", "convert-bf16")
-KINDS = ("stage-weights", "eval", *CPU_KINDS, *SMOKE_KINDS, *TRAIN_SCRIPTS)
+KINDS = ("stage-weights", "eval", "replay", *CPU_KINDS, *SMOKE_KINDS, *TRAIN_SCRIPTS)
 EXPORT_TRACKS = {"ft-gpt-oss": "openai/gpt-oss-20b", "ft-hf": "Qwen/Qwen3-4B-Instruct-2507"}
+REPLAY_BASE = EXPORT_TRACKS["ft-gpt-oss"]
+REPLAY_FILE = "oss-replay.jsonl"
 CACHE = "/hf-cache"
 HUB_CACHE = f"{CACHE}/hub"
 OUTPUTS = "/outputs"
@@ -88,6 +91,14 @@ def _on_volume(value: str | None) -> bool:
     return path.is_relative_to(OUTPUTS) and ".." not in path.parts
 
 
+def _base_snapshot(base: str) -> str:
+    return f"{HUB_CACHE}/models--{base.replace('/', '--')}/snapshots/{BASE_REVISIONS[base]}"
+
+
+def _replay_server() -> list[str]:
+    return build_vllm_command(REPLAY_BASE, "gpt-oss", port=8000, host="0.0.0.0", **_served(REPLAY_BASE, False))
+
+
 def _golden_server(model: str, family: str) -> list[str]:
     # Served under the export path itself: the golden check requires /models to name the tested directory.
     return build_vllm_command(model, family, port=8000, host="0.0.0.0", served_name=model, plugin=HARMONY_TOOL_PLUGIN)
@@ -116,6 +127,7 @@ def build_spec(
     general: bool = False,
     max_workers: int = DEFAULT_EVAL_WORKERS,
     keep_reasoning: bool = False,
+    rows_per_source: int | None = None,
     timeout: int = 14400,
     startup_timeout: int = 900,
     hf_secret: str | None = None,
@@ -174,7 +186,7 @@ def build_spec(
     }
     if kind == "convert-bf16":
         base = EXPORT_TRACKS["ft-gpt-oss"]
-        source = f"{HUB_CACHE}/models--{base.replace('/', '--')}/snapshots/{BASE_REVISIONS[base]}"
+        source = _base_snapshot(base)
         out = str(output / "model")
         job["env"]["HF_HUB_OFFLINE"] = "1"
         convert = ("python", "-m", "scripts.tread.convert_gpt_oss_bf16")
@@ -221,6 +233,21 @@ def build_spec(
             model=export,
             family=TRACK_FAMILIES[track],
             weights=weights,
+        )
+        return job
+    if kind == "replay":
+        if gpus != 1 or hf_secret or not vllm_secret or not rows_per_source or rows_per_source < 1:
+            raise ValueError("replay needs one GPU, --vllm-secret, a positive --rows-per-source and no Hub secret")
+        job.update(
+            server_image=VLLM_IMAGE,
+            server_argv=_replay_server(),
+            server_env={"HF_HOME": CACHE, "VLLM_SERVER_DEV_MODE": "0"},
+            startup_timeout=startup_timeout,
+            hf_secret=None,
+            vllm_secret=vllm_secret,
+            model=REPLAY_BASE,
+            family="gpt-oss",
+            rows_per_source=rows_per_source,
         )
         return job
     if kind != "eval":
@@ -443,6 +470,29 @@ def _run_golden(job: dict, endpoint: str, output: Path) -> None:
     )
 
 
+def _run_replay(job: dict, endpoint: str, output: Path) -> None:
+    """Regenerate gpt-oss SFT replay replies from the served pinned base; sources come from their pinned Hub revisions."""
+    from huggingface_hub import snapshot_download  # noqa: PLC0415 - heavy; only this route needs it
+
+    for source in json.loads((Path(job["cwd"]) / "tread_quant/replay_sources.json").read_text())["sources"]:
+        snapshot_download(
+            source["hub_id"],
+            repo_type="dataset",
+            revision=source["revision"],
+            allow_patterns=source["files"],
+            token=False,
+        )  # into the volume cache, where replay reads them offline
+    # replay.py takes a non-loopback endpoint only as a metered hosted one. The tunnel is our own GPU, already capped by the
+    # launch admission, so the meter prices tokens at zero; it still enforces the per-request token bounds.
+    argv = [
+        *("python", "-m", "tread_quant.replay", "--track", "ft-gpt-oss", "--mode", "generate"),
+        *("--tokenizer", _base_snapshot(job["model"]), "--rows-per-source", str(job["rows_per_source"])),
+        *("--base-url", endpoint + "/v1", "--model", SERVED_MODEL, "--api-key-env", "VLLM_API_KEY"),
+        *("--max-usd", "1", "--price-in-per-m", "0", "--price-out-per-m", "0", "--out", str(output / REPLAY_FILE)),
+    ]
+    subprocess.run(argv, check=True)
+
+
 def _spend_admission(
     job: dict,
     *,
@@ -483,7 +533,8 @@ def _spend_admission(
                 "server": Allocation(gpu, devices, timeout + startup),
                 "evaluator": Allocation("CPU", 1, timeout),
             }
-            scopes[primary].add("eval-sandboxes")
+            if kind != "replay":
+                scopes[primary].add("eval-sandboxes")
         else:
             allocations = {"trainer": Allocation(gpu, devices, timeout)}
             if set(job["secret_names"]) - {job.get("hf_secret")}:
@@ -528,6 +579,9 @@ def run_modal(
     serves = job["kind"] in SERVING_KINDS
     if job["kind"] == "eval":
         eval_launch_binding(job)
+    elif job["kind"] == "replay":
+        if job["server_argv"] != _replay_server():
+            raise ValueError("Modal server command differs from the pinned gpt-oss serving recipe")
     elif serves and job["server_argv"] != _golden_server(job["model"], job["family"]):
         raise ValueError("Modal server command differs from the tested export")
     job = {**job, "spend_admission": admission}
@@ -605,7 +659,9 @@ def run_modal(
                     subprocess.run(spec["argv"], check=True)
                 else:
                     runner = (
-                        _run_golden
+                        _run_replay
+                        if spec["kind"] == "replay"
+                        else _run_golden
                         if spec["kind"] == "smoke-golden"
                         else _run_general
                         if spec.get("panel") == "general"
@@ -680,12 +736,15 @@ def main() -> None:
     parser.add_argument("--prompt", help="Optional methodology prompt in the checkout or on the outputs volume")
     parser.add_argument("--split", choices=("dev", "final"), default="dev", help="Eval split")
     parser.add_argument("--max-workers", type=int, default=DEFAULT_EVAL_WORKERS, help="Concurrent eval episodes")
+    parser.add_argument("--rows-per-source", type=int, help="replay: licensed replay rows to generate per source")
     parser.add_argument("--keep-reasoning", action="store_true", help="Keep reasoning in saved eval trajectories")
     parser.add_argument("--general", action="store_true", help="Eval: score the general retention dev panel")
     parser.add_argument("--cache-volume", default="tread-hf-cache", help="Modal volume for the HF cache")
     parser.add_argument("--output-volume", default="tread-runs", help="Modal volume for run outputs")
     parser.add_argument("--hf-secret", help="Optional Modal secret holding HF_TOKEN")
-    parser.add_argument("--vllm-secret", help="Eval Modal secret holding VLLM_API_KEY for the engine and its client")
+    parser.add_argument(
+        "--vllm-secret", help="Eval/replay Modal secret holding VLLM_API_KEY for the engine and its client"
+    )
     parser.add_argument("--workspace", help="Approved Modal workspace for the current SDK credentials")
     parser.add_argument("--hub-account", help="Approved HF account for the optional private Hub access")
     add_spend_args(parser)
