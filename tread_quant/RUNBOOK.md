@@ -135,6 +135,13 @@ After `weights` releases the GPU, start one matching stage-3 vLLM service on it,
 HF_HUB_OFFLINE=1 python -m scripts.tread.fit_export_smoke golden --weights "$SMOKE_WEIGHTS" --base-url "$SMOKE_URL" --out "$SMOKE_RECEIPT"
 ```
 
+On Modal, `modal_app smoke-weights` runs `weights` on one GPU against the fit and export on `/outputs`, and `smoke-golden` serves the export from its own path in a vLLM sandbox and grades through Modal sandboxes (`--sandbox modal`; in-container bubblewrap flakes under gVisor, D-084). Pass the fit's real step count to `--steps` (D-089: 11, not 20). Each needs its own pricing record and a new `--output-name`; the receipts are `weights.json` and `golden.json` below `/outputs/<output-name>`.
+
+```bash
+python -m scripts.tread.modal_app smoke-weights --gpu H100 --track ft-hf --run /outputs/qwen-sft-2/training --steps 11 --export /outputs/qwen-sft-export/model --commit "$COMMIT" --output-name qwen-smoke-weights --workspace "$MODAL_WORKSPACE" --pricing "$MODAL_SMOKE_WEIGHTS_PRICING" --max-usd "$MODAL_SMOKE_USD" --timeout 1800 --execute
+python -m scripts.tread.modal_app smoke-golden --gpu H100 --track ft-hf --export /outputs/qwen-sft-export/model --weights /outputs/qwen-smoke-weights/weights.json --commit "$COMMIT" --output-name qwen-smoke-golden --vllm-secret tread-vllm --workspace "$MODAL_WORKSPACE" --pricing "$MODAL_SMOKE_GOLDEN_PRICING" --max-usd "$MODAL_SMOKE_USD" --timeout 1200 --startup-timeout 900 --execute
+```
+
 ```bash
 python scripts/training/sft.py tread_quant/configs/sft-gpt-oss-20b-lora.yaml --model_revision="$OSS_REV" --attn_implementation=flash_attention_4 --output_dir="$HALO_SCRATCH/oss-sft" --report_to=none --push_to_hub=false
 python scripts/training/sft.py tread_quant/configs/sft-qwen3-4b-lora.yaml --model_revision="$QWEN_REV" --output_dir="$HALO_SCRATCH/qwen-sft" --report_to=none --push_to_hub=false

@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 import httpx
 import torch
@@ -25,7 +26,7 @@ from halo.configs.grpo_environmental import AsyncRolloutConfig
 from halo.configs.script_arguments import ModelArguments
 from halo.distributed.parallelism_config import ParallelismConfig
 from halo.environments.rollouts.eval_runner import run_episode, serialize_trajectory
-from halo.inference.endpoints import LOCAL_SERVER_API_KEY
+from halo.inference.endpoints import resolve_local_server_api_key
 from halo.model_loading.parallel.loader import load_distributed_model
 from halo.model_loading.parallel.peft_setup import build_peft_config, split_expert_lora_targets
 from halo.models.attention.gpt_oss_sinks import neutralized_sink_floor
@@ -196,7 +197,24 @@ def _fit_checks(args, receipt):
     receipt["export_files_sha256"] = _export_hashes(export)
 
 
-async def _golden(weights, base_url, trajectory_path):
+def _server_url(value, sandbox):
+    if sandbox == "bubblewrap":
+        return local_base_url(value)
+    url = urlsplit(value)
+    if (
+        url.scheme != "https"
+        or not (url.hostname or "").endswith(".modal.host")
+        or url.username is not None
+        or url.password is not None
+        or url.path.rstrip("/") != "/v1"
+        or url.query
+        or url.fragment
+    ):
+        raise ValueError("--base-url must be a credential-free https Modal tunnel /v1 endpoint")
+    return value.rstrip("/")
+
+
+async def _golden(weights, base_url, trajectory_path, sandbox):
     if weights["verdict"] != "pass":
         raise ValueError("golden requires a passing weights receipt")
     export = Path(weights["export"]).resolve(strict=True)
@@ -212,8 +230,8 @@ async def _golden(weights, base_url, trajectory_path):
     if family == "gpt-oss":
         body["stop_token_ids"] = [HARMONY_CALL_TOKEN_ID]
     async with AsyncOpenAI(
-        base_url=local_base_url(base_url),
-        api_key=LOCAL_SERVER_API_KEY,
+        base_url=_server_url(base_url, sandbox),
+        api_key=resolve_local_server_api_key(),
         max_retries=0,
         http_client=httpx.AsyncClient(trust_env=False, follow_redirects=False),
     ) as client:
@@ -223,8 +241,9 @@ async def _golden(weights, base_url, trajectory_path):
         with TemporaryDirectory() as directory:
             manifest = Path(directory) / "golden.manifest.jsonl"
             write_jsonl(manifest, [item.record()])
-            options = eval_env_kwargs(family, manifest, "bubblewrap")
-            with closing(TreadQuantEnvironment(**options, grader_backend="bwrap")) as env:
+            options = eval_env_kwargs(family, manifest, sandbox)
+            options.setdefault("grader_backend", "bwrap")
+            with closing(TreadQuantEnvironment(**options)) as env:
                 trajectory = await run_episode(
                     env, item.prompt, {ITEM_ID_FIELD: item.item_id}, client, rollout=rollout, extra_body=body
                 )
@@ -264,7 +283,13 @@ def main(argv=None):
     weights.add_argument("--export", type=Path, required=True, help="standalone exported model directory")
     golden = commands.add_parser("golden", help="grade the same export after its local server takes over the GPU")
     golden.add_argument("--weights", type=Path, required=True, help="passing weights receipt")
-    golden.add_argument("--base-url", required=True, help="local vLLM /v1 URL, with the export as its served name")
+    golden.add_argument("--base-url", required=True, help="vLLM /v1 URL, with the export as its served name")
+    golden.add_argument(
+        "--sandbox",
+        choices=("bubblewrap", "modal"),
+        default="bubblewrap",
+        help="bubblewrap: loopback server and in-container jail; modal: https modal.host tunnel and Modal sandboxes",
+    )
     for sub in (weights, golden):
         sub.add_argument("--out", type=Path, required=True, help="new JSON receipt outside the checkout")
     args = parser.parse_args(argv)
@@ -296,7 +321,7 @@ def main(argv=None):
                 weights=str(args.weights.resolve()),
                 weights_sha256=file_sha256(args.weights),
             )
-            receipt["golden"] = asyncio.run(_golden(measured, args.base_url, trajectory))
+            receipt["golden"] = asyncio.run(_golden(measured, args.base_url, trajectory, args.sandbox))
             if receipt["golden"]["pass"]:
                 receipt["verdict"] = "pass"
     except (OSError, KeyError, ValueError, RuntimeError, APIError, httpx.HTTPError) as exc:
