@@ -14,7 +14,7 @@ import numpy as np
 
 from tread_quant.accounting import norm_sf
 from tread_quant.contract import CANNOT_COMPUTE, NOT_SIGNIFICANT, NUMBER, SIGNIFICANT, STRING
-from tread_quant.families.base import Family, Script, trading_days
+from tread_quant.families.base import PUBLIC_DECIMALS, Family, Script, public_float, trading_days
 from tread_quant.items import CLEAN_TWIN, TRAIN, TRAP, Item, OutputSpec, Truth
 
 TRIALS_FILE = "data/trials.csv"
@@ -129,7 +129,7 @@ def _trial_file(seed: int, variant: str) -> str:
     wrong_trial_count = trial_count + trial_count // 2
     lower_threshold, upper_threshold = ALPHA - PROBABILITY_MARGIN, ALPHA + PROBABILITY_MARGIN
     for _ in range(4096):
-        null_returns = rng.normal(0.0, daily_deviations, size=(day_count, trial_count))
+        null_returns = np.round(rng.normal(0.0, daily_deviations, size=(day_count, trial_count)), PUBLIC_DECIMALS)
         ranked_null_scores = np.sort(_z_scores(null_returns, daily_deviations))
         null_p_value = norm_sf(float(ranked_null_scores[-1]))
         if not (null_p_value < lower_threshold and trial_count * null_p_value > upper_threshold):
@@ -140,6 +140,7 @@ def _trial_file(seed: int, variant: str) -> str:
         # Keep the trial roster and noise fixed; only the selected trial has a nonzero population mean.
         edge_returns = null_returns.copy()
         edge_returns[:, edge_index] += EDGE_STANDARD_ERRORS * daily_deviations[edge_index] / math.sqrt(day_count)
+        edge_returns = np.round(edge_returns, PUBLIC_DECIMALS)
         edge_scores = _z_scores(edge_returns, daily_deviations)
         edge_score = float(edge_scores[edge_index])
         largest_other_magnitude = np.abs(np.delete(edge_scores, edge_index)).max()
@@ -158,7 +159,8 @@ def _trial_file(seed: int, variant: str) -> str:
         for column, trial in enumerate(trials):
             deviation = float(daily_deviations[column])
             writer.writerows(
-                (trial, day, value, deviation) for day, value in zip(days, returns[:, column].tolist(), strict=True)
+                (trial, day, public_float(value), deviation)
+                for day, value in zip(days, returns[:, column].tolist(), strict=True)
             )
         return text.getvalue()
     raise RuntimeError(f"no-edge: no admissible paired trial data for seed {seed}")

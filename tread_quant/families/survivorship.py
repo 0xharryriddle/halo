@@ -21,12 +21,14 @@ from tread_quant.families.base import (
     IMPORTS,
     PORTFOLIO_REPORT,
     PRICE_FORMAT,
+    PUBLIC_DECIMALS,
     PortfolioFamily,
     Script,
     World,
     accounting_text,
     deliverable,
     final_answer,
+    public_float,
     symbols,
     trading_days,
     wide_csv,
@@ -275,7 +277,7 @@ class Survivorship(PortfolioFamily):
         if listing.delisted is None:
             return None
         last = float(world.prices[listing.delisted - 1, world.names.index(name)])
-        return listing.terminal / last - 1.0
+        return round(listing.terminal / last - 1.0, PUBLIC_DECIMALS)
 
     def asset_returns(self, world: World) -> np.ndarray:
         returns = accounting.simple_returns(world.prices)
@@ -306,7 +308,7 @@ class Survivorship(PortfolioFamily):
                     "listed": world.days[listing.listed],
                     "announced": world.days[listing.disclosure],
                     "delisted": world.days[listing.delisted] if listing.delisted is not None else "",
-                    "delist_return": repr(ret) if ret is not None else "",
+                    "delist_return": public_float(ret) if ret is not None else "",
                 }
             )
         alive = [n for n, p in zip(world.names, world.prices[-1], strict=True) if np.isfinite(p)]

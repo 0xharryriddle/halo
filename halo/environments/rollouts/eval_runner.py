@@ -106,6 +106,7 @@ def write_trajectories_jsonl(path: str, meta: dict[str, Any], results: list[dict
                     "reward": s.get("reward"),
                     "success": s.get("success"),
                     GENERATION_ERROR_KEY: s.get(GENERATION_ERROR_KEY),
+                    "error": s.get("error"),
                     "stats": s.get("stats"),
                 }
                 traj = s.get("trajectory")

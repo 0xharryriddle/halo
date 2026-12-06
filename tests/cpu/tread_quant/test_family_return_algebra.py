@@ -77,7 +77,7 @@ def test_log_and_simple_inputs_encode_the_same_strategy_and_metrics(seed: int) -
     simple_dates, simple_returns = _read_returns(simple_item, "data/simple_returns.csv", "simple_return")
     assert log_dates == simple_dates
     converted_returns = [math.exp(log_return) - 1.0 for log_return in log_returns]
-    assert simple_returns == pytest.approx(converted_returns, rel=0.0, abs=1e-14)
+    assert simple_returns == pytest.approx(converted_returns, rel=0.0, abs=1e-10)  # the published decimals
     for item, returns in ((log_item, converted_returns), (simple_item, simple_returns)):
         expected = pytest.approx(_simple_metrics(returns), rel=1e-12, abs=1e-12)
         assert item.truth.results == expected
