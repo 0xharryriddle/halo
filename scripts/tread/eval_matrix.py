@@ -44,7 +44,12 @@ HARMONY_DATE = "2026-12-03"
 _HARMONY_DATE_EXPRESSION = 'strftime_now("%Y-%m-%d")'
 METHODOLOGY_FILE = Path("tread_quant/prompts/methodology.txt")
 METHODOLOGY_SHA256 = "0561c5b496991c940b058c0a687693a13941682778e97b29fb1e83b30c7e97c4"
-HARMONY_TOOL_PLUGIN = Path("/opt/gpt_oss_text_tool_parser.py")
+# The text tool parser is served from the pinned checkout, never from the copy baked into the public vLLM image
+# (``/opt/gpt_oss_text_tool_parser.py``), so a judge's rerun runs the parser this commit reviewed. Containers that
+# do not already hold the checkout (the Modal engine sandbox, the compose server) receive the file at the
+# ``HARMONY_TOOL_PLUGIN`` path; a local engine reads it from its own checkout.
+HARMONY_TOOL_PLUGIN_RELATIVE = Path("docker/vllm/plugins/gpt_oss_text_tool_parser.py")
+HARMONY_TOOL_PLUGIN = WORKSPACE / HARMONY_TOOL_PLUGIN_RELATIVE
 HARMONY_REASONING_PLUGIN = Path("/opt/gpt_oss_reasoning_parser.py")
 HALO_VLLM_SOURCE_CHECK = Path("/opt/halo/patch_vllm_source.py")
 HALO_VLLM_REQUIRED = (
@@ -102,7 +107,8 @@ def require_halo_vllm(executable: str, env: dict[str, str]) -> None:
     """Check the actual vLLM console script's Python installation before it can load a model."""
     launcher = shutil.which(executable, path=env.get("PATH", os.defpath))
     if launcher is None or not all(
-        path.is_file() for path in (HALO_VLLM_SOURCE_CHECK, HARMONY_TOOL_PLUGIN, HARMONY_REASONING_PLUGIN)
+        path.is_file()
+        for path in (HALO_VLLM_SOURCE_CHECK, ROOT / HARMONY_TOOL_PLUGIN_RELATIVE, HARMONY_REASONING_PLUGIN)
     ):
         raise RuntimeError(HALO_VLLM_REQUIRED)
     try:
@@ -141,8 +147,17 @@ def harmony_template_for_date(template: str, date: str) -> str:
 
 
 def build_vllm_command(
-    model: str, family: str, *, port: int, host: str, tp: int = 1, root: Path = ROOT, served_name: str = SERVED_MODEL
+    model: str,
+    family: str,
+    *,
+    port: int,
+    host: str,
+    tp: int = 1,
+    root: Path = ROOT,
+    served_name: str = SERVED_MODEL,
+    plugin: Path | None = None,
 ) -> list[str]:
+    """``plugin`` is where the serving process finds the text tool parser; default, the checkout at ``root``."""
     if family not in FAMILIES:
         raise ValueError(f"unknown model family: {family}")
     template = None
@@ -173,7 +188,7 @@ def build_vllm_command(
                 "--chat-template",
                 template,
                 "--tool-parser-plugin",
-                str(HARMONY_TOOL_PLUGIN),
+                str(plugin or root / HARMONY_TOOL_PLUGIN_RELATIVE),
                 "--reasoning-parser-plugin",
                 str(HARMONY_REASONING_PLUGIN),
                 "--reasoning-parser",

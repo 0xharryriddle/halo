@@ -555,13 +555,11 @@ def _eval_fixture(split, tmp_path):
 def eval_runtime(tmp_path, monkeypatch, engine):
     # This unprivileged CPU runner cannot use the trainer image's root-only agent jail. Use it for no claim about
     # confinement: both the workspace and oracle replay receive only trusted reference scripts from _eval_fixture.
-    verify, tool, reason = (tmp_path / name for name in ("verify.py", "tool.py", "reason.py"))
+    verify, reason = (tmp_path / name for name in ("verify.py", "reason.py"))
     verify.write_text('import sys\nassert sys.argv[1:] == ["--verify"]\n')
-    tool.touch()
     reason.touch()
     for name, path in (
         ("HALO_VLLM_SOURCE_CHECK", verify),
-        ("HARMONY_TOOL_PLUGIN", tool),
         ("HARMONY_REASONING_PLUGIN", reason),
     ):
         monkeypatch.setattr(eval_matrix, name, path)
@@ -575,7 +573,6 @@ os.environ.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFL
 if sys.argv[0].endswith("score_model.py"):
     from scripts.tread import eval_matrix
     eval_matrix.HALO_VLLM_SOURCE_CHECK = Path({str(verify)!r})
-    eval_matrix.HARMONY_TOOL_PLUGIN = Path({str(tool)!r})
     eval_matrix.HARMONY_REASONING_PLUGIN = Path({str(reason)!r})
 if "scripts/environments/inference/eval_env.py" in sys.argv:
     from halo.environments.sandbox import factory

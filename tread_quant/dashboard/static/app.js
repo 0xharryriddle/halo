@@ -426,6 +426,11 @@ function evaluation(data) {
   if (rows.length) table(section, "Trap and twin pass rates, valid counts (n), and infrastructure-invalid counts",
     ["Family", "Arm", "Seed", ["Trap pass", 1], ["Trap n", 1], ["Trap invalid", 1], ["Twin pass", 1], ["Twin n", 1], ["Twin invalid", 1]], rows);
   else section.append(el("p", "No evaluation cells saved.", "muted"));
+  if (data.funnel?.length) table(section, "Diagnostic funnel per arm, all seeds: episodes by how they ended, then the oracle tiers of valid completed ones. Length cutoff overlaps the others; leak rate is witnessed look-ahead over numeric pass",
+    ["Arm", ["Total", 1], ["Invalid", 1], ["Output budget", 1], ["Max turns", 1], ["Unparsed tool call", 1], ["Valid completed", 1], ["Length cutoff", 1],
+      ["Contract pass", 1], ["Numeric pass", 1], ["Research correct", 1], ["Leak rate", 1]],
+    data.funnel.map(f => [f.arm, f.total, f.infra_invalid, f.output_budget, f.max_turns, f.unparsed_tool_call, f.valid_completed, f.length_cutoff,
+      f.contract_pass, f.numeric_pass, f.research_correct, percent(f.leak_rate)]));
   if (data.paired.length) pairedPlot(section, data.paired);
   else section.append(el("p", "Paired differences: Not available", "muted"));
 }

@@ -23,6 +23,8 @@ from scripts.tread.eval_matrix import (
     EVAL_SCRIPT,
     EXTRA_BODY_VARIABLE,
     FAMILIES,
+    HARMONY_TOOL_PLUGIN,
+    HARMONY_TOOL_PLUGIN_RELATIVE,
     ROOT,
     SEEDS,
     VLLM_IMAGE,
@@ -88,7 +90,7 @@ def _on_volume(value: str | None) -> bool:
 
 def _golden_server(model: str, family: str) -> list[str]:
     # Served under the export path itself: the golden check requires /models to name the tested directory.
-    return build_vllm_command(model, family, port=8000, host="0.0.0.0", served_name=model)
+    return build_vllm_command(model, family, port=8000, host="0.0.0.0", served_name=model, plugin=HARMONY_TOOL_PLUGIN)
 
 
 def build_spec(
@@ -306,7 +308,8 @@ def _prepare_remote_output(job: dict, snapshot: str) -> Path:
 
 def _served(model: str, general: bool) -> dict:
     # General arms serve under the checkpoint name itself so the trajectory names the arm the gate compares.
-    return {"served_name": model} if general else {}
+    # The engine sandbox holds no checkout, so the staged parser is copied to HARMONY_TOOL_PLUGIN where the engine sandbox is created.
+    return {"plugin": HARMONY_TOOL_PLUGIN, **({"served_name": model} if general else {})}
 
 
 def eval_launch_binding(job: dict) -> dict:
@@ -617,7 +620,14 @@ def run_modal(
             if not serves:
                 execute.remote(job, snapshot)
                 return
-            engine_image = modal.Image.from_registry(job["server_image"]).entrypoint([]).env(job["server_env"])
+            engine_image = (
+                modal.Image.from_registry(job["server_image"])
+                .entrypoint([])
+                .env(job["server_env"])
+                .add_local_file(
+                    Path(stage) / HARMONY_TOOL_PLUGIN_RELATIVE, str(HARMONY_TOOL_PLUGIN), copy=True
+                )  # the reviewed parser, not the one baked into the public image
+            )
             server = modal.Sandbox.create(
                 "bash",
                 "-c",

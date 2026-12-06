@@ -10,6 +10,7 @@ from pathlib import Path
 
 from scripts.tread.eval_matrix import METHODOLOGY_SHA256, RECEIPT_FILE, SEEDS
 from scripts.tread.score_model import BASE_TRACKS, TRACKS
+from tread_quant.evalsum import FUNNEL_COUNTS
 
 _CHECKPOINT = re.compile(r"checkpoint-([0-9]+)")
 _COMPLETION_SET = re.compile(r"completions_([0-9]+)(_eval)?")
@@ -53,7 +54,7 @@ _LEGACY_EVAL_SCHEMA = {
         }
     ],
 }
-_EVAL_SCHEMA = _LEGACY_EVAL_SCHEMA | {
+_END_REASONS_EVAL_SCHEMA = _LEGACY_EVAL_SCHEMA | {
     "end_reasons": [
         {
             "arm": str,
@@ -64,6 +65,9 @@ _EVAL_SCHEMA = _LEGACY_EVAL_SCHEMA | {
             "invalid_or_error": int,
         }
     ],
+}
+_EVAL_SCHEMA = _END_REASONS_EVAL_SCHEMA | {
+    "funnel": [{"arm": str, **dict.fromkeys(FUNNEL_COUNTS, int), "leak_rate": (float, None)}]
 }
 _TEACHER_SCHEMA = {
     "schema": str,
@@ -346,7 +350,11 @@ def _read_evaluation(root, notices):
             notices.append("Cannot verify the registered final design without the project's ruamel.yaml dependency.")
             primary = {"decision": "invalid"}
     summary = _validated_summary(
-        summary, "eval_summary.json", "tread-eval-summary/1", (_EVAL_SCHEMA, _LEGACY_EVAL_SCHEMA), notices
+        summary,
+        "eval_summary.json",
+        "tread-eval-summary/1",
+        (_EVAL_SCHEMA, _END_REASONS_EVAL_SCHEMA, _LEGACY_EVAL_SCHEMA),
+        notices,
     )
     if summary is not None:
         del summary["schema"]

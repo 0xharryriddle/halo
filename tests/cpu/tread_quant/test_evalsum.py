@@ -86,6 +86,7 @@ def test_summary_cells_use_sampling_seeds_and_exclude_infra(panel):
         "cells",
         "paired",
         "end_reasons",
+        "funnel",
     }
     assert result["schema"] == "tread-eval-summary/1"
     assert result["seeds"] == [0, 1]
@@ -116,6 +117,51 @@ def test_summary_cells_use_sampling_seeds_and_exclude_infra(panel):
     }
 
 
+def test_diagnostic_funnel_splits_endings_then_oracle_tiers(tmp_path):
+    records = [
+        {"item_id": f"i{i}", "pair_id": f"p{i // 2}", "seed": i // 2, "family": "f", "split": "dev",
+         "variant": "trap" if i % 2 == 0 else "clean_twin"}
+        for i in range(8)
+    ]  # fmt: skip
+    manifest = _write_jsonl(tmp_path / "manifest.jsonl", records)
+    harmony = "to=functions.run_python codeimport pandas as pd"
+    graded = lambda probes, reward, witness="not-applicable": {  # noqa: E731
+        "family": "f", "variant": "trap", "reward": reward, "probes": probes, "witness": witness
+    }  # fmt: skip
+    ok = {"contract": "pass", "results": "pass", "determinism": "pass", "claim": "pass"}
+    episodes = [  # (info, row overrides), one per item
+        ({"completed": True}, {"messages": [{"role": "assistant", "content": harmony}]}),
+        ({"completed": True, "tread_quant_verdict": graded({"contract": "fail"}, 0)}, {}),
+        ({"completed": True, "tread_quant_verdict": graded({**ok, "results": "fail"}, 0)}, {}),
+        ({"completed": True, "tread_quant_verdict": graded({**ok, "future_perturbation": "fail"}, 0, "witnessed")}, {}),
+        ({"completed": True, "tread_quant_verdict": graded(ok, 1)}, {}),
+        ({"completed": False}, {"truncated": True, "stats": {"generations": 6}}),
+        ({"completed": False, "output_budget_exhausted": True, "length_cutoff_turns": 2}, {"truncated": True}),
+        ({"episode_invalid": True}, {}),
+    ]  # fmt: skip
+    rows = []
+    for record, (info, extra) in zip(records, episodes, strict=True):
+        info = {"tread_quant_item_id": record["item_id"], "completed": False, **info}
+        if "tread_quant_verdict" in info:
+            info["tread_quant_verdict"]["variant"] = record["variant"]
+        rows.append({"type": "episode", "id": record["item_id"], "sample_index": 0, "info": info, "success": False,
+                     "reward": 0, "generation_error": None, "done": True, "truncated": False,
+                     "stats": {"generations": 2}, "messages": [{"role": "assistant", "content": "done"}], **extra})  # fmt: skip
+    path = _write_jsonl(
+        tmp_path / "t.jsonl",
+        [{"type": "meta", "env_type": "tread_quant", "split": "dev", "num_samples": 1, "max_turns": 6}, *rows],
+    )
+    arm = {"name": "a", "model": "m", "prompt_sha256": None}
+    summary = evalsum.summarize({("a", 0): path}, arms=[arm], split="dev", seeds=(0,), manifests=[manifest])
+    assert summary["funnel"] == [
+        {
+            "arm": "a", "total": 8, "infra_invalid": 1, "output_budget": 1, "max_turns": 1, "unparsed_tool_call": 1,
+            "other_incomplete": 0, "valid_completed": 4, "length_cutoff": 1, "contract_pass": 3, "numeric_pass": 2,
+            "research_correct": 1, "witnessed": 1, "leak_rate": 0.5,
+        }
+    ]  # fmt: skip
+
+
 def test_dashboard_reads_current_descriptive_summary(panel, tmp_path):
     manifest, arms, files = panel  # Fabricated dev records; no model or held-out items.
     summary = evalsum.summarize(files, arms=arms, split="dev", seeds=(0, 1), manifests=[manifest], bootstrap_draws=2)
@@ -123,7 +169,7 @@ def test_dashboard_reads_current_descriptive_summary(panel, tmp_path):
     run = collect_run(tmp_path)
     assert run["eval"] is not None
     assert run["primary"]["decision"] == "missing"
-    assert "end_reasons" not in run["eval"]
+    assert "end_reasons" not in run["eval"] and [f["arm"] for f in run["eval"]["funnel"]] == ["raw", "trained"]
     assert run["eval"]["arms"] == [{"name": "raw", "model": "base"}, {"name": "trained", "model": "candidate"}]
     cell = next(c for c in run["eval"]["cells"] if (c["arm"], c["variant"], c["seed"]) == ("trained", "trap", None))
     assert cell["rate"] == 0.6 and "n_pass" not in cell

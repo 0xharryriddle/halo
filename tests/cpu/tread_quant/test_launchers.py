@@ -191,6 +191,16 @@ def test_modal_eval_separates_engine_and_evaluator():
     assert job["output"] == "/outputs/test"
 
 
+def test_modal_gpt_oss_engine_serves_the_checkout_parser_not_the_baked_one(tmp_path):
+    job = modal_app.build_spec(
+        "eval", gpu="H100", commit=PIN, output_name="e", family="gpt-oss", vllm_secret="tread-vllm",
+        model="openai/gpt-oss-20b", dataset="tread_quant/data/dev.jsonl", manifest="/outputs/items.jsonl",
+    )  # fmt: skip
+    plugin = eval_matrix.option(job["server_argv"], "--tool-parser-plugin")
+    assert plugin == "/workspace/docker/vllm/plugins/gpt_oss_text_tool_parser.py"
+    assert modal_app.eval_launch_binding(job)["family"] == "gpt-oss"
+
+
 def test_modal_general_retention_serves_one_named_arm_over_the_dev_panel_only(tmp_path, monkeypatch):
     model = tmp_path / "export"
     model.mkdir()
@@ -433,6 +443,8 @@ def test_hf_jobs_use_pinned_code_and_disjoint_gpu_allocations(tmp_path, family, 
                 "gpt-oss-harmony.jinja",
             ):
                 assert option in server["argv"][-1]
+            assert " docker/vllm/plugins/gpt_oss_text_tool_parser.py " in server["argv"][-1]
+            assert "/opt/gpt_oss_text_tool_parser.py" not in server["argv"][-1]
         else:
             assert "--tool-call-parser hermes" in server["argv"][-1]
             assert "--enable-return-routed-experts" not in server["argv"][-1]
@@ -833,6 +845,7 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
     image = SimpleNamespace()
     image.entrypoint = image.run_commands = image.env = image.add_local_dir = lambda *args, **kwargs: image
     image.pip_install = lambda *args, **kwargs: image
+    image.add_local_file = lambda *args, **kwargs: observations.setdefault("engine_files", []).append(args[1]) or image
     api = SimpleNamespace(
         App=lambda name: SimpleNamespace(function=function, run=lambda **kwargs: nullcontext()),
         Volume=SimpleNamespace(from_name=volume),
@@ -885,6 +898,8 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
         assert command.endswith("--verify /outputs/test/model")
     if kind == "eval":
         assert observations["sandbox"]["timeout"] == 4200
+        # The engine sandbox holds no checkout: it receives the reviewed parser at the path its command names.
+        assert observations["engine_files"] == ["/workspace/docker/vllm/plugins/gpt_oss_text_tool_parser.py"]
         assert observations["sandbox"]["gpu"] == "B200:2"
         assert receipt["accounts"] == [{"provider": "modal", "account": "research", "reserved_usd": "16"}]
         assert (
