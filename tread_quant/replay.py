@@ -431,6 +431,10 @@ def build_replay(
             rows.append(row)
             kept += 1
             abstained += abstain
+            if transport is not None and kept % 25 == 0:
+                sys.stderr.write(
+                    f"replay progress {tag}: kept {kept}/{rows_per_source}, drops {sum(drops.values())}\n"
+                )
         report[tag] = {"kept": kept, "requested": rows_per_source, "drops": dict(sorted(drops.items()))}
         if fraction:
             report[tag]["abstention"] = abstained

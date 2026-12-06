@@ -540,7 +540,8 @@ def _run_replay(job: dict, endpoint: str, output: Path) -> None:
     """Regenerate gpt-oss SFT replay replies from the served pinned base; sources come from their pinned Hub revisions."""
     from huggingface_hub import snapshot_download  # noqa: PLC0415 - heavy; only this route needs it
 
-    for source in json.loads((Path(job["cwd"]) / "tread_quant/replay_sources.json").read_text())["sources"]:
+    sources = json.loads((Path(job["cwd"]) / "tread_quant/replay_sources.json").read_text())["sources"]
+    for source in sources:
         snapshot_download(
             source["hub_id"],
             repo_type="dataset",
@@ -550,13 +551,32 @@ def _run_replay(job: dict, endpoint: str, output: Path) -> None:
         )  # into the volume cache, where replay reads them offline
     # replay.py takes a non-loopback endpoint only as a metered hosted one. The tunnel is our own GPU, already capped by the
     # launch admission, so the meter prices tokens at zero; it still enforces the per-request token bounds.
-    argv = [
-        *("python", "-m", "tread_quant.replay", "--track", "ft-gpt-oss", "--mode", "generate"),
-        *("--tokenizer", _base_snapshot(job["model"]), "--rows-per-source", str(job["rows_per_source"])),
-        *("--base-url", endpoint + "/v1", "--model", SERVED_MODEL, "--api-key-env", "VLLM_API_KEY"),
-        *("--max-usd", "1", "--price-in-per-m", "0", "--price-out-per-m", "0", "--out", str(output / REPLAY_FILE)),
+    # Generation is one request per assistant turn, so each source runs as its own process against the shared server; a
+    # source writes only once its own quota fills, and the merged file exists only if every source filled.
+    parts = [output / f"{REPLAY_FILE}.{index}.part" for index in range(len(sources))]
+    procs = [
+        subprocess.Popen(
+            [
+                *("python", "-m", "tread_quant.replay", "--track", "ft-gpt-oss", "--mode", "generate"),
+                *("--source", source["hub_id"], "--tokenizer", _base_snapshot(job["model"])),
+                *("--rows-per-source", str(job["rows_per_source"]), "--base-url", endpoint + "/v1"),
+                *("--model", SERVED_MODEL, "--api-key-env", "VLLM_API_KEY"),
+                *("--max-usd", "1", "--price-in-per-m", "0", "--price-out-per-m", "0", "--out", str(part)),
+            ]
+        )
+        for source, part in zip(sources, parts, strict=True)
     ]
-    subprocess.run(argv, check=True)
+    failed = [proc.args for proc in procs if proc.wait() != 0]
+    if failed:
+        raise subprocess.CalledProcessError(1, failed[0])
+    lines = [line for part in parts for line in part.read_text(encoding="utf-8").splitlines()]
+    # In one process, build_replay dedupes prompts across sources; across processes, refuse any shared prompt digest.
+    digests = [json.loads(line)["item_id"].rsplit(":", 1)[1] for line in lines]
+    if len(set(digests)) != len(digests):
+        raise ValueError("replay sources share a prompt; no output written")
+    (output / REPLAY_FILE).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    for part in parts:
+        part.unlink()
 
 
 def _spend_admission(

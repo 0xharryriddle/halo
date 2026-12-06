@@ -956,16 +956,27 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
 
     sources = json.loads((modal_app.ROOT / "tread_quant/replay_sources.json").read_text())["sources"]
     downloads, commands = [], []
+    output = tmp_path / "rep"
+    output.mkdir()
+
+    class FakeProc:
+        def __init__(self, argv):
+            self.args = argv
+            commands.append(argv)
+            hub = eval_matrix.option(argv, "--source")
+            Path(eval_matrix.option(argv, "--out")).write_text(json.dumps({"item_id": f"replay:{hub}@r:{hub}"}) + "\n")
+
+        def wait(self):
+            return 0
+
     monkeypatch.setattr("huggingface_hub.snapshot_download", lambda hub, **kwargs: downloads.append((hub, kwargs)))
-    monkeypatch.setattr(modal_app.subprocess, "run", lambda argv, check: commands.append(argv))
-    modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", Path("/outputs/rep"))
+    monkeypatch.setattr(modal_app.subprocess, "Popen", FakeProc)
+    modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", output)
     assert [(hub, kwargs["revision"], kwargs["allow_patterns"]) for hub, kwargs in downloads] == [
         (s["hub_id"], s["revision"], s["files"]) for s in sources
     ]
     assert all(k["repo_type"] == "dataset" and k["token"] is False for _, k in downloads)
-    (argv,) = commands
     snapshot = "/hf-cache/hub/models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee"
-    assert argv[:3] == ["python", "-m", "tread_quant.replay"]
     expected = {
         "--track": "ft-gpt-oss",
         "--mode": "generate",
@@ -974,10 +985,32 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
         "--base-url": "https://abc.r1.modal.host/v1",
         "--model": eval_matrix.option(job["server_argv"], "--served-model-name"),
         "--api-key-env": "VLLM_API_KEY",
-        "--out": "/outputs/rep/oss-replay.jsonl",
     }
-    assert {flag: eval_matrix.option(argv, flag) for flag in expected} == expected
-    assert "--abstention-fraction" not in argv  # tool abstention is dataset-mode only
+    assert [eval_matrix.option(argv, "--source") for argv in commands] == [s["hub_id"] for s in sources]
+    for argv in commands:
+        assert argv[:3] == ["python", "-m", "tread_quant.replay"]
+        assert {flag: eval_matrix.option(argv, flag) for flag in expected} == expected
+        assert "--abstention-fraction" not in argv  # tool abstention is dataset-mode only
+    merged = (output / "oss-replay.jsonl").read_text().splitlines()
+    assert len(merged) == len(sources) and sorted(output.iterdir()) == [output / "oss-replay.jsonl"]
+
+    # A failed source, or a prompt shared across sources, leaves no merged file.
+    (output / "oss-replay.jsonl").unlink()
+    monkeypatch.setattr(FakeProc, "wait", lambda self: 1 if "NousResearch" in str(self.args) else 0)
+    with pytest.raises(subprocess.CalledProcessError):
+        modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", output)
+    assert not (output / "oss-replay.jsonl").exists()
+    monkeypatch.setattr(FakeProc, "wait", lambda self: 0)
+
+    class SharedPrompt(FakeProc):
+        def __init__(self, argv):
+            self.args = argv
+            Path(eval_matrix.option(argv, "--out")).write_text(json.dumps({"item_id": "replay:x@r:same"}) + "\n")
+
+    monkeypatch.setattr(modal_app.subprocess, "Popen", SharedPrompt)
+    with pytest.raises(ValueError, match="share a prompt"):
+        modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", output)
+    assert not (output / "oss-replay.jsonl").exists()
 
     price = tmp_path / "pricing.json"
     price.write_text(json.dumps(_pricing("modal-replay")))
