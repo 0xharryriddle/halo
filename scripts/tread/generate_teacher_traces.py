@@ -17,6 +17,7 @@ if __name__ == "__main__" and not __package__:
 
 from halo.environments.sandbox.bubblewrap import BubblewrapSandbox  # noqa: E402
 from halo.environments.sandbox.local import LocalSubprocessSandbox  # noqa: E402
+from halo.environments.sandbox.modal_sandbox import ModalSandbox  # noqa: E402
 from tread_quant.halo_env import TreadQuantEnvironment  # noqa: E402
 from tread_quant.items import TRAIN  # noqa: E402
 from tread_quant.teacher import (  # noqa: E402
@@ -101,6 +102,12 @@ def _parser() -> argparse.ArgumentParser:
         "--tokenizer", type=Path, help=f"local {STUDENT_MODEL} tokenizer snapshot; defaults to HF cache"
     )
     parser.add_argument(
+        "--sandbox",
+        choices=("bubblewrap", "modal"),
+        default="bubblewrap",
+        help="tool sandbox for model output: bubblewrap (root only) or isolated Modal sandboxes",
+    )
+    parser.add_argument(
         "--trusted_local_replay",
         action="store_true",
         help="only with --replay, allow unconfined tools for replay code you trust",
@@ -118,9 +125,15 @@ def _tokenizer(path: Path | None) -> Path:
 
 
 @contextmanager
-def _environment(manifest: Path, effort: str, *, trusted_local: bool) -> Iterator[TreadQuantEnvironment]:
-    # Do not inherit remote sandbox settings or permit host execution for live model output.
-    with closing(LocalSubprocessSandbox() if trusted_local else BubblewrapSandbox()) as sandbox:
+def _environment(
+    manifest: Path, effort: str, *, trusted_local: bool, sandbox: str = "bubblewrap"
+) -> Iterator[TreadQuantEnvironment]:
+    # Do not inherit remote sandbox settings or permit host execution for live model output. Bubblewrap needs root;
+    # a non-root host runs model tools in isolated Modal sandboxes while grading stays in the confined local jail.
+    executor = (
+        LocalSubprocessSandbox() if trusted_local else ModalSandbox() if sandbox == "modal" else BubblewrapSandbox()
+    )
+    with closing(executor) as sandbox:
         yield TreadQuantEnvironment(
             manifest=str(manifest),
             sandbox=sandbox,
@@ -160,14 +173,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.replay is not None:
             with (
                 closing(ReplayTransport(args.replay)) as transport,
-                _environment(args.manifest, args.reasoning_effort, trusted_local=args.trusted_local_replay) as env,
+                _environment(
+                    args.manifest, args.reasoning_effort, trusted_local=args.trusted_local_replay, sandbox=args.sandbox
+                ) as env,
             ):
                 collect(transport, env, items, args.out_dir, options)
         else:
             with (
                 httpx.Client(follow_redirects=False, trust_env=False, timeout=180.0) as http,
                 OpenAI(base_url=args.base_url, api_key=secret, max_retries=0, http_client=http) as sdk,
-                _environment(args.manifest, args.reasoning_effort, trusted_local=False) as env,
+                _environment(args.manifest, args.reasoning_effort, trusted_local=False, sandbox=args.sandbox) as env,
             ):
                 collect(OpenAITransport(sdk), env, items, args.out_dir, options)
     except (ValueError, OSError, RuntimeError) as exc:

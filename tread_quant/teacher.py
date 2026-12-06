@@ -245,6 +245,34 @@ class _Meter:
         return turn
 
 
+def bare_string_parameter(tool: dict) -> str | None:
+    """The one required string parameter of an OpenAI tool schema, if that is its only required parameter.
+
+    Same rule as ``TreadQuantEnvironment._coerce_tool_calls``, which repairs execution; this repairs training history.
+    """
+    function = tool.get("function", tool)
+    parameters = function.get("parameters") or {}
+    required = parameters.get("required") or []
+    properties = parameters.get("properties") or {}
+    if len(required) == 1 and (properties.get(required[0]) or {}).get("type") == "string":
+        return required[0]
+    return None
+
+
+def _repair_bare_arguments(messages: list[dict], tools: list[dict]) -> list[dict]:
+    """Rewrite bare-string arguments the environment executed as ``{param: raw}``; return the originals."""
+    single = {tool.get("function", tool)["name"]: name for tool in tools if (name := bare_string_parameter(tool))}
+    repairs = []
+    for index, message in enumerate(messages):
+        for call in message.get("tool_calls") or []:
+            function = call.get("function", call)
+            raw, name = function.get("arguments"), function.get("name")
+            if isinstance(raw, str) and raw.strip() and not raw.lstrip().startswith("{") and name in single:
+                function["arguments"] = json.dumps({single[name]: raw}, ensure_ascii=False)
+                repairs.append({"message": index, "tool": name, "original": raw})
+    return repairs
+
+
 def _renderable_episode(episode: _Episode, tools: list[dict], renderer: TraceRenderer) -> tuple[str, dict | None]:
     trajectory = episode.step.trajectory
     if episode.missing_reasoning:
@@ -253,6 +281,8 @@ def _renderable_episode(episode: _Episode, tools: list[dict], renderer: TraceRen
         return "untrainable_turn", None
     record = serialize_trajectory(trajectory, include_reasoning=True)
     messages = record["messages"]
+    if repairs := _repair_bare_arguments(messages, tools):
+        record["argument_repairs"] = repairs
     verdict = record["info"][VERDICT_KEY]
     script = written_solution(messages)
     if script is None or script_digest(script) != verdict.get("solution"):

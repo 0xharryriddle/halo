@@ -32,6 +32,7 @@ from tread_quant.teacher import (
     ReplayTransport,
     TeacherAbort,
     TeacherOptions,
+    bare_string_parameter,
     collect,
     select_items,
 )
@@ -517,3 +518,47 @@ def test_concurrent_fixture_has_same_funnel_as_serial_replay(tokenizer_dir, tmp_
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_a_passing_episode_with_a_bare_source_argument_is_kept_with_canonical_history(
+    dataset, tokenizer_dir, tmp_path
+):
+    (item,) = select_items(dataset, max_items=1)
+    script = get_family(item.family).reference(item.variant).render(item)
+    bare = {"id": "probe", "type": "function", "function": {"name": "run_python", "arguments": "print(1 + 1)"}}
+    replies = iter(
+        [
+            _reply(calls=[bare]),
+            _reply(calls=[_call("save", "write_file", path="solution.py", content=script)]),
+            _reply(calls=[_call("check", "run_solution")]),
+            _reply(content=canonical_message(item)),
+        ]
+    )
+
+    class Fixture:
+        live = False
+
+        def complete(self, **request):
+            return {**next(replies), "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
+
+    out = tmp_path / "out"
+    collect(Fixture(), _env(dataset), [item], out, TeacherOptions(tokenizer=tokenizer_dir))
+    (episode,) = read_jsonl(out / "teacher_episodes.jsonl")
+    assert episode["status"] == "accepted"
+    _, saved = read_jsonl(out / "teacher_traces.jsonl")
+    (call,) = next(m for m in saved["messages"] if m.get("tool_calls"))["tool_calls"]
+    assert json.loads(call["function"]["arguments"]) == {"code": "print(1 + 1)"}
+    assert saved["argument_repairs"] == [{"message": 2, "tool": "run_python", "original": "print(1 + 1)"}]
+
+
+def test_bare_string_parameter_matches_the_environment_rule_for_every_tool(dataset):
+    env = _env(dataset)
+    try:
+        for schema in env.get_tools_schema():
+            name = schema["function"]["name"]
+            required = [p for p in env.registry.get(name).parameters if p.required]
+            expected = required[0].name if len(required) == 1 and required[0].type == "string" else None
+            assert bare_string_parameter(schema) == expected, name
+        assert bare_string_parameter({"function": {"name": "run_python", "parameters": {}}}) is None
+    finally:
+        env.close()
