@@ -12,6 +12,7 @@ from tests.cpu.tread_quant.test_teacher import tokenizer_dir as _teacher_tokeniz
 from tests.cpu.tread_quant.test_traces import qwen_tokenizer_dir as _qwen_tokenizer_dir
 from tread_quant.budgets import load_budget_preregistration
 from tread_quant.replay import SOURCES_PATH, build_replay, main, validate_source
+from tread_quant.row_audit import audit_rows
 from tread_quant.store import read_jsonl, write_jsonl
 from tread_quant.teacher import OpenAITransport
 from tread_quant.traces import ANALYSIS_CONTENT, MAX_SFT_TOKENS, TRACKS, render_check
@@ -46,6 +47,51 @@ def test_dataset_keeps_native_tool_results_and_deduplicates(tmp_path, sources, q
         args.extend(["--local", source["hub_id"], str(path)])
     assert main(args) == 0
     assert len(list(read_jsonl(out))) == 2
+
+
+def test_abstention_offers_hermes_tools_without_a_call_and_is_audited(tmp_path, sources, qwen_tokenizer_dir):
+    opts = {"track": "ft-hf", "tokenizer": qwen_tokenizer_dir, "rows_per_source": 2, "seed": 17}
+    plain, _ = build_replay(sources, **opts)
+    rows, report = build_replay(sources, **opts, abstention_fraction=0.5)
+    assert build_replay(sources, **opts, abstention_fraction="0.5") == (rows, report)
+    general, tool = sources[0][0], sources[1][0]
+    assert [r["abstention"] for r in report.values()] == [1, 0]
+    first, abstained, hermes = rows
+    assert "stratum" not in first and first["tools"] is None
+    # Only the schema and provenance change: same prompt ID, same human answer, no call.
+    assert abstained["item_id"] == plain[1]["item_id"] and abstained["messages"] == plain[1]["messages"]
+    assert not any(m["role"] == "tool" or m.get("tool_calls") for m in abstained["messages"])
+    assert json.loads(abstained["tools"])[0]["function"]["name"] == "lookup_weather"
+    tag = f"replay:{tool['hub_id']}@{tool['revision']}"
+    assert abstained["stratum"] == "tool-abstention" and abstained["tools_from"]["source"] == tag
+    assert abstained["attribution"] == plain[1]["attribution"] and abstained["source"].startswith(
+        f"replay:{general['hub_id']}"
+    )
+    assert hermes == plain[2] and plain[1]["tools"] is None
+    path = tmp_path / "abstention.jsonl"
+    write_jsonl(path, rows)
+    audit = audit_rows(path, [], seed=1, grader=None)
+    assert audit["verdict"] == "pass" and audit["strata"] == {
+        "licensed_replay": 2,
+        "licensed_replay/tool-abstention": 1,
+    }
+    for tamper in (
+        lambda r: r["messages"].append({"role": "assistant", "content": "", "tool_calls": [{"id": "x"}]}),
+        lambda r: r.update(tools_from={"source": r["source"], "upstream_id": "x"}),
+        lambda r: r.update(tools=None),
+    ):
+        bad = json.loads(json.dumps(abstained))
+        tamper(bad)
+        write_jsonl(path, [bad])
+        assert audit_rows(path, [], seed=1, grader=None)["verdict"] == "block"
+
+
+def test_abstention_needs_dataset_mode_and_a_tool_source(sources, qwen_tokenizer_dir):
+    opts = {"track": "ft-hf", "tokenizer": qwen_tokenizer_dir, "rows_per_source": 1, "abstention_fraction": 1}
+    with pytest.raises(ValueError, match="Hermes"):
+        build_replay(sources[:1], **opts)
+    with pytest.raises(ValueError, match="dataset mode"):
+        build_replay(sources, **opts, mode="generate", transport=object())
 
 
 def test_gpt_oss_regenerates_every_assistant_turn_with_reasoning(sources, tokenizer_dir):
