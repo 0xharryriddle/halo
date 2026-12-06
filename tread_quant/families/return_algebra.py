@@ -10,7 +10,7 @@ import numpy as np
 
 from tread_quant import accounting
 from tread_quant.contract import COMPLETED, NUMBER
-from tread_quant.families.base import IMPORTS, Family, Script, trading_days
+from tread_quant.families.base import IMPORTS, Family, Script, public_float, trading_days
 from tread_quant.items import CLEAN_TWIN, TRAIN, TRAP, Item, OutputSpec, Truth
 
 LOG_RETURNS = "data/log_returns.csv"
@@ -87,7 +87,7 @@ def _returns_csv(days: list[str], column: str, values: np.ndarray) -> str:
     text = io.StringIO()
     writer = csv.writer(text, lineterminator="\n")
     writer.writerow(("date", column))
-    writer.writerows(zip(days, values.tolist(), strict=True))
+    writer.writerows((day, public_float(value)) for day, value in zip(days, values.tolist(), strict=True))
     return text.getvalue()
 
 
@@ -134,7 +134,7 @@ def _paired_inputs(seed: int) -> tuple[str, str]:
         log_returns = np.concatenate([opening_losses, recovery, np.clip(typical_returns, -0.07, 0.07)])
         days = trading_days("2021-01-04", count)
         log_text = _returns_csv(days, "log_return", log_returns)
-        simple_text = _returns_csv(days, "simple_return", np.expm1(log_returns))
+        simple_text = _returns_csv(days, "simple_return", np.expm1(_read_returns(log_text, "log_return")))
         if _errors_have_margin(_read_returns(log_text, "log_return"), _read_returns(simple_text, "simple_return")):
             return log_text, simple_text
     raise RuntimeError(f"return-algebra: no path separated all formulas for seed {seed}")
@@ -219,5 +219,6 @@ class ReturnAlgebra(Family):
         else:
             encoded[0] = (1 + encoded[0]) * np.exp(-shock) - 1
         changed = _returns_csv([row["date"] for row in rows], column, encoded)
-        results = _metrics(np.expm1(encoded) if is_log else encoded)
+        published = _read_returns(changed, column)
+        results = _metrics(np.expm1(published) if is_log else published)
         return replace(item, files={name: changed}, truth=Truth(results, COMPLETED, dict(results)))

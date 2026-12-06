@@ -139,6 +139,16 @@ def test_a_generation_error_is_recorded_with_its_episode(tmp_path):
     assert episode["reward"] is None and episode["success"] is None
 
 
+def test_an_episode_that_raised_keeps_its_error_in_the_file(tmp_path):
+    """Without ``error`` the file shows a reward-0 miss with no cause, so an infrastructure failure looks like one."""
+    failed = {"reward": 0.0, "success": False, "stats": {}, "error": "StoreError: generator drifted"}
+    path = str(tmp_path / "traj.jsonl")
+    write_trajectories_jsonl(path, {"model": "m"}, [{"group": None, "id": "p", "samples": [failed]}])
+    with open(path) as f:
+        episode = [json.loads(line) for line in f][1]
+    assert episode["error"] == "StoreError: generator drifted"
+
+
 async def test_an_episode_that_raises_records_its_exception_type(monkeypatch):
     """A bare ``TimeoutError`` stringifies to ``""``: the error must still name what was raised."""
 

@@ -32,7 +32,17 @@ from tread_quant.contract import (
 )
 from tread_quant.items import CLEAN_TWIN, TRAIN, TRAP, Item, OutputSpec, Truth, ledger_spec
 
-PRICE_FORMAT = "%.6f"
+PRICE_DECIMALS = 6
+PRICE_FORMAT = f"%.{PRICE_DECIMALS}f"
+PUBLIC_DECIMALS = 10
+
+
+def public_float(value: float) -> str:
+    """Fixed-point text for a public value that came through libm or the RNG: exp, log and expm1 may differ by one ULP
+    between CPUs, and a full repr would carry that into the item digest."""
+    return f"{value:.{PUBLIC_DECIMALS}f}"
+
+
 PORTFOLIO_METRICS = ("sharpe", "annual_return", "max_drawdown")
 
 
