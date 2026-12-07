@@ -15,6 +15,7 @@ from scripts.tread.fit_export_smoke import (
     compare_logits,
     finite_steps,
     fold_accepted,
+    served_export,
 )
 from scripts.tread.serve_parity import first_mismatch, inspect_tool_turn
 from tread_quant.exhibit import select_cases, verify_submission
@@ -137,6 +138,20 @@ def test_fold_acceptance_covers_only_a_logits_block_of_the_same_adapter_and_expo
         assert not fold_accepted({**weights, **change}, accepted, "w" * 64)
     for change in ({"verdict": "block"}, {"decision": ""}):
         assert not fold_accepted(weights, {**accepted, **change}, "w" * 64)
+
+
+def test_golden_requests_the_advertised_id_of_the_hashed_export_through_a_mount_symlink(tmp_path):
+    export = tmp_path / "volume" / "run-export" / "model"
+    export.mkdir(parents=True)
+    (tmp_path / "outputs").symlink_to(tmp_path / "volume")
+    mounted = str(tmp_path / "outputs" / "run-export" / "model")
+    other = tmp_path / "volume" / "other"
+    other.mkdir()
+    card = SimpleNamespace(id=mounted, root=mounted)
+    assert served_export([SimpleNamespace(id=str(other), root=str(other)), card], export.resolve()) == mounted
+    for cards in ([SimpleNamespace(id=mounted, root=str(other))], [SimpleNamespace(id=mounted, root=None)], []):
+        with pytest.raises(ValueError):
+            served_export(cards, export.resolve())
 
 
 def test_first_mismatch_reports_substitution_and_truncation():

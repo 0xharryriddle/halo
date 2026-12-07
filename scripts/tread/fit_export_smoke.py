@@ -257,6 +257,19 @@ def fold_accepted(weights, accepted, weights_sha256):
     )
 
 
+def served_export(cards, export):
+    """The served model ID whose ID and root both resolve to the hashed export directory.
+
+    The server names the path it was given (e.g. a volume mount path), which may reach the export through a symlink;
+    the receipt records the resolved directory. Requests must use the ID the server advertises.
+    """
+    for card in cards:
+        root = getattr(card, "root", None)
+        if root and Path(card.id).resolve() == export and Path(root).resolve() == export:
+            return card.id
+    raise ValueError("vLLM /models must identify the exact tested export as both model ID and root")
+
+
 async def _golden(weights, base_url, trajectory_path, sandbox, accepted=False):
     if weights["verdict"] != "pass" and not accepted:
         raise ValueError("golden requires a passing weights receipt or an accepted exact fold")
@@ -268,7 +281,7 @@ async def _golden(weights, base_url, trajectory_path, sandbox, accepted=False):
     family = TRACK_FAMILIES[weights["track"]]
     item = build_item("return-algebra", DEV, 0, CLEAN_TWIN, salt="fit-export-smoke/1")
     config = AsyncRolloutConfig(**build_eval_contract(family))
-    rollout = replace(config.get_rollout_config(in_process_group=False), model_name=str(export), max_retries=0)
+    base_rollout = config.get_rollout_config(in_process_group=False)
     body = {"seed": 0}
     if family == "gpt-oss":
         body["stop_token_ids"] = [HARMONY_CALL_TOKEN_ID]
@@ -279,8 +292,8 @@ async def _golden(weights, base_url, trajectory_path, sandbox, accepted=False):
         http_client=httpx.AsyncClient(trust_env=False, follow_redirects=False),
     ) as client:
         models = await client.models.list()
-        if not any(card.id == str(export) and getattr(card, "root", None) == str(export) for card in models.data):
-            raise ValueError("vLLM /models must identify the exact tested export as both model ID and root")
+        served = served_export(models.data, export)
+        rollout = replace(base_rollout, model_name=served, max_retries=0)
         with TemporaryDirectory() as directory:
             manifest = Path(directory) / "golden.manifest.jsonl"
             write_jsonl(manifest, [item.record()])
