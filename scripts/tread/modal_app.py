@@ -657,6 +657,9 @@ def _spend_admission(
 
 def _limits(job: dict) -> dict:
     """CPU and memory limits (MiB) that the all-in rates assume; Modal bills usage above a bare request."""
+    if job["kind"] == "replay":
+        # One replay process per (source, shard) shares the CPU function; each holds ~2.6 GiB (tokenizer plus parquet).
+        return {"cpu": (2, 8), "memory": (8192, 32768)}
     if job["kind"] in SERVING_KINDS:
         return {"cpu": (2, 4), "memory": (4096, 8192)}
     if job["kind"] in CPU_KINDS:

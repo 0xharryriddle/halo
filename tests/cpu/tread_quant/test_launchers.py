@@ -908,7 +908,7 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
     assert {key: observations["function"][key] for key in ("cpu", "memory")} == {
         "eval": {"cpu": (2, 4), "memory": (4096, 8192)},
         "rollout": {"cpu": (2, 4), "memory": (4096, 8192)},
-        "replay": {"cpu": (2, 4), "memory": (4096, 8192)},
+        "replay": {"cpu": (2, 8), "memory": (8192, 32768)},
         "export": {"cpu": (2, 4), "memory": (8192, 32768)},
         "convert-bf16": {"cpu": (2, 4), "memory": (8192, 32768)},
     }.get(kind, {"cpu": (2, 16), "memory": (8192, 131072)})
