@@ -898,7 +898,9 @@ def main() -> None:
     parser.add_argument(
         "--track", choices=sorted(EXPORT_TRACKS), help="Export or smoke track; picks the official base"
     )
-    parser.add_argument("--checkpoint", help="Export: training checkpoint on the outputs volume; merge: candidate export")
+    parser.add_argument(
+        "--checkpoint", help="Export: training checkpoint on the outputs volume; merge: candidate export"
+    )
     parser.add_argument("--run", help="smoke-weights: short SFT output root; merge: the ledger to select from")
     parser.add_argument(
         "--export", help="smoke-weights/smoke-golden: standalone export directory on the outputs volume"
@@ -909,7 +911,9 @@ def main() -> None:
         help="export/smoke-weights: warm-start directory on /outputs the adapter trained on, or the pinned official ID@revision; merge: BF16 base",
     )
     parser.add_argument("--retention", help="merge: dev tread-general-summary/1 receipt on the outputs volume")
-    parser.add_argument("--source-stage", choices=("warm-start", "reinforcement"), help="merge: producer of the candidate")
+    parser.add_argument(
+        "--source-stage", choices=("warm-start", "reinforcement"), help="merge: producer of the candidate"
+    )
     parser.add_argument("--note", help="merge: free-text provenance of the retention trigger, kept in the ledger")
     parser.add_argument("--screens", nargs="+", help="merge select (with --run): screen receipts in alpha order")
     parser.add_argument("--confirmation", help="merge select: confirmation receipt on the outputs volume")
