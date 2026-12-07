@@ -241,6 +241,15 @@ def _call_signature(calls: list[dict]) -> list[tuple[str, str]]:
     ]
 
 
+def harmony_reasoning(text: str) -> str:
+    """The analysis-channel text without its channel name.
+
+    Served with harmony disabled, gpt-oss decodes ``<|channel|>analysis<|message|>…`` as ``analysis…``, and the
+    serving reasoning parser keeps that leading channel word; the model's own reasoning starts after it.
+    """
+    return text.removeprefix("analysis")
+
+
 def _regenerate(
     messages: list[dict],
     tools: list[dict],
@@ -284,6 +293,8 @@ def _regenerate(
             request.update(tools=tools, tool_choice="auto")
         turn, _ = assistant_turn(transport.complete(**request))
         calls = message.get("tool_calls", [])
+        if turn.tool_calls and not calls:
+            raise ReplayDrop("student called a tool the turn did not need")
         if turn.finish_reason != ("tool_calls" if calls else "stop") or (not calls and not turn.text.strip()):
             raise ReplayDrop("student failed to complete the expected turn")
         if _call_signature(turn.tool_calls) != _call_signature(calls):
@@ -295,10 +306,11 @@ def _regenerate(
         if turn.tool_calls:
             wire["tool_calls"] = turn.tool_calls
         if track == "ft-gpt-oss":
-            if not turn.reasoning or (calls and turn.text):
+            reasoning = harmony_reasoning(turn.reasoning)
+            if not reasoning or (calls and turn.text):
                 raise ReplayDrop("student turn cannot retain Harmony reasoning")
-            targets.append(harmony_assistant(turn.text, turn.tool_calls, turn.reasoning))
-            wire["reasoning"] = turn.reasoning
+            targets.append(harmony_assistant(turn.text, turn.tool_calls, reasoning))
+            wire["reasoning"] = reasoning
         else:
             targets.append(wire)
         history.append(wire)
@@ -321,9 +333,11 @@ def build_replay(
 ) -> tuple[list[dict], dict]:
     """Return seeded, deduplicated SFT rows and report counts per pinned source.
 
-    ``abstention_fraction`` (dataset mode) renders that exact share of the tool-free rows, in selection order,
-    with a tool schema set borrowed from a pinned Hermes row (picked by prompt hash) and the original answer
-    unchanged, so the model also sees tools offered but not needed. Such rows carry ``stratum`` and ``tools_from``.
+    ``abstention_fraction`` renders that exact share of the tool-free rows, in selection order, with a tool schema
+    set borrowed from a pinned Hermes row (picked by prompt hash), so the model also sees tools offered but not
+    needed. Such rows carry ``stratum`` and ``tools_from``. Dataset mode keeps the original answer unchanged; generate
+    mode keeps only turns the student answered without calling a tool (a call drops the row). The schemas come from
+    the selected Hermes source, else from the pinned one in the Hub cache.
 
     ``shard=(i, n)`` takes the candidates at positions ``p % n == i``, counting every attempt including malformed
     rows, so shards of one source are disjoint and deterministic. Its quota is ``rows_per_source`` split evenly,
@@ -342,11 +356,18 @@ def build_replay(
     for source, _ in sources:
         validate_source(source)
     fraction = Fraction(str(abstention_fraction))
-    if not 0 <= fraction <= 1 or (fraction and mode != "dataset"):
-        raise ValueError("abstention_fraction must be within [0, 1] and needs dataset mode")
-    pool = _abstention_pool(sources) if fraction else []
+    if not 0 <= fraction <= 1:
+        raise ValueError("abstention_fraction must be within [0, 1]")
+    pool = (
+        _abstention_pool(
+            [(s, p) for s, p in sources if s["adapter"] == "hermes"]
+            or [(s, None) for s in json.loads(SOURCES_PATH.read_text())["sources"] if s["adapter"] == "hermes"]
+        )
+        if fraction
+        else []
+    )
     if fraction and not pool:
-        raise ValueError("Tool abstention needs a selected Hermes source with at least one valid tool schema")
+        raise ValueError("Tool abstention needs a Hermes source with at least one valid tool schema")
     renderer = TraceRenderer(str(tokenizer), spec.chat_template, spec.marker, spec.packing, local_only=True)
     preregistration = load_budget_preregistration()
     max_turn_tokens = preregistration.families[TRACK_FAMILIES[track]].rollout_max_tokens
@@ -413,6 +434,10 @@ def build_replay(
                         serving_window=serving_window,
                     )
                 messages = training_messages(messages, drop_reasoning=track == "ft-hf")
+                if abstain and any(
+                    m["role"] == "assistant" and _TOOL_REFUSAL.search(m.get("content") or "") for m in messages
+                ):
+                    raise ReplayDrop("tool refusal")
             except ValueError as exc:
                 drops[str(exc)] += 1
                 continue
@@ -503,7 +528,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--abstention-fraction",
         default="0",
-        help="dataset mode: share of tool-free rows rendered with an unneeded Hermes tool schema set (e.g. 0.5)",
+        help="share of tool-free rows rendered with an unneeded Hermes tool schema set (e.g. 0.5); generate mode keeps "
+        "only the turns the student answers without a tool call",
     )
     parser.add_argument("--mode", choices=("dataset", "generate"))
     parser.add_argument(

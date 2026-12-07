@@ -42,6 +42,27 @@ def read_object(path: Path, schema: str | None = None) -> dict:
     return obj
 
 
+def candidate_retention(path: Path, report: dict) -> tuple[Path, int, str]:
+    """The candidate's critical failures and verdict of one general retention summary.
+
+    The summary counts critical failures of both arms, so a baseline that fails a protocol on its own would block
+    every candidate. Only the candidate's failures block; the baseline's stay reported in ``general_details.json``,
+    which the summary CLI writes next to it and which must hold exactly the summary's critical failures.
+    """
+    details_path = path.with_name("general_details.json")
+    details = read_object(details_path, "tread-general-details/1")
+    caps, entries = report["caps"], details["critical"]
+    if len(entries) != caps["critical_failures"] or {e["arm"] for e in entries} - {a["name"] for a in report["arms"]}:
+        raise ValueError(f"{details_path}: general details do not belong to {path}")
+    critical = sum(e["arm"] == "candidate" for e in entries)
+    missing = (
+        caps["verdict"] == "incomplete"
+        or any(s["n_missing"] for s in details["strata"])
+        or any(s.get("n_infra_invalid") for s in report.get("strata", []))
+    )
+    return details_path, critical, "block" if critical or caps["breached"] else "incomplete" if missing else "pass"
+
+
 def write_receipt(path: Path, report: dict) -> None:
     text = json.dumps(report, indent=2, allow_nan=False) + "\n"
     with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}-", delete=False) as temporary:

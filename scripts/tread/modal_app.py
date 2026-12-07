@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 from collections import defaultdict
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 import yaml
@@ -57,7 +58,7 @@ GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
 SMOKE_KINDS = ("smoke-weights", "smoke-golden")
 SERVING_KINDS = ("eval", "rollout", "replay", "smoke-golden")
-CPU_KINDS = ("export", "convert-bf16")
+CPU_KINDS = ("export", "convert-bf16", "merge")
 KINDS = ("stage-weights", "eval", "rollout", "replay", *CPU_KINDS, *SMOKE_KINDS, *TRAIN_SCRIPTS)
 SERVER_LIMITS = {"cpu": (2, 8), "memory": (8192, 65536)}  # the engine sandbox; Modal bills max(request, usage)
 EXPORT_TRACKS = {"ft-gpt-oss": "openai/gpt-oss-20b", "ft-hf": "Qwen/Qwen3-4B-Instruct-2507"}
@@ -72,7 +73,13 @@ ARM_SCHEMA = "tread-modal-eval-arm/1"
 GENERAL_ARM_SCHEMA = "tread-modal-general-arm/1"
 ROLLOUT_ARM_SCHEMA = "tread-modal-rollout-arm/1"
 MAX_SAMPLES = 16
-GENERAL_DATASET = "tread_quant/general/data/dev.jsonl"
+GENERAL_PANELS = ("dev", "locked")
+
+
+def general_dataset(panel: str) -> str:
+    return f"tread_quant/general/data/{panel}.jsonl"
+
+
 DEFAULT_EVAL_WORKERS = 16
 LOCKED_PANEL = "tread_quant/general/data/locked*.jsonl"
 
@@ -141,6 +148,7 @@ def build_spec(
     base: str | None = None,
     samples: int | None = None,
     weights: str | None = None,
+    fold_accept: str | None = None,
     dataset: str | None = None,
     manifest: str | None = None,
     prompt: str | None = None,
@@ -151,6 +159,13 @@ def build_spec(
     rows_per_source: int | None = None,
     replay_source: list[str] | None = None,
     replay_shards: int = 1,
+    replay_abstention_fraction: str = "0",
+    replay_seed: int = 42,
+    retention: str | None = None,
+    source_stage: str | None = None,
+    note: str | None = None,
+    screens: list[str] | None = None,
+    confirmation: str | None = None,
     timeout: int = 14400,
     startup_timeout: int = 900,
     hf_secret: str | None = None,
@@ -176,8 +191,8 @@ def build_spec(
             "timeout": timeout,
         }
     exporting = kind in CPU_KINDS
-    if base is not None and kind not in ("export", "smoke-weights"):
-        raise ValueError("--base only applies to export and smoke-weights")
+    if base is not None and kind not in ("export", "smoke-weights", "merge"):
+        raise ValueError("--base only applies to export, smoke-weights and merge")
     if (samples is not None) != (kind == "rollout"):
         raise ValueError("rollout needs --samples and no other route takes it")
     if exporting:
@@ -223,6 +238,27 @@ def build_spec(
             f"{shlex.join((*convert, '--source', source, '--out', out))} && {shlex.join((*convert, '--verify', out))}",
         ]
         return job
+    if kind == "merge":
+        # Blends are 3 x ~40 GB and are staged beside their output on the volume, so this is a volume-only CPU job.
+        job["env"]["HF_HUB_OFFLINE"] = "1"
+        tool = ("python", "-m", "scripts.tread.weight_space_merge")
+        if run:  # select: reads the ledger, the screens and the selected blend on the volume and rewrites the ledger
+            paths = [run, *(screens or ()), *([confirmation] if confirmation else [])]
+            if not screens or not all(_on_volume(path) for path in paths):
+                raise ValueError("merge select needs --run, --screens and an optional --confirmation on /outputs")
+            job["argv"] = [*tool, "select", "--run", run, "--screens", *screens]
+            job["argv"] += ["--confirmation", confirmation] if confirmation else []
+            return job
+        if source_stage not in ("warm-start", "reinforcement") or not all(
+            _on_volume(path) for path in (base, checkpoint, retention)
+        ):
+            raise ValueError("merge needs --base, --checkpoint and --retention on /outputs and a --source-stage")
+        job["argv"] = [
+            *(*tool, "materialize", "--base", base, "--candidate", checkpoint, "--source-stage", source_stage),
+            *("--retention", retention, "--approved-retention-caps", "--out", str(output / "blends")),
+            *(("--note", note) if note else ()),
+        ]
+        return job
     if exporting:
         if track not in EXPORT_TRACKS or not _on_volume(checkpoint):
             raise ValueError("export needs --track and a --checkpoint directory on the outputs volume")
@@ -240,6 +276,8 @@ def build_spec(
             raise ValueError(
                 "smoke checks need --track, --export and --weights (golden) or --run (weights) on /outputs"
             )
+        if fold_accept is not None and not (golden and _on_volume(fold_accept)):
+            raise ValueError("--fold-accept only applies to smoke-golden and must be on /outputs")
         job["env"]["HF_HUB_OFFLINE"] = "1"
         if not golden:
             if not steps or steps < 1:
@@ -263,6 +301,7 @@ def build_spec(
             model=export,
             family=TRACK_FAMILIES[track],
             weights=weights,
+            fold_accept=fold_accept,
         )
         return job
     if kind == "replay":
@@ -274,6 +313,8 @@ def build_spec(
             raise ValueError(f"replay needs distinct --replay-source values from the pinned sources {pinned}")
         if not 1 <= replay_shards <= MAX_REPLAY_SHARDS:
             raise ValueError(f"replay needs --replay-shards between 1 and {MAX_REPLAY_SHARDS}")
+        if not 0 <= Fraction(replay_abstention_fraction) <= 1:
+            raise ValueError("replay needs --replay-abstention-fraction within [0, 1]")
         job.update(
             server_image=VLLM_IMAGE,
             server_argv=_replay_server(),
@@ -286,6 +327,8 @@ def build_spec(
             rows_per_source=rows_per_source,
             replay_sources=[hub for hub in pinned if hub in selected],
             replay_shards=replay_shards,
+            replay_abstention_fraction=str(Fraction(replay_abstention_fraction)),
+            replay_seed=replay_seed,
         )
         return job
     if kind not in ("eval", "rollout"):
@@ -298,8 +341,8 @@ def build_spec(
     rollout = kind == "rollout"
     if not model or family not in FAMILIES or not (general or (dataset and manifest)):
         raise ValueError("eval needs --model, --family, --dataset and --manifest (or --general)")
-    if general and (dataset or manifest or prompt or keep_reasoning or split != "dev"):
-        raise ValueError("--general fixes the dev panel and its settings")
+    if general and (dataset or manifest or prompt or keep_reasoning or split not in GENERAL_PANELS):
+        raise ValueError("--general takes only --split dev or locked and fixes the panel and its settings")
     declared_model_revision(model)
     if rollout:
         # Offline GRPO's rollouts: the gpt-oss eval contract is its online sampling contract. Train rows only, and the
@@ -317,7 +360,7 @@ def build_spec(
                 f"rollout needs --family gpt-oss, --split train, --dataset/--manifest on /outputs, --samples 2..{MAX_SAMPLES}"
             )
         keep_reasoning = True
-    elif split not in ("dev", "final"):
+    elif not general and split not in ("dev", "final"):
         raise ValueError("eval needs split dev/final")
     if max_workers < 1:
         raise ValueError("eval needs a positive max-workers")
@@ -338,7 +381,7 @@ def build_spec(
         vllm_secret=vllm_secret,
         model=model,
         family=family,
-        dataset=GENERAL_DATASET if general else dataset,
+        dataset=general_dataset(split) if general else dataset,
         manifest=manifest,
         prompt=prompt,
         split=split,
@@ -361,9 +404,17 @@ def get_checkout_pin(root: Path, requested_commit: str | None, *, allow_dirty: b
     return commit, dirty
 
 
-def stage_checkout(root: Path, destination: Path, *, commit: str, dirty: bool, exclude: tuple[str, ...] = ()) -> str:
-    """Copy and hash tracked files, excluding sealed panel data before touching checkout paths."""
-    pathspec = [f":(exclude,glob){pattern}" for pattern in (LOCKED_PANEL, *exclude)]
+def stage_checkout(
+    root: Path,
+    destination: Path,
+    *,
+    commit: str,
+    dirty: bool,
+    exclude: tuple[str, ...] = (),
+    keep_locked: bool = False,
+) -> str:
+    """Copy and hash tracked files, excluding sealed panel data (unless a locked general eval needs it) before touching checkout paths."""
+    pathspec = [f":(exclude,glob){pattern}" for pattern in (*(() if keep_locked else (LOCKED_PANEL,)), *exclude)]
     out = subprocess.check_output(["git", "ls-files", "--cached", "-z", "--", *pathspec], cwd=root)
     digest = hashlib.sha256()
     for name in sorted(set(out.split(b"\0")) - {b""}):
@@ -405,10 +456,11 @@ def eval_launch_binding(job: dict) -> dict:
     rollout = job["kind"] == "rollout"
     if (
         job["kind"] not in ("eval", "rollout")
-        or job["split"] not in (("train",) if rollout else ("dev", "final"))
+        or job["split"] not in (("train",) if rollout else ("dev", "final", "locked"))
+        or (job["split"] == "locked" and not general)
         or not isinstance(model, str)
         or not model.strip()
-        or (general and (job["dataset"], job["split"], job["seeds"]) != (GENERAL_DATASET, "dev", [DEFAULT_SEED]))
+        or (general and (job["dataset"], job["seeds"]) != (general_dataset(job["split"]), [DEFAULT_SEED]))
     ):
         raise ValueError("expected a Modal evaluation launch naming a checkpoint and split")
     declared_model_revision(model)
@@ -515,13 +567,14 @@ def _run_eval(job: dict, endpoint: str, output: Path) -> None:
 
 
 def _run_general(job: dict, endpoint: str, output: Path) -> None:
-    """One greedy pass over the public general dev panel; the sealed locked panel is never staged or named."""
+    """One greedy pass over a general panel: dev, or locked only when this launch explicitly staged it."""
     binding = eval_launch_binding(job)
+    panel = job["split"]
     trajectory = output / f"general-seed-{DEFAULT_SEED}.jsonl"
-    env_kwargs = {"panel_set": "dev", "seed": DEFAULT_SEED, "grader_backend": "halo:modal"}
+    env_kwargs = {"panel_set": panel, "seed": DEFAULT_SEED, "grader_backend": "halo:modal"}
     settings = [arg for key, value in EVAL_SETTINGS.items() for arg in (f"--{key}", str(value))]
     argv = [
-        *("python", EVAL_SCRIPT, "--env_type", "tread_general", "--dataset", GENERAL_DATASET, "--split", "dev"),
+        *("python", EVAL_SCRIPT, "--env_type", "tread_general", "--dataset", general_dataset(panel), "--split", panel),
         *("--id_field", "item_id", "--context_fields", "item_id", "--env_kwargs", json.dumps(env_kwargs)),
         *("--num_examples", "0", "--num_samples", "1", "--max_turns", str(MAX_TURNS), *settings),
         *("--max_workers", str(job["max_workers"]), "--base_url", endpoint + "/v1", "--model", job["model"]),
@@ -545,6 +598,8 @@ def _run_general(job: dict, endpoint: str, output: Path) -> None:
 def _run_golden(job: dict, endpoint: str, output: Path) -> None:
     """Grade one smoke episode against the served export; the receipt carries the verdict, a miss exits nonzero."""
     argv = ["python", "-m", "scripts.tread.fit_export_smoke", "golden", "--weights", job["weights"]]
+    if job.get("fold_accept"):
+        argv += ["--fold-accept", job["fold_accept"]]
     subprocess.run(
         [*argv, "--base-url", endpoint + "/v1", "--sandbox", "modal", "--out", str(output / "golden.json")], check=True
     )
@@ -554,12 +609,13 @@ def _run_replay(job: dict, endpoint: str, output: Path) -> None:
     """Regenerate gpt-oss SFT replay replies from the served pinned base; sources come from their pinned Hub revisions."""
     from huggingface_hub import snapshot_download  # noqa: PLC0415 - heavy; only this route needs it
 
-    sources = [
-        source
-        for source in json.loads((Path(job["cwd"]) / REPLAY_SOURCES).read_text())["sources"]
-        if source["hub_id"] in job["replay_sources"]
+    pinned = json.loads((Path(job["cwd"]) / REPLAY_SOURCES).read_text())["sources"]
+    sources = [source for source in pinned if source["hub_id"] in job["replay_sources"]]
+    # Tool abstention borrows its schemas from the pinned Hermes source, so that one is cached too.
+    cached = sources + [
+        s for s in pinned if job["replay_abstention_fraction"] != "0" and s["adapter"] == "hermes" and s not in sources
     ]
-    for source in sources:
+    for source in cached:
         snapshot_download(
             source["hub_id"],
             repo_type="dataset",
@@ -585,6 +641,7 @@ def _run_replay(job: dict, endpoint: str, output: Path) -> None:
                 *("--source", source["hub_id"], "--shard", f"{shard}/{shards}"),
                 *("--tokenizer", _base_snapshot(job["model"])),
                 *("--rows-per-source", str(job["rows_per_source"]), "--base-url", endpoint + "/v1"),
+                *("--seed", str(job["replay_seed"]), "--abstention-fraction", job["replay_abstention_fraction"]),
                 *("--model", SERVED_MODEL, "--api-key-env", "VLLM_API_KEY"),
                 *("--max-usd", "1", "--price-in-per-m", "0", "--price-out-per-m", "0", "--out", str(part)),
             ]
@@ -767,7 +824,13 @@ def run_modal(
         return
 
     with tempfile.TemporaryDirectory(prefix="tread-modal-") as stage:
-        snapshot = stage_checkout(root, Path(stage), commit=job["commit"], dirty=job["dirty"])
+        snapshot = stage_checkout(
+            root,
+            Path(stage),
+            commit=job["commit"],
+            dirty=job["dirty"],
+            keep_locked=job.get("panel") == "general" and job["split"] == "locked",
+        )
         outputs = modal.Volume.from_name(output_volume, create_if_missing=False, version=2)
         volumes = {CACHE: cache, OUTPUTS: outputs}
         image = (
@@ -866,24 +929,40 @@ def main() -> None:
     parser.add_argument(
         "--track", choices=sorted(EXPORT_TRACKS), help="Export or smoke track; picks the official base"
     )
-    parser.add_argument("--checkpoint", help="Export: completed training checkpoint directory on the outputs volume")
-    parser.add_argument("--run", help="smoke-weights: short SFT output root on the outputs volume")
+    parser.add_argument(
+        "--checkpoint", help="Export: training checkpoint on the outputs volume; merge: candidate export"
+    )
+    parser.add_argument("--run", help="smoke-weights: short SFT output root; merge: the ledger to select from")
     parser.add_argument(
         "--export", help="smoke-weights/smoke-golden: standalone export directory on the outputs volume"
     )
     parser.add_argument("--steps", type=int, help="smoke-weights: optimizer steps the fit must record")
     parser.add_argument(
         "--base",
-        help="export/smoke-weights: warm-start directory on /outputs the adapter trained on, or the pinned official ID@revision",
+        help="export/smoke-weights: warm-start directory on /outputs the adapter trained on, or the pinned official ID@revision; merge: BF16 base",
     )
+    parser.add_argument("--retention", help="merge: dev tread-general-summary/1 receipt on the outputs volume")
+    parser.add_argument(
+        "--source-stage", choices=("warm-start", "reinforcement"), help="merge: producer of the candidate"
+    )
+    parser.add_argument("--note", help="merge: free-text provenance of the retention trigger, kept in the ledger")
+    parser.add_argument("--screens", nargs="+", help="merge select (with --run): screen receipts in alpha order")
+    parser.add_argument("--confirmation", help="merge select: confirmation receipt on the outputs volume")
     parser.add_argument("--samples", type=int, help="rollout: samples per train item (one seeded pass each)")
     parser.add_argument("--weights", help="smoke-golden: passing weights receipt on the outputs volume")
+    parser.add_argument(
+        "--fold-accept", help="smoke-golden: tread-fold-accept/1 receipt on the outputs volume for a logits-only block"
+    )
     parser.add_argument("--model", help="Pinned public Hub ID for staging; Hub ID or staged checkpoint path for eval")
     parser.add_argument("--family", choices=FAMILIES, help="Eval model family; picks the serving recipe")
     parser.add_argument("--dataset", help="Eval rows on the outputs volume or in the checkout")
     parser.add_argument("--manifest", help="Trusted item manifest on the outputs volume or in the checkout")
     parser.add_argument("--prompt", help="Optional methodology prompt in the checkout or on the outputs volume")
-    parser.add_argument("--split", choices=("dev", "final", "train"), help="Eval split (dev), or train for rollout")
+    parser.add_argument(
+        "--split",
+        choices=("dev", "final", "train", "locked"),
+        help="Eval split (dev), train for rollout, or locked with --general",
+    )
     parser.add_argument("--max-workers", type=int, default=DEFAULT_EVAL_WORKERS, help="Concurrent eval episodes")
     parser.add_argument("--rows-per-source", type=int, help="replay: licensed replay rows to generate per source")
     parser.add_argument(
@@ -897,8 +976,18 @@ def main() -> None:
         default=1,
         help=f"replay: parallel processes per source, 1 to {MAX_REPLAY_SHARDS}",
     )
+    parser.add_argument(
+        "--replay-abstention-fraction",
+        default="0",
+        help="replay: share of tool-free rows regenerated with unneeded Hermes tools offered; only no-call turns are kept",
+    )
+    parser.add_argument("--replay-seed", type=int, default=42, help="replay: candidate order and sampling seed")
     parser.add_argument("--keep-reasoning", action="store_true", help="Keep reasoning in saved eval trajectories")
-    parser.add_argument("--general", action="store_true", help="Eval: score the general retention dev panel")
+    parser.add_argument(
+        "--general",
+        action="store_true",
+        help="Eval: score a general retention panel (--split dev, or locked after the freeze)",
+    )
     parser.add_argument("--cache-volume", default="tread-hf-cache", help="Modal volume for the HF cache")
     parser.add_argument("--output-volume", default="tread-runs", help="Modal volume for run outputs")
     parser.add_argument("--hf-secret", help="Optional Modal secret holding HF_TOKEN")

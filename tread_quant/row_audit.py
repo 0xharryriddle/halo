@@ -146,7 +146,6 @@ def _licensed_replay(row, sources):
         borrowed = row.get("tools_from") or {}
         if (
             row["stratum"] != "tool-abstention"
-            or mode != "dataset"
             or sources.get(borrowed.get("source"), {}).get("adapter") != "hermes"
             or not borrowed.get("upstream_id")
             or not row.get("tools")

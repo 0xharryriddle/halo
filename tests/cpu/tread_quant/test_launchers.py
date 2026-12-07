@@ -6,6 +6,7 @@ import json
 import re
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -519,6 +520,10 @@ def _modal_args(kind):
         return [kind, "--model", "Qwen/Qwen3-4B-Instruct-2507", "--workspace", "research", "--timeout", "3600"]
     if kind == "convert-bf16":
         return [kind, "--output-name", "test", "--workspace", "research", "--timeout", "3600"]
+    if kind == "merge":
+        run = ["--output-name", "test", "--workspace", "research", "--timeout", "3600"]
+        blend = ["--base", "/outputs/b/model", "--checkpoint", "/outputs/c/model", "--retention", "/outputs/g.json"]
+        return [kind, *blend, "--source-stage", "warm-start", "--note", "exploratory", *run]
     if kind == "export":
         checkpoint = "/outputs/sft/training/checkpoint-3"
         run = ["--output-name", "test", "--workspace", "research", "--timeout", "3600"]
@@ -586,7 +591,7 @@ def _pricing(route):
     elif route == "modal-stage-weights":
         rates = _host_rates("-sandbox")
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache")]
-    elif route in ("modal-export", "modal-convert-bf16"):
+    elif route in ("modal-export", "modal-convert-bf16", "modal-merge"):
         rates = _host_rates("-sandbox")
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs")]
     else:
@@ -838,6 +843,7 @@ def test_hf_refuses_other_external_rewards_before_submission(source, offline_lau
         ("stage-weights", "4.2"),
         ("export", "15.6"),
         ("convert-bf16", "15.6"),
+        ("merge", "15.6"),
     ],
 )
 def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
@@ -909,7 +915,7 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
             "/hf-cache/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554"
         )
         return
-    cpu_only = kind in ("eval", "rollout", "replay", "export", "convert-bf16")
+    cpu_only = kind in ("eval", "rollout", "replay", "export", "convert-bf16", "merge")
     assert observations["function"]["gpu"] == (None if cpu_only else "B200:2")
     assert observations["volumes"] == ["tread-hf-cache", "tread-runs"]
     assert observations["function"]["nonpreemptible"] is cpu_only
@@ -919,7 +925,12 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
         "replay": {"cpu": (2, 8), "memory": (8192, 32768)},
         "export": {"cpu": (2, 4), "memory": (8192, 32768)},
         "convert-bf16": {"cpu": (2, 4), "memory": (8192, 32768)},
+        "merge": {"cpu": (2, 4), "memory": (8192, 32768)},
     }.get(kind, {"cpu": (2, 16), "memory": (8192, 131072)})
+    if kind == "merge":
+        argv = observations["remote"]["argv"]
+        assert argv[3:5] == ["materialize", "--base"] and "--approved-retention-caps" in argv
+        assert argv[argv.index("--out") + 1] == "/outputs/test/blends"
     if kind == "convert-bf16":
         command = observations["remote"]["argv"][-1]
         snapshot = "models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee"
@@ -972,6 +983,7 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
         {"rows_per_source": 0},
         {"replay_shards": 0},
         {"replay_shards": 17},
+        {"replay_abstention_fraction": "3/2"},
         {"replay_source": ["Other/data"]},
         {"replay_source": ["OpenAssistant/oasst1"] * 2},
     ):
@@ -1018,7 +1030,7 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
     for argv in commands:
         assert argv[:3] == ["python", "-m", "tread_quant.replay"]
         assert {flag: eval_matrix.option(argv, flag) for flag in expected} == expected
-        assert "--abstention-fraction" not in argv  # tool abstention is dataset-mode only
+        assert eval_matrix.option(argv, "--abstention-fraction") == "0" and eval_matrix.option(argv, "--seed") == "42"
     merged = (output / "oss-replay.jsonl").read_text().splitlines()
     assert len(merged) == len(sources) and sorted(output.iterdir()) == [output / "oss-replay.jsonl"]
 
@@ -1160,6 +1172,25 @@ def test_modal_replay_runs_one_process_per_selected_source_and_shard_and_keeps_p
     assert not (output / "oss-replay.jsonl").exists()
     assert (output / "oss-replay.jsonl.0.1.part.partial").read_text() == "accepted\n"
 
+    # Tool abstention caches the pinned Hermes source for its schemas without generating rows from it.
+    abstain = {
+        **modal_app.build_spec(
+            "replay", replay_source=[oasst], replay_abstention_fraction="1", replay_seed=7, **options
+        )
+    }
+    assert abstain["replay_abstention_fraction"] == "1"
+    FakeProc.failing = None
+    downloads.clear()
+    commands.clear()
+    shutil.rmtree(output)
+    output.mkdir()
+    modal_app._run_replay({**abstain, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", output)
+    assert downloads == [oasst, "NousResearch/hermes-function-calling-v1"]
+    assert {eval_matrix.option(a, "--source") for a in commands} == {oasst}
+    assert {(eval_matrix.option(a, "--abstention-fraction"), eval_matrix.option(a, "--seed")) for a in commands} == {
+        ("1", "7")
+    }
+
 
 def test_modal_export_runs_the_pinned_offline_export_on_cpu():
     options = {
@@ -1222,6 +1253,19 @@ def test_modal_export_and_smoke_weights_take_the_warm_start_the_adapter_trained_
             modal_app.build_spec("smoke-weights", base=fault, **smoke)
     with pytest.raises(ValueError, match="--base"):
         modal_app.build_spec("convert-bf16", base=warm, commit=PIN, output_name="c")
+
+
+def test_modal_merge_select_binds_the_volume_ledger_screens_and_confirmation():
+    options = {"commit": PIN, "output_name": "s", "run": "/outputs/b/blends/run.json"}
+    argv = modal_app.build_spec("merge", screens=["/outputs/s1.json"], confirmation="/outputs/c.json", **options)[
+        "argv"
+    ]
+    assert argv[-6:] == ["--run", options["run"], "--screens", "/outputs/s1.json", "--confirmation", "/outputs/c.json"]
+    for fault in (["/tmp/s1.json"], None):
+        with pytest.raises(ValueError, match="merge select"):
+            modal_app.build_spec("merge", screens=fault, **options)
+    with pytest.raises(ValueError, match="merge needs"):
+        modal_app.build_spec("merge", commit=PIN, output_name="m", base="/outputs/b", checkpoint="/tmp/c")
 
 
 def test_modal_rollout_serves_the_checkpoint_under_its_own_name_and_reads_train_rows_only(tmp_path, monkeypatch):

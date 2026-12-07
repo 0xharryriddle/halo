@@ -1,6 +1,7 @@
 """Stage BF16 base-delta blends, verify both endpoints, and record dev-only selection."""
 
 import argparse
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -10,12 +11,25 @@ from transformers import AutoConfig
 
 from halo.checkpoint.reading import iter_checkpoint_shard_entries, resolve_checkpoint_weights
 from halo.checkpoint.tools.model_merge import merge_models
-from tread_quant.gate_policy import DECISION_SCHEMA, EXIT_CODE, file_sha256, load_policy, read_object, write_receipt
+from tread_quant.gate_policy import (
+    DECISION_SCHEMA,
+    EXIT_CODE,
+    candidate_retention,
+    file_sha256,
+    load_policy,
+    read_object,
+    write_receipt,
+)
 
 SCHEMA = "tread-weight-space-merge/1"
 TRACK_FOR_MODEL = {"gpt_oss": "ft-gpt-oss", "qwen3": "ft-hf"}
 CONFIG_PROVENANCE = {"_name_or_path", "transformers_version", "dtype", "torch_dtype", "use_cache", "pad_token_id"}
 TOKENIZER_ASSETS = ("tokenizer", "vocab", "merges", "special_tokens", "added_tokens", "chat_template")
+
+
+def _same_path(recorded: str | None, path: Path) -> bool:
+    """A recorded model name and a launch path may reach one checkpoint through different mounts (symlinks)."""
+    return recorded is not None and Path(recorded).resolve() == path.resolve()
 
 
 def _files_sha256(path: Path) -> dict[str, str]:
@@ -75,9 +89,16 @@ def _verify_endpoint(output: Path, source: dict[str, str]) -> None:
 
 
 def materialize(
-    base: Path, candidate: Path, out: Path, *, source_stage: str = "warm-start", retention: Path | None = None
+    base: Path,
+    candidate: Path,
+    out: Path,
+    *,
+    source_stage: str = "warm-start",
+    retention: Path | None = None,
+    note: str | None = None,
 ) -> dict:
     """Hash local inputs, run Halo's linear merge, and publish verified blends atomically."""
+    published_out = Path(os.path.abspath(out))  # blends are named as served (a mount path), not as the mount resolves
     base, candidate, out = (p.resolve() for p in (base, candidate, out))
     if base == candidate or out.exists() or any(out.is_relative_to(p) for p in (base, candidate)):
         raise ValueError("use distinct base and candidate checkpoints and a new output outside both")
@@ -105,6 +126,7 @@ def materialize(
         "retention_trigger": {"path": str(retention.resolve()), "sha256": file_sha256(retention)}
         if retention
         else None,
+        "note": note,
         "base": {"path": str(base), "files_sha256": base_hashes},
         "candidate": {"path": str(candidate), "files_sha256": candidate_hashes},
         "endpoints": [],
@@ -150,7 +172,7 @@ def materialize(
                         file.unlink()
                 dest.rmdir()
             else:
-                report["blends"].append({**entry, "path": str(out / name)})
+                report["blends"].append({**entry, "path": str(published_out / name)})
         write_receipt(published / "run.json", report)
         published.rename(out)
     return report
@@ -254,6 +276,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=("warm-start", "reinforcement"),
         help="stage that produced the candidate",
     )
+    merge.add_argument("--note", help="free-text provenance of the retention trigger, recorded in the ledger")
     select = commands.add_parser("select", help="record the dev-only alpha selection")
     select.add_argument("--run", type=Path, required=True, help="merge ledger written by materialize")
     select.add_argument("--screens", type=Path, nargs="+", required=True, help="dev screen receipts in alpha order")
@@ -267,15 +290,21 @@ def main(argv: list[str] | None = None) -> int:
             models = {a["name"]: a["model"] for a in retention["arms"]}
             if (
                 retention["set"] != "dev"
-                or caps["verdict"] != "block"
-                or caps["critical_failures"] != 0
+                or candidate_retention(args.retention, retention)[1:] != (0, "block")
                 or not caps["breached"]
                 or any(caps.get(k) != v for k, v in policy["retention"].items())
-                or models.get("candidate") != str(args.candidate.resolve())
-                or models.get("baseline") != str(args.base.resolve())
+                or not _same_path(models.get("candidate"), args.candidate)
+                or not _same_path(models.get("baseline"), args.base)
             ):
                 raise ValueError("merge requires a measured numeric dev retention breach for these exact checkpoints")
-            materialize(args.base, args.candidate, args.out, source_stage=args.source_stage, retention=args.retention)
+            materialize(
+                args.base,
+                args.candidate,
+                args.out,
+                source_stage=args.source_stage,
+                retention=args.retention,
+                note=args.note,
+            )
             return 0
         return EXIT_CODE[select_alpha(args.run, args.screens, args.confirmation)["verdict"]]
     except (OSError, ValueError, KeyError) as exc:

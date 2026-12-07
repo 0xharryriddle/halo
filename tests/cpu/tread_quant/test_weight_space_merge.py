@@ -8,7 +8,7 @@ from tokenizers.models import WordLevel
 from transformers import GptOssConfig, GptOssForCausalLM, PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
 from halo.checkpoint.reading import iter_checkpoint_tensors
-from scripts.tread.weight_space_merge import materialize, select_alpha
+from scripts.tread.weight_space_merge import _same_path, materialize, select_alpha
 from tests.common.models import TINY_GPTOSS_CONFIG, TINY_QWEN3_CONFIG
 
 
@@ -57,6 +57,17 @@ def test_materialized_checkpoint_reloads_and_preserves_weights(materialized):
             torch.testing.assert_close(reloaded.state_dict()[key], merged[key], rtol=0, atol=0)
     else:
         assert reloaded.lm_head.weight is reloaded.model.embed_tokens.weight
+
+
+def test_blends_keep_the_served_mount_path_and_the_retention_check_resolves_mounts(materialized, tmp_path):
+    (base, candidate), _, _, _ = materialized
+    mount = tmp_path / "mount"
+    mount.symlink_to(base.parent)  # a volume mounted under /outputs that resolves elsewhere
+    record = materialize(mount / "base", mount / "candidate", mount / "served")
+    assert [b["path"] for b in record["blends"]][0] == str(mount / "served" / "alpha-0.85")
+    models = {"baseline": str(mount / "base"), "candidate": str(mount / "candidate")}
+    assert all(_same_path(models[k], p) for k, p in (("baseline", base), ("candidate", candidate)))
+    assert not _same_path(models["baseline"], candidate) and not _same_path(None, base)
 
 
 def test_merge_blocks_shape_or_dtype_drift(materialized, tmp_path):

@@ -8,7 +8,15 @@ import torch
 from safetensors.torch import save_file
 
 from scripts.tread import fit_export_smoke
-from scripts.tread.fit_export_smoke import _fit_checks, _frozen_base, _server_url, compare_logits, finite_steps
+from scripts.tread.fit_export_smoke import (
+    _fit_checks,
+    _frozen_base,
+    _server_url,
+    compare_logits,
+    finite_steps,
+    fold_accepted,
+    served_export,
+)
 from scripts.tread.serve_parity import first_mismatch, inspect_tool_turn
 from tread_quant.exhibit import select_cases, verify_submission
 from tread_quant.gate_policy import tree_sha256
@@ -100,6 +108,50 @@ def test_golden_server_url_matches_the_sandbox_that_grades():
     ):
         with pytest.raises(ValueError):
             _server_url(bad, sandbox)
+
+
+def test_fold_acceptance_covers_only_a_logits_block_of_the_same_adapter_and_export():
+    weights = {
+        "verdict": "block",
+        "error": f"ValueError: {fit_export_smoke.LOGITS_BLOCK}",
+        "standalone_reload": True,
+        "adapter_sha256": "a" * 64,
+        "export_files_sha256": {"model.safetensors": "e" * 64},
+    }
+    accepted = {
+        "verdict": "pass",
+        "decision": "D-096",
+        "weights_sha256": "w" * 64,
+        "adapter_sha256": "a" * 64,
+        "export_files_sha256": {"model.safetensors": "e" * 64},
+    }
+    assert fold_accepted(weights, accepted, "w" * 64)
+    assert not fold_accepted(weights, None, "w" * 64)
+    assert not fold_accepted(weights, accepted, "x" * 64)
+    for change in (
+        {"error": "ValueError: frozen base tensor changed: lm_head.weight"},
+        {"verdict": "pass"},
+        {"standalone_reload": False},
+        {"adapter_sha256": "b" * 64},
+        {"export_files_sha256": {"model.safetensors": "f" * 64}},
+    ):
+        assert not fold_accepted({**weights, **change}, accepted, "w" * 64)
+    for change in ({"verdict": "block"}, {"decision": ""}):
+        assert not fold_accepted(weights, {**accepted, **change}, "w" * 64)
+
+
+def test_golden_requests_the_advertised_id_of_the_hashed_export_through_a_mount_symlink(tmp_path):
+    export = tmp_path / "volume" / "run-export" / "model"
+    export.mkdir(parents=True)
+    (tmp_path / "outputs").symlink_to(tmp_path / "volume")
+    mounted = str(tmp_path / "outputs" / "run-export" / "model")
+    other = tmp_path / "volume" / "other"
+    other.mkdir()
+    card = SimpleNamespace(id=mounted, root=mounted)
+    assert served_export([SimpleNamespace(id=str(other), root=str(other)), card], export.resolve()) == mounted
+    for cards in ([SimpleNamespace(id=mounted, root=str(other))], [SimpleNamespace(id=mounted, root=None)], []):
+        with pytest.raises(ValueError):
+            served_export(cards, export.resolve())
 
 
 def test_first_mismatch_reports_substitution_and_truncation():

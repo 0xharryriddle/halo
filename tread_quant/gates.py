@@ -25,6 +25,7 @@ from tread_quant.gate_policy import (
     DECISION_SCHEMA,
     EXIT_CODE,
     TRACKS,
+    candidate_retention,
     file_sha256,
     load_policy,
     read_object,
@@ -171,18 +172,18 @@ def _retention(
         raise ValueError("general retention is not the requested matched dev comparison")
     measured = report["caps"]
     decision.metrics.setdefault("retention", {})[arms["baseline"]] = measured
-    if measured["critical_failures"]:
+    details, critical, verdict = candidate_retention(path, report)
+    decision.pin(details)
+    if critical:
         decision.note("block", "general panel recorded a critical sandbox, protocol or format failure")
     elif any(measured.get(key) != value for key, value in caps.items()) or not approved:
         decision.note("hold", "general retention requires the frozen caps and recorded owner approval")
-    elif measured["verdict"] == "block" and measured["breached"]:
+    elif verdict == "block":
         decision.note("block", "general retention cap breached: " + ", ".join(measured["breached"]))
-    elif measured["verdict"] == "pass" and not measured["breached"]:
+    elif verdict == "pass":
         decision.note("pass", "measured general retention passed")
-    elif measured["verdict"] == "incomplete":
-        decision.note("hold", "general retention evidence is incomplete")
     else:
-        raise ValueError("inconsistent general retention verdict")
+        decision.note("hold", "general retention evidence is incomplete")
 
 
 def _base_retention(panel: Panel, decision: Decision, policy: dict, args: argparse.Namespace) -> None:
@@ -463,6 +464,7 @@ def _parser() -> argparse.ArgumentParser:
     pair.add_argument("--manifest", type=Path, required=True)
     pair.add_argument("--seed", type=int, action="append", required=True)
     pair.add_argument("--arm", nargs=3, metavar=("NAME", "MODEL", "DIRECTORY"), action="append", required=True)
+    pair.add_argument("--split", choices=("dev", "final"), default="dev")
     pair.add_argument("--out", type=Path, required=True)
     lock = commands.add_parser("lock-panel", help="Lock manifest bytes and sampling seeds before scoring")
     lock.add_argument("--manifest", type=Path, required=True)
@@ -505,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.gate in ("pair-summary", "lock-panel"):
         try:
             if args.gate == "pair-summary":
-                pair_summary(args.manifest, args.seed, args.arm, args.out)
+                pair_summary(args.manifest, args.seed, args.arm, args.out, args.split)
             else:
                 spec = {
                     "schema": LOCK_SCHEMA,
