@@ -32,6 +32,7 @@ from halo.model_loading.parallel.peft_setup import build_peft_config, split_expe
 from halo.models.attention.gpt_oss_sinks import neutralized_sink_floor
 from scripts.tread.eval_matrix import BASE_REVISIONS, HARMONY_CALL_TOKEN_ID, ROOT, build_eval_contract, eval_env_kwargs
 from scripts.tread.export_checkpoint import (
+    BASE_SNAPSHOT_IGNORE,
     RECEIPT,
     load_tokenizer,
     resolve_warm_start,
@@ -161,7 +162,11 @@ def _fit_checks(args, receipt):
             revision,
         ):
             raise ValueError("the smoke adapter does not name the SFT recipe's original pinned base")
-        base = Path(snapshot_download(spec.model, revision=revision, local_files_only=True))
+        base = Path(
+            snapshot_download(
+                spec.model, revision=revision, local_files_only=True, ignore_patterns=BASE_SNAPSHOT_IGNORE
+            )
+        )
     else:
         # A warm-start lineage must agree three ways: the adapter's recorded base, the base's own receipt and the
         # export's recorded path and content digest.
