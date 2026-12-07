@@ -10,7 +10,15 @@ from transformers import AutoConfig
 
 from halo.checkpoint.reading import iter_checkpoint_shard_entries, resolve_checkpoint_weights
 from halo.checkpoint.tools.model_merge import merge_models
-from tread_quant.gate_policy import DECISION_SCHEMA, EXIT_CODE, file_sha256, load_policy, read_object, write_receipt
+from tread_quant.gate_policy import (
+    DECISION_SCHEMA,
+    EXIT_CODE,
+    candidate_retention,
+    file_sha256,
+    load_policy,
+    read_object,
+    write_receipt,
+)
 
 SCHEMA = "tread-weight-space-merge/1"
 TRACK_FOR_MODEL = {"gpt_oss": "ft-gpt-oss", "qwen3": "ft-hf"}
@@ -267,8 +275,7 @@ def main(argv: list[str] | None = None) -> int:
             models = {a["name"]: a["model"] for a in retention["arms"]}
             if (
                 retention["set"] != "dev"
-                or caps["verdict"] != "block"
-                or caps["critical_failures"] != 0
+                or candidate_retention(args.retention, retention)[1:] != (0, "block")
                 or not caps["breached"]
                 or any(caps.get(k) != v for k, v in policy["retention"].items())
                 or models.get("candidate") != str(args.candidate.resolve())

@@ -8,7 +8,7 @@ import pytest
 from scripts.tread import eval_matrix, modal_app
 from tread_quant import gates
 from tread_quant.gate_panels import pair_summary
-from tread_quant.gate_policy import file_sha256, load_policy
+from tread_quant.gate_policy import candidate_retention, file_sha256, load_policy
 from tread_quant.gates import main
 from tread_quant.halo_env import SYSTEM_PROMPT
 
@@ -98,7 +98,18 @@ def _gate(name, path, capsys, flags=()):
     return rc, report
 
 
-def _retention(path, base, model, verdict="pass"):
+def _retention(path, base, model, verdict="pass", critical=()):
+    _json(
+        path.with_name("general_details.json"),
+        {
+            "schema": "tread-general-details/1",
+            "strata": [{"arm": "candidate", "n_missing": 0}],
+            "critical": [
+                {"arm": arm, "item_id": f"ifeval-{i}", "seed": 1729, "kind": "protocol"}
+                for i, arm in enumerate(critical)
+            ],
+        },
+    )
     return _json(
         path,
         {
@@ -108,12 +119,24 @@ def _retention(path, base, model, verdict="pass"):
             "caps": {
                 "max_stratum_loss_pp": 5.0,
                 "max_macro_loss_pp": 3.0,
-                "verdict": verdict,
-                "critical_failures": 0,
+                "verdict": "block" if critical else verdict,
+                "critical_failures": len(critical),
                 "breached": ["python"] if verdict == "block" else [],
             },
         },
     )
+
+
+def test_only_the_candidates_critical_failures_block_retention(tmp_path):
+    general = tmp_path / "general.json"
+    _retention(general, "Qwen/base", "candidate", critical=("baseline", "baseline"))
+    assert candidate_retention(general, json.loads(general.read_text()))[1:] == (0, "pass")
+    _retention(general, "Qwen/base", "candidate", critical=("baseline", "candidate"))
+    assert candidate_retention(general, json.loads(general.read_text()))[1:] == (1, "block")
+    report = json.loads(general.read_text())
+    report["caps"]["critical_failures"] = 3  # details written for another summary
+    with pytest.raises(ValueError, match="do not belong"):
+        candidate_retention(general, report)
 
 
 def _review(path, subject, *checks):
