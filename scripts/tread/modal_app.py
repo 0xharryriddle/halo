@@ -73,7 +73,13 @@ ARM_SCHEMA = "tread-modal-eval-arm/1"
 GENERAL_ARM_SCHEMA = "tread-modal-general-arm/1"
 ROLLOUT_ARM_SCHEMA = "tread-modal-rollout-arm/1"
 MAX_SAMPLES = 16
-GENERAL_DATASET = "tread_quant/general/data/dev.jsonl"
+GENERAL_PANELS = ("dev", "locked")
+
+
+def general_dataset(panel: str) -> str:
+    return f"tread_quant/general/data/{panel}.jsonl"
+
+
 DEFAULT_EVAL_WORKERS = 16
 LOCKED_PANEL = "tread_quant/general/data/locked*.jsonl"
 
@@ -335,8 +341,8 @@ def build_spec(
     rollout = kind == "rollout"
     if not model or family not in FAMILIES or not (general or (dataset and manifest)):
         raise ValueError("eval needs --model, --family, --dataset and --manifest (or --general)")
-    if general and (dataset or manifest or prompt or keep_reasoning or split != "dev"):
-        raise ValueError("--general fixes the dev panel and its settings")
+    if general and (dataset or manifest or prompt or keep_reasoning or split not in GENERAL_PANELS):
+        raise ValueError("--general takes only --split dev or locked and fixes the panel and its settings")
     declared_model_revision(model)
     if rollout:
         # Offline GRPO's rollouts: the gpt-oss eval contract is its online sampling contract. Train rows only, and the
@@ -354,7 +360,7 @@ def build_spec(
                 f"rollout needs --family gpt-oss, --split train, --dataset/--manifest on /outputs, --samples 2..{MAX_SAMPLES}"
             )
         keep_reasoning = True
-    elif split not in ("dev", "final"):
+    elif not general and split not in ("dev", "final"):
         raise ValueError("eval needs split dev/final")
     if max_workers < 1:
         raise ValueError("eval needs a positive max-workers")
@@ -375,7 +381,7 @@ def build_spec(
         vllm_secret=vllm_secret,
         model=model,
         family=family,
-        dataset=GENERAL_DATASET if general else dataset,
+        dataset=general_dataset(split) if general else dataset,
         manifest=manifest,
         prompt=prompt,
         split=split,
@@ -398,9 +404,17 @@ def get_checkout_pin(root: Path, requested_commit: str | None, *, allow_dirty: b
     return commit, dirty
 
 
-def stage_checkout(root: Path, destination: Path, *, commit: str, dirty: bool, exclude: tuple[str, ...] = ()) -> str:
-    """Copy and hash tracked files, excluding sealed panel data before touching checkout paths."""
-    pathspec = [f":(exclude,glob){pattern}" for pattern in (LOCKED_PANEL, *exclude)]
+def stage_checkout(
+    root: Path,
+    destination: Path,
+    *,
+    commit: str,
+    dirty: bool,
+    exclude: tuple[str, ...] = (),
+    keep_locked: bool = False,
+) -> str:
+    """Copy and hash tracked files, excluding sealed panel data (unless a locked general eval needs it) before touching checkout paths."""
+    pathspec = [f":(exclude,glob){pattern}" for pattern in (*(() if keep_locked else (LOCKED_PANEL,)), *exclude)]
     out = subprocess.check_output(["git", "ls-files", "--cached", "-z", "--", *pathspec], cwd=root)
     digest = hashlib.sha256()
     for name in sorted(set(out.split(b"\0")) - {b""}):
@@ -442,10 +456,11 @@ def eval_launch_binding(job: dict) -> dict:
     rollout = job["kind"] == "rollout"
     if (
         job["kind"] not in ("eval", "rollout")
-        or job["split"] not in (("train",) if rollout else ("dev", "final"))
+        or job["split"] not in (("train",) if rollout else ("dev", "final", "locked"))
+        or (job["split"] == "locked" and not general)
         or not isinstance(model, str)
         or not model.strip()
-        or (general and (job["dataset"], job["split"], job["seeds"]) != (GENERAL_DATASET, "dev", [DEFAULT_SEED]))
+        or (general and (job["dataset"], job["seeds"]) != (general_dataset(job["split"]), [DEFAULT_SEED]))
     ):
         raise ValueError("expected a Modal evaluation launch naming a checkpoint and split")
     declared_model_revision(model)
@@ -552,13 +567,14 @@ def _run_eval(job: dict, endpoint: str, output: Path) -> None:
 
 
 def _run_general(job: dict, endpoint: str, output: Path) -> None:
-    """One greedy pass over the public general dev panel; the sealed locked panel is never staged or named."""
+    """One greedy pass over a general panel: dev, or locked only when this launch explicitly staged it."""
     binding = eval_launch_binding(job)
+    panel = job["split"]
     trajectory = output / f"general-seed-{DEFAULT_SEED}.jsonl"
-    env_kwargs = {"panel_set": "dev", "seed": DEFAULT_SEED, "grader_backend": "halo:modal"}
+    env_kwargs = {"panel_set": panel, "seed": DEFAULT_SEED, "grader_backend": "halo:modal"}
     settings = [arg for key, value in EVAL_SETTINGS.items() for arg in (f"--{key}", str(value))]
     argv = [
-        *("python", EVAL_SCRIPT, "--env_type", "tread_general", "--dataset", GENERAL_DATASET, "--split", "dev"),
+        *("python", EVAL_SCRIPT, "--env_type", "tread_general", "--dataset", general_dataset(panel), "--split", panel),
         *("--id_field", "item_id", "--context_fields", "item_id", "--env_kwargs", json.dumps(env_kwargs)),
         *("--num_examples", "0", "--num_samples", "1", "--max_turns", str(MAX_TURNS), *settings),
         *("--max_workers", str(job["max_workers"]), "--base_url", endpoint + "/v1", "--model", job["model"]),
@@ -808,7 +824,13 @@ def run_modal(
         return
 
     with tempfile.TemporaryDirectory(prefix="tread-modal-") as stage:
-        snapshot = stage_checkout(root, Path(stage), commit=job["commit"], dirty=job["dirty"])
+        snapshot = stage_checkout(
+            root,
+            Path(stage),
+            commit=job["commit"],
+            dirty=job["dirty"],
+            keep_locked=job.get("panel") == "general" and job["split"] == "locked",
+        )
         outputs = modal.Volume.from_name(output_volume, create_if_missing=False, version=2)
         volumes = {CACHE: cache, OUTPUTS: outputs}
         image = (
@@ -936,7 +958,11 @@ def main() -> None:
     parser.add_argument("--dataset", help="Eval rows on the outputs volume or in the checkout")
     parser.add_argument("--manifest", help="Trusted item manifest on the outputs volume or in the checkout")
     parser.add_argument("--prompt", help="Optional methodology prompt in the checkout or on the outputs volume")
-    parser.add_argument("--split", choices=("dev", "final", "train"), help="Eval split (dev), or train for rollout")
+    parser.add_argument(
+        "--split",
+        choices=("dev", "final", "train", "locked"),
+        help="Eval split (dev), train for rollout, or locked with --general",
+    )
     parser.add_argument("--max-workers", type=int, default=DEFAULT_EVAL_WORKERS, help="Concurrent eval episodes")
     parser.add_argument("--rows-per-source", type=int, help="replay: licensed replay rows to generate per source")
     parser.add_argument(
@@ -957,7 +983,11 @@ def main() -> None:
     )
     parser.add_argument("--replay-seed", type=int, default=42, help="replay: candidate order and sampling seed")
     parser.add_argument("--keep-reasoning", action="store_true", help="Keep reasoning in saved eval trajectories")
-    parser.add_argument("--general", action="store_true", help="Eval: score the general retention dev panel")
+    parser.add_argument(
+        "--general",
+        action="store_true",
+        help="Eval: score a general retention panel (--split dev, or locked after the freeze)",
+    )
     parser.add_argument("--cache-volume", default="tread-hf-cache", help="Modal volume for the HF cache")
     parser.add_argument("--output-volume", default="tread-runs", help="Modal volume for run outputs")
     parser.add_argument("--hf-secret", help="Optional Modal secret holding HF_TOKEN")
