@@ -98,7 +98,7 @@ def _gate(name, path, capsys, flags=()):
     return rc, report
 
 
-def _retention(path, base, model, verdict="pass", critical=()):
+def _retention(path, base, model, verdict="pass", critical=(), infra_invalid=0):
     _json(
         path.with_name("general_details.json"),
         {
@@ -110,7 +110,7 @@ def _retention(path, base, model, verdict="pass", critical=()):
             ],
         },
     )
-    return _json(
+    summary = _json(
         path,
         {
             "schema": "tread-general-summary/1",
@@ -125,6 +125,11 @@ def _retention(path, base, model, verdict="pass", critical=()):
             },
         },
     )
+    if infra_invalid:
+        report = json.loads(summary.read_text())
+        report["strata"] = [{"arm": "candidate", "stratum": "python", "n_infra_invalid": infra_invalid}]
+        summary = _json(path, report)
+    return summary
 
 
 def test_only_the_candidates_critical_failures_block_retention(tmp_path):
@@ -137,6 +142,16 @@ def test_only_the_candidates_critical_failures_block_retention(tmp_path):
     report["caps"]["critical_failures"] = 3  # details written for another summary
     with pytest.raises(ValueError, match="do not belong"):
         candidate_retention(general, report)
+
+
+def test_a_baseline_critical_does_not_hide_an_incomplete_candidate(tmp_path):
+    # The summary says block (baseline critical); the infra-invalid trial leaves the comparison incomplete.
+    general = _retention(tmp_path / "general.json", "Qwen/base", "candidate", critical=("baseline",), infra_invalid=1)
+    assert candidate_retention(general, json.loads(general.read_text()))[1:] == (0, "incomplete")
+    decision = gates.Decision("warm-start", TRACK, "0" * 64)
+    caps = {"max_stratum_loss_pp": 5.0, "max_macro_loss_pp": 3.0}
+    gates._retention(decision, general, "candidate", caps, True, baseline="Qwen/base")
+    assert decision.report["verdict"] == "hold"
 
 
 def _review(path, subject, *checks):

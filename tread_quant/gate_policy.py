@@ -55,7 +55,11 @@ def candidate_retention(path: Path, report: dict) -> tuple[Path, int, str]:
     if len(entries) != caps["critical_failures"] or {e["arm"] for e in entries} - {a["name"] for a in report["arms"]}:
         raise ValueError(f"{details_path}: general details do not belong to {path}")
     critical = sum(e["arm"] == "candidate" for e in entries)
-    missing = caps["verdict"] == "incomplete" or any(s["n_missing"] for s in details["strata"])
+    missing = (
+        caps["verdict"] == "incomplete"
+        or any(s["n_missing"] for s in details["strata"])
+        or any(s.get("n_infra_invalid") for s in report.get("strata", []))
+    )
     return details_path, critical, "block" if critical or caps["breached"] else "incomplete" if missing else "pass"
 
 
