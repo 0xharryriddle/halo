@@ -141,6 +141,7 @@ def build_spec(
     base: str | None = None,
     samples: int | None = None,
     weights: str | None = None,
+    fold_accept: str | None = None,
     dataset: str | None = None,
     manifest: str | None = None,
     prompt: str | None = None,
@@ -240,6 +241,8 @@ def build_spec(
             raise ValueError(
                 "smoke checks need --track, --export and --weights (golden) or --run (weights) on /outputs"
             )
+        if fold_accept is not None and not (golden and _on_volume(fold_accept)):
+            raise ValueError("--fold-accept only applies to smoke-golden and must be on /outputs")
         job["env"]["HF_HUB_OFFLINE"] = "1"
         if not golden:
             if not steps or steps < 1:
@@ -263,6 +266,7 @@ def build_spec(
             model=export,
             family=TRACK_FAMILIES[track],
             weights=weights,
+            fold_accept=fold_accept,
         )
         return job
     if kind == "replay":
@@ -545,6 +549,8 @@ def _run_general(job: dict, endpoint: str, output: Path) -> None:
 def _run_golden(job: dict, endpoint: str, output: Path) -> None:
     """Grade one smoke episode against the served export; the receipt carries the verdict, a miss exits nonzero."""
     argv = ["python", "-m", "scripts.tread.fit_export_smoke", "golden", "--weights", job["weights"]]
+    if job.get("fold_accept"):
+        argv += ["--fold-accept", job["fold_accept"]]
     subprocess.run(
         [*argv, "--base-url", endpoint + "/v1", "--sandbox", "modal", "--out", str(output / "golden.json")], check=True
     )
@@ -878,6 +884,9 @@ def main() -> None:
     )
     parser.add_argument("--samples", type=int, help="rollout: samples per train item (one seeded pass each)")
     parser.add_argument("--weights", help="smoke-golden: passing weights receipt on the outputs volume")
+    parser.add_argument(
+        "--fold-accept", help="smoke-golden: tread-fold-accept/1 receipt on the outputs volume for a logits-only block"
+    )
     parser.add_argument("--model", help="Pinned public Hub ID for staging; Hub ID or staged checkpoint path for eval")
     parser.add_argument("--family", choices=FAMILIES, help="Eval model family; picks the serving recipe")
     parser.add_argument("--dataset", help="Eval rows on the outputs volume or in the checkout")

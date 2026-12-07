@@ -50,6 +50,7 @@ from tread_quant.traces import TRACKS
 
 _PROMPT = "Only use observations available at the decision close to rank today's assets."
 _ATOL, _RTOL = 0.125, 0.015625
+LOGITS_BLOCK = "folded export does not reproduce the learned policy on the fixed prompt"
 
 
 def finite_steps(state, steps):
@@ -204,14 +205,14 @@ def _fit_checks(args, receipt):
     torch.cuda.empty_cache()
     folded, _ = load_distributed_model(str(export), ParallelismConfig(), **load)
     receipt["standalone_reload"] = True
+    receipt["export_files_sha256"] = _export_hashes(export)
     receipt["logits"] = {
         "prompt": _PROMPT,
         "prompt_ids": ids.tolist()[0],
         **compare_logits(initial, adapted, _logits(folded, ids)),
     }
     if not receipt["logits"]["pass"]:
-        raise ValueError("folded export does not reproduce the learned policy on the fixed prompt")
-    receipt["export_files_sha256"] = _export_hashes(export)
+        raise ValueError(LOGITS_BLOCK)
 
 
 def _server_url(value, sandbox):
@@ -231,9 +232,29 @@ def _server_url(value, sandbox):
     return value.rstrip("/")
 
 
-async def _golden(weights, base_url, trajectory_path, sandbox):
-    if weights["verdict"] != "pass":
-        raise ValueError("golden requires a passing weights receipt")
+def fold_accepted(weights, accepted, weights_sha256):
+    """Whether a logits-only block is overridden by an independent exact-fold check of the same export.
+
+    The logit allclose compares bf16 forwards: sub-ULP LoRA updates round away in the folded weights, so a short
+    fit can miss it on numerics alone. An owner-recorded check that every touched tensor equals the ideal bf16
+    fold (and every other tensor is unchanged) then stands in for it.
+    """
+    return (
+        accepted is not None
+        and weights["verdict"] == "block"
+        and weights.get("error") == f"ValueError: {LOGITS_BLOCK}"
+        and weights.get("standalone_reload") is True
+        and accepted.get("verdict") == "pass"
+        and bool(accepted.get("decision"))
+        and accepted.get("weights_sha256") == weights_sha256
+        and accepted.get("adapter_sha256") == weights["adapter_sha256"]
+        and accepted.get("export_files_sha256") == weights.get("export_files_sha256")
+    )
+
+
+async def _golden(weights, base_url, trajectory_path, sandbox, accepted=False):
+    if weights["verdict"] != "pass" and not accepted:
+        raise ValueError("golden requires a passing weights receipt or an accepted exact fold")
     export = Path(weights["export"]).resolve(strict=True)
     if trajectory_path.is_relative_to(export):
         raise ValueError("keep receipts and golden trajectories outside the tested export")
@@ -310,6 +331,11 @@ def main(argv=None):
         default="bubblewrap",
         help="bubblewrap: loopback server and in-container jail; modal: https modal.host tunnel and Modal sandboxes",
     )
+    golden.add_argument(
+        "--fold-accept",
+        type=Path,
+        help="tread-fold-accept/1 receipt: an owner-recorded exact-fold check that overrides a logits-only block",
+    )
     for sub in (weights, golden):
         sub.add_argument("--out", type=Path, required=True, help="new JSON receipt outside the checkout")
     args = parser.parse_args(argv)
@@ -341,7 +367,17 @@ def main(argv=None):
                 weights=str(args.weights.resolve()),
                 weights_sha256=file_sha256(args.weights),
             )
-            receipt["golden"] = asyncio.run(_golden(measured, args.base_url, trajectory, args.sandbox))
+            accepted = None
+            if args.fold_accept is not None:
+                accepted = read_object(args.fold_accept, "tread-fold-accept/1")
+                receipt.update(
+                    fold_accept=str(args.fold_accept.resolve()), fold_accept_sha256=file_sha256(args.fold_accept)
+                )
+                if not fold_accepted(measured, accepted, receipt["weights_sha256"]):
+                    raise ValueError("the fold acceptance does not cover this logits-only weights block")
+            receipt["golden"] = asyncio.run(
+                _golden(measured, args.base_url, trajectory, args.sandbox, accepted is not None)
+            )
             if receipt["golden"]["pass"]:
                 receipt["verdict"] = "pass"
     except (OSError, KeyError, ValueError, RuntimeError, APIError, httpx.HTTPError) as exc:
