@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import defaultdict
+from decimal import Decimal
 from pathlib import Path
 
 import yaml
@@ -58,6 +59,7 @@ SMOKE_KINDS = ("smoke-weights", "smoke-golden")
 SERVING_KINDS = ("eval", "rollout", "replay", "smoke-golden")
 CPU_KINDS = ("export", "convert-bf16")
 KINDS = ("stage-weights", "eval", "rollout", "replay", *CPU_KINDS, *SMOKE_KINDS, *TRAIN_SCRIPTS)
+SERVER_LIMITS = {"cpu": (2, 8), "memory": (8192, 65536)}  # the engine sandbox; Modal bills max(request, usage)
 EXPORT_TRACKS = {"ft-gpt-oss": "openai/gpt-oss-20b", "ft-hf": "Qwen/Qwen3-4B-Instruct-2507"}
 REPLAY_BASE = EXPORT_TRACKS["ft-gpt-oss"]
 REPLAY_FILE = "oss-replay.jsonl"
@@ -624,10 +626,10 @@ def _spend_admission(
     scopes = defaultdict(set)
     scopes[primary].update(("app-overhead", f"volume:{cache_volume}"))
     if kind == "stage-weights":
-        allocations = {"stager": Allocation("CPU", 1, timeout)}
+        allocations = _host("stager", _limits(job), timeout, sandbox=True)
     elif kind in CPU_KINDS:
         scopes[primary].add(f"volume:{output_volume}")
-        allocations = {"exporter": Allocation("CPU", 1, timeout)}
+        allocations = _host("exporter", _limits(job), timeout, sandbox=True)
     else:
         scopes[primary].add(f"volume:{output_volume}")
         gpu, separator, count = job["gpu"].partition(":")
@@ -640,12 +642,16 @@ def _spend_admission(
                 raise ValueError("Modal server startup timeout must be positive")
             allocations = {
                 "server": Allocation(gpu, devices, timeout + startup),
-                "evaluator": Allocation("CPU", 1, timeout),
+                **_host("server", SERVER_LIMITS, timeout + startup, sandbox=True),
+                **_host("evaluator", _limits(job), timeout, sandbox=True),
             }
             if kind != "replay":
                 scopes[primary].add("eval-sandboxes")
         else:
-            allocations = {"trainer": Allocation(gpu, devices, timeout)}
+            allocations = {
+                "trainer": Allocation(gpu, devices, timeout),
+                **_host("trainer", _limits(job), timeout, sandbox=False),
+            }
             if set(job["secret_names"]) - {job.get("hf_secret")}:
                 raise ValueError("capped Modal training only accepts the optional --hf-secret")
     if hf_secret := job.get("hf_secret"):
@@ -655,8 +661,22 @@ def _spend_admission(
     )
 
 
+def _host(name: str, limits: dict, seconds: int, *, sandbox: bool) -> dict[str, Allocation]:
+    """CPU cores and memory GiB at the limits; Modal bills max(request, usage), so the limit bounds the charge.
+
+    Sandboxes and non-preemptible functions bill at the higher class, priced as the `-sandbox` resources.
+    """
+    suffix = "-sandbox" if sandbox else ""
+    return {
+        f"{name}-cpu": Allocation(f"CPU{suffix}", limits["cpu"][1], seconds),
+        f"{name}-memory": Allocation(f"MEM-GiB{suffix}", Decimal(limits["memory"][1]) / 1024, seconds),
+    }
+
+
 def _limits(job: dict) -> dict:
     """CPU and memory limits (MiB) that the all-in rates assume; Modal bills usage above a bare request."""
+    if job["kind"] == "stage-weights":
+        return {"cpu": (1, 2), "memory": (1024, 4096)}
     if job["kind"] == "replay":
         # One replay process per (source, shard) shares the CPU function; each holds ~2.6 GiB (tokenizer plus parquet).
         return {"cpu": (2, 8), "memory": (8192, 32768)}
@@ -707,8 +727,7 @@ def run_modal(
 
         @app.function(
             image=modal.Image.debian_slim(python_version="3.12").pip_install("huggingface-hub==1.33.0"),
-            cpu=(1, 2),
-            memory=(1024, 4096),
+            **_limits(job),
             nonpreemptible=True,
             timeout=job["timeout"],
             retries=0,
@@ -803,8 +822,7 @@ def run_modal(
                 image=engine_image,
                 app=app,
                 gpu=job["gpu"],
-                cpu=(2, 8),
-                memory=(8192, 65536),
+                **SERVER_LIMITS,
                 volumes={CACHE: cache, OUTPUTS: outputs},
                 secrets=secrets,
                 timeout=job["timeout"] + job["startup_timeout"],
