@@ -100,12 +100,57 @@ def test_abstention_offers_hermes_tools_without_a_call_and_is_audited(tmp_path, 
         assert audit_rows(path, [], seed=1, grader=None)["verdict"] == "block"
 
 
-def test_abstention_needs_dataset_mode_and_a_tool_source(sources, qwen_tokenizer_dir):
-    opts = {"track": "ft-hf", "tokenizer": qwen_tokenizer_dir, "rows_per_source": 1, "abstention_fraction": 1}
-    with pytest.raises(ValueError, match="Hermes"):
-        build_replay(sources[:1], **opts)
-    with pytest.raises(ValueError, match="dataset mode"):
-        build_replay(sources, **opts, mode="generate", transport=object())
+def test_abstention_fraction_must_be_a_share(sources, qwen_tokenizer_dir):
+    opts = {"track": "ft-hf", "tokenizer": qwen_tokenizer_dir, "rows_per_source": 1}
+    with pytest.raises(ValueError, match="within"):
+        build_replay(sources, **opts, abstention_fraction=2)
+
+
+def test_gpt_oss_abstention_keeps_only_turns_answered_without_a_tool_call(
+    tmp_path, sources, tokenizer_dir, monkeypatch
+):
+    # The Hermes schemas come from the pinned cache when only the general source is selected.
+    monkeypatch.setattr(replay, "snapshot_download", lambda *args, **kwargs: FIXTURES / "hermes.json")
+    offered = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        offered.append(body["tools"])
+        msg = {"role": "assistant", "content": None, "reasoning_content": "analysisNo tool is needed."}
+        finish = "stop"
+        if "garden" in body["messages"][0]["content"]:
+            msg["tool_calls"] = [
+                {"type": "function", "id": "c", "function": {"name": "lookup_weather", "arguments": "{}"}}
+            ]
+            finish = "tool_calls"
+        else:
+            msg["content"] = "A drinking tumbler."
+        return httpx.Response(200, json={"choices": [{"finish_reason": finish, "message": msg}]})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(respond)) as http,
+        OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY", http_client=http, max_retries=0) as client,
+    ):
+        rows, report = build_replay(
+            [sources[0]],
+            track="ft-gpt-oss",
+            tokenizer=tokenizer_dir,
+            rows_per_source=2,
+            transport=OpenAITransport(client),
+            abstention_fraction=1,
+        )
+    (report,) = report.values()
+    assert (report["kept"], report["abstention"]) == (1, 1)
+    assert report["drops"] == {"student called a tool the turn did not need": 1}
+    assert len(offered) == 2 and all(tools[0]["function"]["name"] == "lookup_weather" for tools in offered)
+    (row,) = rows
+    assert row["stratum"] == "tool-abstention" and row["replay_mode"] == "generate"
+    assert json.loads(row["tools"])[0]["function"]["name"] == "lookup_weather"
+    assert row["messages"][-1]["content"] == "A drinking tumbler."
+    assert not any(m["role"] == "tool" or m.get("tool_calls") for m in row["messages"])
+    path = tmp_path / "abstention.jsonl"
+    write_jsonl(path, rows)
+    assert audit_rows(path, [], seed=1, grader=None)["strata"] == {"licensed_replay/tool-abstention": 1}
 
 
 def test_gpt_oss_regenerates_every_assistant_turn_with_reasoning(sources, tokenizer_dir):
