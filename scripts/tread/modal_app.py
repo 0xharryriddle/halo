@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 from collections import defaultdict
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 import yaml
@@ -152,6 +153,8 @@ def build_spec(
     rows_per_source: int | None = None,
     replay_source: list[str] | None = None,
     replay_shards: int = 1,
+    replay_abstention_fraction: str = "0",
+    replay_seed: int = 42,
     retention: str | None = None,
     source_stage: str | None = None,
     note: str | None = None,
@@ -304,6 +307,8 @@ def build_spec(
             raise ValueError(f"replay needs distinct --replay-source values from the pinned sources {pinned}")
         if not 1 <= replay_shards <= MAX_REPLAY_SHARDS:
             raise ValueError(f"replay needs --replay-shards between 1 and {MAX_REPLAY_SHARDS}")
+        if not 0 <= Fraction(replay_abstention_fraction) <= 1:
+            raise ValueError("replay needs --replay-abstention-fraction within [0, 1]")
         job.update(
             server_image=VLLM_IMAGE,
             server_argv=_replay_server(),
@@ -316,6 +321,8 @@ def build_spec(
             rows_per_source=rows_per_source,
             replay_sources=[hub for hub in pinned if hub in selected],
             replay_shards=replay_shards,
+            replay_abstention_fraction=str(Fraction(replay_abstention_fraction)),
+            replay_seed=replay_seed,
         )
         return job
     if kind not in ("eval", "rollout"):
@@ -586,12 +593,13 @@ def _run_replay(job: dict, endpoint: str, output: Path) -> None:
     """Regenerate gpt-oss SFT replay replies from the served pinned base; sources come from their pinned Hub revisions."""
     from huggingface_hub import snapshot_download  # noqa: PLC0415 - heavy; only this route needs it
 
-    sources = [
-        source
-        for source in json.loads((Path(job["cwd"]) / REPLAY_SOURCES).read_text())["sources"]
-        if source["hub_id"] in job["replay_sources"]
+    pinned = json.loads((Path(job["cwd"]) / REPLAY_SOURCES).read_text())["sources"]
+    sources = [source for source in pinned if source["hub_id"] in job["replay_sources"]]
+    # Tool abstention borrows its schemas from the pinned Hermes source, so that one is cached too.
+    cached = sources + [
+        s for s in pinned if job["replay_abstention_fraction"] != "0" and s["adapter"] == "hermes" and s not in sources
     ]
-    for source in sources:
+    for source in cached:
         snapshot_download(
             source["hub_id"],
             repo_type="dataset",
@@ -617,6 +625,7 @@ def _run_replay(job: dict, endpoint: str, output: Path) -> None:
                 *("--source", source["hub_id"], "--shard", f"{shard}/{shards}"),
                 *("--tokenizer", _base_snapshot(job["model"])),
                 *("--rows-per-source", str(job["rows_per_source"]), "--base-url", endpoint + "/v1"),
+                *("--seed", str(job["replay_seed"]), "--abstention-fraction", job["replay_abstention_fraction"]),
                 *("--model", SERVED_MODEL, "--api-key-env", "VLLM_API_KEY"),
                 *("--max-usd", "1", "--price-in-per-m", "0", "--price-out-per-m", "0", "--out", str(part)),
             ]
@@ -941,6 +950,12 @@ def main() -> None:
         default=1,
         help=f"replay: parallel processes per source, 1 to {MAX_REPLAY_SHARDS}",
     )
+    parser.add_argument(
+        "--replay-abstention-fraction",
+        default="0",
+        help="replay: share of tool-free rows regenerated with unneeded Hermes tools offered; only no-call turns are kept",
+    )
+    parser.add_argument("--replay-seed", type=int, default=42, help="replay: candidate order and sampling seed")
     parser.add_argument("--keep-reasoning", action="store_true", help="Keep reasoning in saved eval trajectories")
     parser.add_argument("--general", action="store_true", help="Eval: score the general retention dev panel")
     parser.add_argument("--cache-volume", default="tread-hf-cache", help="Modal volume for the HF cache")

@@ -6,6 +6,7 @@ import json
 import re
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -982,6 +983,7 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
         {"rows_per_source": 0},
         {"replay_shards": 0},
         {"replay_shards": 17},
+        {"replay_abstention_fraction": "3/2"},
         {"replay_source": ["Other/data"]},
         {"replay_source": ["OpenAssistant/oasst1"] * 2},
     ):
@@ -1028,7 +1030,7 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
     for argv in commands:
         assert argv[:3] == ["python", "-m", "tread_quant.replay"]
         assert {flag: eval_matrix.option(argv, flag) for flag in expected} == expected
-        assert "--abstention-fraction" not in argv  # tool abstention is dataset-mode only
+        assert eval_matrix.option(argv, "--abstention-fraction") == "0" and eval_matrix.option(argv, "--seed") == "42"
     merged = (output / "oss-replay.jsonl").read_text().splitlines()
     assert len(merged) == len(sources) and sorted(output.iterdir()) == [output / "oss-replay.jsonl"]
 
@@ -1169,6 +1171,25 @@ def test_modal_replay_runs_one_process_per_selected_source_and_shard_and_keeps_p
         modal_app._run_replay(spec, "https://abc.r1.modal.host", output)
     assert not (output / "oss-replay.jsonl").exists()
     assert (output / "oss-replay.jsonl.0.1.part.partial").read_text() == "accepted\n"
+
+    # Tool abstention caches the pinned Hermes source for its schemas without generating rows from it.
+    abstain = {
+        **modal_app.build_spec(
+            "replay", replay_source=[oasst], replay_abstention_fraction="1", replay_seed=7, **options
+        )
+    }
+    assert abstain["replay_abstention_fraction"] == "1"
+    FakeProc.failing = None
+    downloads.clear()
+    commands.clear()
+    shutil.rmtree(output)
+    output.mkdir()
+    modal_app._run_replay({**abstain, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", output)
+    assert downloads == [oasst, "NousResearch/hermes-function-calling-v1"]
+    assert {eval_matrix.option(a, "--source") for a in commands} == {oasst}
+    assert {(eval_matrix.option(a, "--abstention-fraction"), eval_matrix.option(a, "--seed")) for a in commands} == {
+        ("1", "7")
+    }
 
 
 def test_modal_export_runs_the_pinned_offline_export_on_cpu():
