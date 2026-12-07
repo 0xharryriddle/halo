@@ -1022,7 +1022,7 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
     merged = (output / "oss-replay.jsonl").read_text().splitlines()
     assert len(merged) == len(sources) and sorted(output.iterdir()) == [output / "oss-replay.jsonl"]
 
-    # A failed source, or a prompt shared across sources, leaves no merged file.
+    # A failed source leaves no merged file.
     (output / "oss-replay.jsonl").unlink()
     monkeypatch.setattr(FakeProc, "wait", lambda self: 1 if "NousResearch" in str(self.args) else 0)
     with pytest.raises(subprocess.CalledProcessError):
@@ -1030,15 +1030,17 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
     assert not (output / "oss-replay.jsonl").exists()
     monkeypatch.setattr(FakeProc, "wait", lambda self: 0)
 
+    # A prompt repeated across shards keeps its first row in (source, shard) order; later copies are dropped.
     class SharedPrompt(FakeProc):
         def __init__(self, argv):
             self.args = argv
-            Path(eval_matrix.option(argv, "--out")).write_text(json.dumps({"item_id": "replay:x@r:same"}) + "\n")
+            out = eval_matrix.option(argv, "--out")
+            Path(out).write_text(json.dumps({"item_id": "replay:x@r:same", "part": out}) + "\n")
 
     monkeypatch.setattr(modal_app.subprocess, "Popen", SharedPrompt)
-    with pytest.raises(ValueError, match="share a prompt"):
-        modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", output)
-    assert not (output / "oss-replay.jsonl").exists()
+    modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", output)
+    (row,) = [json.loads(line) for line in (output / "oss-replay.jsonl").read_text().splitlines()]
+    assert row["part"].endswith("oss-replay.jsonl.0.0.part")
 
     price = tmp_path / "pricing.json"
     price.write_text(json.dumps(_pricing("modal-replay")))

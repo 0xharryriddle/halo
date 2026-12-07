@@ -594,14 +594,28 @@ def _run_replay(job: dict, endpoint: str, output: Path) -> None:
     failed = [proc.args for proc in procs if proc.wait() != 0]
     if failed:
         raise subprocess.CalledProcessError(1, failed[0])
-    lines = [line for part in parts for line in part.read_text(encoding="utf-8").splitlines()]
-    # In one process, build_replay dedupes prompts across sources; across processes, refuse any shared prompt digest.
-    digests = [json.loads(line)["item_id"].rsplit(":", 1)[1] for line in lines]
-    if len(set(digests)) != len(digests):
-        raise ValueError("replay sources share a prompt; no output written")
-    (output / REPLAY_FILE).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    print(json.dumps({"replay_merge": merge_replay_parts(parts, output / REPLAY_FILE)}), flush=True)
     for part in parts:
         part.unlink()
+
+
+def merge_replay_parts(parts: list[Path], out: Path) -> dict:
+    """Concatenate filled replay parts in (source, shard) order, keeping each prompt digest's first row.
+
+    A single replay process drops a repeated prompt as it goes (build_replay's seen set); shards cannot see each other,
+    so the same rule runs here: later rows of an already kept prompt are dropped and counted, never re-generated.
+    """
+    seen, kept, dropped = set(), [], 0
+    for part in parts:
+        for line in part.read_text(encoding="utf-8").splitlines():
+            digest = json.loads(line)["item_id"].rsplit(":", 1)[1]
+            if digest in seen:
+                dropped += 1
+                continue
+            seen.add(digest)
+            kept.append(line)
+    out.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+    return {"rows": len(kept), "duplicate_prompts_dropped": dropped}
 
 
 def _spend_admission(
