@@ -118,7 +118,8 @@ def test_gpt_oss_regenerates_every_assistant_turn_with_reasoning(sources, tokeni
         assert body["model"] == TRACKS["ft-gpt-oss"].model
         assert body["seed"] == 42 and body["reasoning_effort"] == "medium"
         last = body["messages"][-1]
-        msg = {"role": "assistant", "content": None, "reasoning_content": "Find the needed data."}
+        # The harmony-disabled server's reasoning parser keeps the analysis channel word in front of the text.
+        msg = {"role": "assistant", "content": None, "reasoning_content": "analysisFind the needed data."}
         if body.get("tools") and last["role"] == "user":
             msg["tool_calls"] = [
                 {

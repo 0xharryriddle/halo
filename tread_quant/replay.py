@@ -241,6 +241,15 @@ def _call_signature(calls: list[dict]) -> list[tuple[str, str]]:
     ]
 
 
+def harmony_reasoning(text: str) -> str:
+    """The analysis-channel text without its channel name.
+
+    Served with harmony disabled, gpt-oss decodes ``<|channel|>analysis<|message|>…`` as ``analysis…``, and the
+    serving reasoning parser keeps that leading channel word; the model's own reasoning starts after it.
+    """
+    return text.removeprefix("analysis")
+
+
 def _regenerate(
     messages: list[dict],
     tools: list[dict],
@@ -295,10 +304,11 @@ def _regenerate(
         if turn.tool_calls:
             wire["tool_calls"] = turn.tool_calls
         if track == "ft-gpt-oss":
-            if not turn.reasoning or (calls and turn.text):
+            reasoning = harmony_reasoning(turn.reasoning)
+            if not reasoning or (calls and turn.text):
                 raise ReplayDrop("student turn cannot retain Harmony reasoning")
-            targets.append(harmony_assistant(turn.text, turn.tool_calls, turn.reasoning))
-            wire["reasoning"] = turn.reasoning
+            targets.append(harmony_assistant(turn.text, turn.tool_calls, reasoning))
+            wire["reasoning"] = reasoning
         else:
             targets.append(wire)
         history.append(wire)
