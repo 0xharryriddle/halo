@@ -267,12 +267,15 @@ def test_modal_general_preview_is_admitted_on_the_eval_route(offline_launcher, m
         *("eval", "--gpu", "B200", "--output-name", "gen", "--timeout", "3600", "--workspace", "research"),
         *("--general", "--family", "qwen", "--vllm-secret", "tread-vllm", "--model", "/outputs/export/model"),
     ]
-    _run_launcher(monkeypatch, modal_app, args, "--max-usd", "16", "--pricing", str(price))
+    _run_launcher(monkeypatch, modal_app, args, "--max-usd", "60", "--pricing", str(price))
     job = json.loads(capsys.readouterr().out)
     assert job["panel"] == "general" and job["gpu"] == "B200"
     assert {name: Decimal(cost) for name, cost in job["spend_admission"]["allocations_usd"].items()} == {
         "server": Decimal("7.5"),  # (3600 s run + 900 s startup) at $6/h
-        "evaluator": Decimal("2"),  # 3600 s at $2/h
+        "server-cpu": Decimal("15"),  # 8 sandbox cores x 1.25 h x $1.5
+        "server-memory": Decimal("24"),  # 64 GiB x 1.25 h x $0.3
+        "evaluator-cpu": Decimal("6"),  # 4 nonpreemptible cores x 1 h x $1.5
+        "evaluator-memory": Decimal("2.4"),  # 8 GiB x 1 h x $0.3
     }
 
 
@@ -318,7 +321,7 @@ def test_modal_smoke_routes_run_the_fit_checks_on_the_volume_artifacts(
             with pytest.raises(ValueError):
                 modal_app.build_spec(kind, **{**fit, **extra, **fault})
     price = offline_launcher.with_name("pricing.json")
-    for route, job, cost in (("weights", weights, "6"), ("golden", golden, "9")):
+    for route, job, cost in (("weights", weights, "16.4"), ("golden", golden, "51.8")):
         price.write_text(json.dumps(_pricing(f"modal-smoke-{route}")))
         args = ["smoke-" + route, "--gpu", "B200", "--track", "ft-hf", "--export", "/outputs/exp/model"]
         args += ["--output-name", "smoke", "--workspace", "research", "--timeout", "3600"]
@@ -336,7 +339,7 @@ def test_modal_smoke_routes_run_the_fit_checks_on_the_volume_artifacts(
                 )
             ]
         )
-        _run_launcher(monkeypatch, modal_app, args, "--max-usd", "11", "--pricing", str(price))
+        _run_launcher(monkeypatch, modal_app, args, "--max-usd", "60", "--pricing", str(price))
         out = json.loads(capsys.readouterr().out)
         assert (
             out["argv" if route == "weights" else "server_argv"]
@@ -350,7 +353,7 @@ def test_modal_smoke_routes_run_the_fit_checks_on_the_volume_artifacts(
             output_volume="tread-runs",
             root=tmp_path,
             workspace="research",
-            max_usd="11",
+            max_usd="70",
             pricing=price,
         )
 
@@ -568,6 +571,11 @@ def _ceiling(provider, account, usd, *covers):
     }
 
 
+def _host_rates(suffix):  # USD per core-hour and GiB-hour; the sandbox class bills 3x
+    cpu, memory = (1.5, 0.3) if suffix else (0.5, 0.1)
+    return [_rate("modal", "research", "CPU" + suffix, cpu), _rate("modal", "research", "MEM-GiB" + suffix, memory)]
+
+
 def _pricing(route):
     if route == "hf-online-grpo":
         rates = [_rate("hf", "team", "H200", 6)]
@@ -576,20 +584,20 @@ def _pricing(route):
             _ceiling("modal", "sandboxes", 0.03, "trainer-sandboxes"),
         ]
     elif route == "modal-stage-weights":
-        rates = [_rate("modal", "research", "CPU", 2)]
+        rates = _host_rates("-sandbox")
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache")]
     elif route in ("modal-export", "modal-convert-bf16"):
-        rates = [_rate("modal", "research", "CPU", 2)]
+        rates = _host_rates("-sandbox")
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs")]
     else:
         rates = [_rate("modal", "research", "B200", 6)]
         ceilings = [
             _ceiling("modal", "research", 11, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs"),
         ]
-        if route in ("modal-eval", "modal-rollout", "modal-replay", "modal-smoke-golden"):
-            rates.append(_rate("modal", "research", "CPU", 2))
-            if route != "modal-replay":
-                ceilings[0]["covers"].append("eval-sandboxes")
+        serves = route in ("modal-eval", "modal-rollout", "modal-replay", "modal-smoke-golden")
+        rates += _host_rates("-sandbox" if serves else "")
+        if serves and route != "modal-replay":
+            ceilings[0]["covers"].append("eval-sandboxes")
     return {"schema": "tread-launch-pricing/1", "route": route, "rates": rates, "ceilings": ceilings}
 
 
@@ -655,7 +663,7 @@ def test_invalid_pricing_never_stages_reads_credentials_or_submits(
     launcher, args = (hf, _hf_args(offline_launcher)) if is_hf else (modal_app, _modal_args("eval"))
     payload = _pricing(route)
     rate, ceiling = payload["rates"][0], payload["ceilings"][-1]
-    cap = ("0.34" if is_hf else "15.99") if fault == "over-budget" else "20"
+    cap = ("0.34" if is_hf else "58.79") if fault == "over-budget" else "20"
     if fault == "wrong-route":
         payload["route"] = "modal-offline-grpo"
     elif fault == "wrong-provider":
@@ -822,14 +830,14 @@ def test_hf_refuses_other_external_rewards_before_submission(source, offline_lau
 @pytest.mark.parametrize(
     "kind,cap",
     [
-        ("sft", "12"),
-        ("offline-grpo", "12"),
-        ("eval", "16"),
-        ("rollout", "16"),
-        ("replay", "11"),
-        ("stage-weights", "2"),
-        ("export", "2"),
-        ("convert-bf16", "2"),
+        ("sft", "32.8"),
+        ("offline-grpo", "32.8"),
+        ("eval", "58.8"),
+        ("rollout", "58.8"),
+        ("replay", "65.0"),
+        ("stage-weights", "4.2"),
+        ("export", "15.6"),
+        ("convert-bf16", "15.6"),
     ],
 )
 def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
@@ -928,9 +936,18 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
             == observations["sandbox"]["secrets"]
             == [("tread-vllm", ("VLLM_API_KEY",))]
         )
-        assert {name: Decimal(cost) for name, cost in receipt["allocations_usd"].items()} == (
-            {"server": 7, "evaluator": 2} if kind == "replay" else {"server": 14, "evaluator": 2}
+        server = 7 if kind == "replay" else 14
+        host = (  # replay's evaluator holds one process per shard, so it runs 8 cores and 32 GiB
+            {"evaluator-cpu": 12, "evaluator-memory": "9.6"}
+            if kind == "replay"
+            else {"evaluator-cpu": 6, "evaluator-memory": "2.4"}
         )
+        assert {name: Decimal(cost) for name, cost in receipt["allocations_usd"].items()} == {
+            "server": server,
+            "server-cpu": 14,  # 8 cores x 7/6 h x $1.5
+            "server-memory": Decimal("22.4"),  # 64 GiB x 7/6 h x $0.3
+            **{name: Decimal(cost) for name, cost in host.items()},
+        }
     if kind == "replay":
         assert observations["remote"]["rows_per_source"] == 7 and observations["remote"]["output"] == "/outputs/test"
 
@@ -1032,7 +1049,59 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
             output_volume="tread-runs",
             root=tmp_path,
             workspace="research",
-            max_usd="11",
+            max_usd="70",
+            pricing=price,
+        )
+
+
+def test_modal_replay_reserves_the_all_in_bound_at_published_modal_rates(tmp_path):
+    job = modal_app.build_spec(
+        "replay",
+        gpu="H100",
+        commit=PIN,
+        output_name="rep",
+        vllm_secret="tread-vllm",
+        rows_per_source=50,
+        replay_shards=8,
+        timeout=7200,
+        startup_timeout=900,
+    )
+    payload = _pricing("modal-replay")
+    payload["rates"] = [
+        _rate("modal", "research", "H100", "4.29"),
+        _rate("modal", "research", "CPU-sandbox", "0.1419"),
+        _rate("modal", "research", "MEM-GiB-sandbox", "0.024"),
+    ]
+    payload["ceilings"][0]["provider_gross_usd"] = 5  # below the compute, so the priced allocations are what binds
+    price = tmp_path / "pricing.json"
+    price.write_text(json.dumps(payload))
+    admission = modal_app._spend_admission(
+        job,
+        cache_volume="tread-hf-cache",
+        output_volume="tread-runs",
+        workspace="research",
+        hub_account=None,
+        max_usd="19.4691",
+        pricing=price,
+    )
+    assert {name: Decimal(cost) for name, cost in admission["allocations_usd"].items()} == {
+        "server": Decimal("9.6525"),  # H100 x 2.25 h
+        "server-cpu": Decimal("2.5542"),  # 8 sandbox cores x 2.25 h
+        "server-memory": Decimal("3.456"),  # 64 GiB x 2.25 h
+        "evaluator-cpu": Decimal("2.2704"),  # 8 nonpreemptible cores x 2 h
+        "evaluator-memory": Decimal("1.536"),  # 32 GiB x 2 h
+    }
+    assert Decimal(admission["reserved_usd"]) == Decimal("19.4691")
+    payload["rates"].pop()  # a missing memory rate is refused, never priced at zero
+    price.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="missing an all-in rate"):
+        modal_app._spend_admission(
+            job,
+            cache_volume="tread-hf-cache",
+            output_volume="tread-runs",
+            workspace="research",
+            hub_account=None,
+            max_usd="100",
             pricing=price,
         )
 
@@ -1252,13 +1321,13 @@ def test_modal_rollout_preview_is_admitted_on_its_own_route(offline_launcher, mo
         *("--family", "gpt-oss", "--vllm-secret", "tread-vllm", "--model", "/outputs/export/model", "--samples", "4"),
         *("--dataset", "/outputs/train.jsonl", "--manifest", "/outputs/train.manifest.jsonl"),
     ]
-    _run_launcher(monkeypatch, modal_app, args, "--max-usd", "16", "--pricing", str(price))
+    _run_launcher(monkeypatch, modal_app, args, "--max-usd", "70", "--pricing", str(price))
     job = json.loads(capsys.readouterr().out)
     assert (job["kind"], job["split"], job["seeds"]) == ("rollout", "train", [0, 1, 2, 3])
     assert job["spend_admission"]["route"] == "modal-rollout"
     price.write_text(json.dumps(_pricing("modal-eval")))
     with pytest.raises(SystemExit), monkeypatch.context() as patch:  # the eval pricing record cannot admit a rollout
-        _run_launcher(patch, modal_app, args, "--max-usd", "16", "--pricing", str(price))
+        _run_launcher(patch, modal_app, args, "--max-usd", "70", "--pricing", str(price))
 
 
 def test_direct_modal_launch_is_also_guarded(offline_launcher):

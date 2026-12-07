@@ -14,7 +14,7 @@ SECONDS_PER_HOUR = 3600
 
 class Allocation(NamedTuple):
     resource: str
-    devices: int
+    quantity: int | Decimal  # devices, cores or GiB: the rate is USD per unit-hour
     billed_seconds: int
 
 
@@ -139,8 +139,8 @@ def require_launch_spend(
             # Compare hour-scaled USD exactly; divide only for the conservatively rounded receipt.
             context.traps[Inexact] = True
             priced = {
-                name: rates[resource][0] * (devices * seconds * rates[resource][1])
-                for name, (resource, devices, seconds) in allocations.items()
+                name: rates[resource][0] * (quantity * seconds * rates[resource][1])
+                for name, (resource, quantity, seconds) in allocations.items()
             }
             reserved = {scope: limit * SECONDS_PER_HOUR for scope, limit in ceilings.items()}
             reserved[primary] = max(reserved[primary], sum(priced.values()))
