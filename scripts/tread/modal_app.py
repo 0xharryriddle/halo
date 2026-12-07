@@ -57,7 +57,7 @@ GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
 SMOKE_KINDS = ("smoke-weights", "smoke-golden")
 SERVING_KINDS = ("eval", "rollout", "replay", "smoke-golden")
-CPU_KINDS = ("export", "convert-bf16")
+CPU_KINDS = ("export", "convert-bf16", "merge")
 KINDS = ("stage-weights", "eval", "rollout", "replay", *CPU_KINDS, *SMOKE_KINDS, *TRAIN_SCRIPTS)
 SERVER_LIMITS = {"cpu": (2, 8), "memory": (8192, 65536)}  # the engine sandbox; Modal bills max(request, usage)
 EXPORT_TRACKS = {"ft-gpt-oss": "openai/gpt-oss-20b", "ft-hf": "Qwen/Qwen3-4B-Instruct-2507"}
@@ -152,6 +152,11 @@ def build_spec(
     rows_per_source: int | None = None,
     replay_source: list[str] | None = None,
     replay_shards: int = 1,
+    retention: str | None = None,
+    source_stage: str | None = None,
+    note: str | None = None,
+    screens: list[str] | None = None,
+    confirmation: str | None = None,
     timeout: int = 14400,
     startup_timeout: int = 900,
     hf_secret: str | None = None,
@@ -177,8 +182,8 @@ def build_spec(
             "timeout": timeout,
         }
     exporting = kind in CPU_KINDS
-    if base is not None and kind not in ("export", "smoke-weights"):
-        raise ValueError("--base only applies to export and smoke-weights")
+    if base is not None and kind not in ("export", "smoke-weights", "merge"):
+        raise ValueError("--base only applies to export, smoke-weights and merge")
     if (samples is not None) != (kind == "rollout"):
         raise ValueError("rollout needs --samples and no other route takes it")
     if exporting:
@@ -222,6 +227,27 @@ def build_spec(
             "bash",
             "-c",
             f"{shlex.join((*convert, '--source', source, '--out', out))} && {shlex.join((*convert, '--verify', out))}",
+        ]
+        return job
+    if kind == "merge":
+        # Blends are 3 x ~40 GB and are staged beside their output on the volume, so this is a volume-only CPU job.
+        job["env"]["HF_HUB_OFFLINE"] = "1"
+        tool = ("python", "-m", "scripts.tread.weight_space_merge")
+        if run:  # select: reads the ledger, the screens and the selected blend on the volume and rewrites the ledger
+            paths = [run, *(screens or ()), *([confirmation] if confirmation else [])]
+            if not screens or not all(_on_volume(path) for path in paths):
+                raise ValueError("merge select needs --run, --screens and an optional --confirmation on /outputs")
+            job["argv"] = [*tool, "select", "--run", run, "--screens", *screens]
+            job["argv"] += ["--confirmation", confirmation] if confirmation else []
+            return job
+        if source_stage not in ("warm-start", "reinforcement") or not all(
+            _on_volume(path) for path in (base, checkpoint, retention)
+        ):
+            raise ValueError("merge needs --base, --checkpoint and --retention on /outputs and a --source-stage")
+        job["argv"] = [
+            *(*tool, "materialize", "--base", base, "--candidate", checkpoint, "--source-stage", source_stage),
+            *("--retention", retention, "--approved-retention-caps", "--out", str(output / "blends")),
+            *(("--note", note) if note else ()),
         ]
         return job
     if exporting:
@@ -872,16 +898,21 @@ def main() -> None:
     parser.add_argument(
         "--track", choices=sorted(EXPORT_TRACKS), help="Export or smoke track; picks the official base"
     )
-    parser.add_argument("--checkpoint", help="Export: completed training checkpoint directory on the outputs volume")
-    parser.add_argument("--run", help="smoke-weights: short SFT output root on the outputs volume")
+    parser.add_argument("--checkpoint", help="Export: training checkpoint on the outputs volume; merge: candidate export")
+    parser.add_argument("--run", help="smoke-weights: short SFT output root; merge: the ledger to select from")
     parser.add_argument(
         "--export", help="smoke-weights/smoke-golden: standalone export directory on the outputs volume"
     )
     parser.add_argument("--steps", type=int, help="smoke-weights: optimizer steps the fit must record")
     parser.add_argument(
         "--base",
-        help="export/smoke-weights: warm-start directory on /outputs the adapter trained on, or the pinned official ID@revision",
+        help="export/smoke-weights: warm-start directory on /outputs the adapter trained on, or the pinned official ID@revision; merge: BF16 base",
     )
+    parser.add_argument("--retention", help="merge: dev tread-general-summary/1 receipt on the outputs volume")
+    parser.add_argument("--source-stage", choices=("warm-start", "reinforcement"), help="merge: producer of the candidate")
+    parser.add_argument("--note", help="merge: free-text provenance of the retention trigger, kept in the ledger")
+    parser.add_argument("--screens", nargs="+", help="merge select (with --run): screen receipts in alpha order")
+    parser.add_argument("--confirmation", help="merge select: confirmation receipt on the outputs volume")
     parser.add_argument("--samples", type=int, help="rollout: samples per train item (one seeded pass each)")
     parser.add_argument("--weights", help="smoke-golden: passing weights receipt on the outputs volume")
     parser.add_argument(
