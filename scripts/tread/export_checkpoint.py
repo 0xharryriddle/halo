@@ -29,6 +29,10 @@ from tread_quant.traces import TRACKS, TrackRender
 RECEIPT = "tread_export.json"
 
 
+# The staged Hub snapshots (modal_app stage-weights) omit these subfolders; the offline completeness check must too.
+BASE_SNAPSHOT_IGNORE = ["original/*", "metal/*"]
+
+
 def validate_checkpoint(path: Path, spec: TrackRender, *, standalone: bool) -> tuple[str, ...]:
     """Check a checkpoint's configuration and safetensors headers without materializing weights."""
     config = read_checkpoint_config(str(path))
@@ -120,7 +124,9 @@ def export_checkpoint(
             raise ValueError(
                 f"adapter base/revision does not match {base}@{revision}: {recorded!r}@{adapter.get('revision')!r}"
             )
-        base_dir = Path(snapshot_download(base, revision=revision, local_files_only=True))
+        base_dir = Path(
+            snapshot_download(base, revision=revision, local_files_only=True, ignore_patterns=BASE_SNAPSHOT_IGNORE)
+        )
         if find_hub_snapshot(str(base_dir)) != (base, revision):
             raise ValueError(f"cached base snapshot does not match {base}@{revision}")
     else:
