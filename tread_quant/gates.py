@@ -464,6 +464,7 @@ def _parser() -> argparse.ArgumentParser:
     pair.add_argument("--manifest", type=Path, required=True)
     pair.add_argument("--seed", type=int, action="append", required=True)
     pair.add_argument("--arm", nargs=3, metavar=("NAME", "MODEL", "DIRECTORY"), action="append", required=True)
+    pair.add_argument("--split", choices=("dev", "final"), default="dev")
     pair.add_argument("--out", type=Path, required=True)
     lock = commands.add_parser("lock-panel", help="Lock manifest bytes and sampling seeds before scoring")
     lock.add_argument("--manifest", type=Path, required=True)
@@ -506,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.gate in ("pair-summary", "lock-panel"):
         try:
             if args.gate == "pair-summary":
-                pair_summary(args.manifest, args.seed, args.arm, args.out)
+                pair_summary(args.manifest, args.seed, args.arm, args.out, args.split)
             else:
                 spec = {
                     "schema": LOCK_SCHEMA,

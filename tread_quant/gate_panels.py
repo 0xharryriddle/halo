@@ -155,7 +155,9 @@ class Panel:
         return results
 
 
-def _modal_arm(source: Path, model: str, seeds: list[int], manifest_digest: str, context: dict) -> tuple[dict, str]:
+def _modal_arm(
+    source: Path, model: str, seeds: list[int], manifest_digest: str, context: dict, split: str
+) -> tuple[dict, str]:
     arm_path, launch_path = source / "arm.json", source / "launch.json"
     arm_bytes, launch_bytes = arm_path.read_bytes(), launch_path.read_bytes()
     arm = parse_json_object(arm_bytes.decode(), str(arm_path))
@@ -167,7 +169,7 @@ def _modal_arm(source: Path, model: str, seeds: list[int], manifest_digest: str,
         raise ValueError(f"{source}: expected the recorded Modal launch, not a preview")
     binding = eval_launch_binding(launch)
     scheduled = require_seeds(arm["seeds"])
-    if any(arm[key] != value for key, value in binding.items()) or arm["model"] != model or arm["split"] != "dev":
+    if any(arm[key] != value for key, value in binding.items()) or arm["model"] != model or arm["split"] != split:
         raise ValueError(f"{source}: checkpoint, served alias, split, family or seeds disagree with the launch")
     pin = arm["checkpoint_pin"]
     expected_pin = declared_model_revision(model)
@@ -209,7 +211,7 @@ def _modal_arm(source: Path, model: str, seeds: list[int], manifest_digest: str,
     return arm, hashlib.sha256(arm_bytes).hexdigest()
 
 
-def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output: Path) -> None:
+def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output: Path, split: str = "dev") -> None:
     """Use the same scoring code with directories already run by Halo eval_env.py."""
     seeds = require_seeds(seeds)
     arm_receipts, checkpoints, families, modal_context = {}, {}, set(), {}
@@ -226,7 +228,7 @@ def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output
         if portable:
             if plan_path.exists() or (source / RECEIPT_FILE).exists():
                 raise ValueError(f"{source}: ambiguous Modal and matrix receipts")
-            receipt, digest = _modal_arm(source, model, seeds, manifest_digest, modal_context)
+            receipt, digest = _modal_arm(source, model, seeds, manifest_digest, modal_context, split)
             arm_receipts[name] = {"path": str(source / "arm.json"), "sha256": digest}
             prompt, alias = receipt["prompt_sha256"], receipt["served_model"]
             families.add(receipt["family"])
@@ -238,7 +240,7 @@ def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output
             if (
                 len(planned) != 1
                 or planned[0]["model"] != model
-                or plan["split"] != "dev"
+                or plan["split"] != split
                 or not set(seeds) <= set(plan["seeds"])
                 or file_sha256(Path(plan["manifest"])) != manifest_digest
             ):
@@ -304,7 +306,7 @@ def pair_summary(manifest: Path, seeds: list[int], arms: list[list[str]], output
         raise ValueError("model families differ or raw and prompted bases are not the same checkpoint")
     if len(set(trajectories.values())) != len(trajectories):
         raise ValueError("each arm and seed needs its own scored trajectory file")
-    save_summary(output, summarize(trajectories, arms=descriptors, split="dev", seeds=seeds, manifests=[manifest]))
+    save_summary(output, summarize(trajectories, arms=descriptors, split=split, seeds=seeds, manifests=[manifest]))
     write_receipt(
         output.with_suffix(".inputs.json"),
         {
