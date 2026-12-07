@@ -1,5 +1,6 @@
 """Check offline evaluation and hosted launch contracts without submitting jobs."""
 
+import dataclasses
 import hashlib
 import json
 import re
@@ -15,11 +16,13 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from halo.configs.rollout_arguments import RolloutSamplingArguments
 from halo.entrypoints.run_setup import _validate_output_dir
 from scripts.tread import eval_matrix, modal_app
 from scripts.tread import launch_hf_online_grpo as hf
 from tread_quant import whitecircle_calibration
 from tread_quant.budgets import load_budget_preregistration
+from tread_quant.gate_policy import tree_sha256
 from tread_quant.halo_env import SYSTEM_PROMPT
 
 PIN = "c" * 40
@@ -264,12 +267,15 @@ def test_modal_general_preview_is_admitted_on_the_eval_route(offline_launcher, m
         *("eval", "--gpu", "B200", "--output-name", "gen", "--timeout", "3600", "--workspace", "research"),
         *("--general", "--family", "qwen", "--vllm-secret", "tread-vllm", "--model", "/outputs/export/model"),
     ]
-    _run_launcher(monkeypatch, modal_app, args, "--max-usd", "16", "--pricing", str(price))
+    _run_launcher(monkeypatch, modal_app, args, "--max-usd", "60", "--pricing", str(price))
     job = json.loads(capsys.readouterr().out)
     assert job["panel"] == "general" and job["gpu"] == "B200"
     assert {name: Decimal(cost) for name, cost in job["spend_admission"]["allocations_usd"].items()} == {
         "server": Decimal("7.5"),  # (3600 s run + 900 s startup) at $6/h
-        "evaluator": Decimal("2"),  # 3600 s at $2/h
+        "server-cpu": Decimal("15"),  # 8 sandbox cores x 1.25 h x $1.5
+        "server-memory": Decimal("24"),  # 64 GiB x 1.25 h x $0.3
+        "evaluator-cpu": Decimal("6"),  # 4 nonpreemptible cores x 1 h x $1.5
+        "evaluator-memory": Decimal("2.4"),  # 8 GiB x 1 h x $0.3
     }
 
 
@@ -315,7 +321,7 @@ def test_modal_smoke_routes_run_the_fit_checks_on_the_volume_artifacts(
             with pytest.raises(ValueError):
                 modal_app.build_spec(kind, **{**fit, **extra, **fault})
     price = offline_launcher.with_name("pricing.json")
-    for route, job, cost in (("weights", weights, "6"), ("golden", golden, "9")):
+    for route, job, cost in (("weights", weights, "16.4"), ("golden", golden, "51.8")):
         price.write_text(json.dumps(_pricing(f"modal-smoke-{route}")))
         args = ["smoke-" + route, "--gpu", "B200", "--track", "ft-hf", "--export", "/outputs/exp/model"]
         args += ["--output-name", "smoke", "--workspace", "research", "--timeout", "3600"]
@@ -333,7 +339,7 @@ def test_modal_smoke_routes_run_the_fit_checks_on_the_volume_artifacts(
                 )
             ]
         )
-        _run_launcher(monkeypatch, modal_app, args, "--max-usd", "11", "--pricing", str(price))
+        _run_launcher(monkeypatch, modal_app, args, "--max-usd", "60", "--pricing", str(price))
         out = json.loads(capsys.readouterr().out)
         assert (
             out["argv" if route == "weights" else "server_argv"]
@@ -347,7 +353,7 @@ def test_modal_smoke_routes_run_the_fit_checks_on_the_volume_artifacts(
             output_volume="tread-runs",
             root=tmp_path,
             workspace="research",
-            max_usd="11",
+            max_usd="70",
             pricing=price,
         )
 
@@ -521,10 +527,11 @@ def _modal_args(kind):
         run = ["--gpu", "B200", "--output-name", "test", "--timeout", "3600", "--startup-timeout", "600"]
         return [kind, *run, "--workspace", "research", "--rows-per-source", "7", "--vllm-secret", "tread-vllm"]
     common = [kind, "--gpu", "B200", "--gpus", "2", "--output-name", "test", "--timeout", "3600"]
-    if kind != "eval":
+    if kind not in ("eval", "rollout"):
         return [*common, "--config", "/outputs/train.yaml", "--workspace", "research"]
     return [
         *common,
+        *(("--samples", "2", "--split", "train") if kind == "rollout" else ()),
         "--workspace",
         "research",
         "--startup-timeout",
@@ -564,6 +571,11 @@ def _ceiling(provider, account, usd, *covers):
     }
 
 
+def _host_rates(suffix):  # USD per core-hour and GiB-hour; the sandbox class bills 3x
+    cpu, memory = (1.5, 0.3) if suffix else (0.5, 0.1)
+    return [_rate("modal", "research", "CPU" + suffix, cpu), _rate("modal", "research", "MEM-GiB" + suffix, memory)]
+
+
 def _pricing(route):
     if route == "hf-online-grpo":
         rates = [_rate("hf", "team", "H200", 6)]
@@ -572,25 +584,34 @@ def _pricing(route):
             _ceiling("modal", "sandboxes", 0.03, "trainer-sandboxes"),
         ]
     elif route == "modal-stage-weights":
-        rates = [_rate("modal", "research", "CPU", 2)]
+        rates = _host_rates("-sandbox")
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache")]
     elif route in ("modal-export", "modal-convert-bf16"):
-        rates = [_rate("modal", "research", "CPU", 2)]
+        rates = _host_rates("-sandbox")
         ceilings = [_ceiling("modal", "research", 2, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs")]
     else:
         rates = [_rate("modal", "research", "B200", 6)]
         ceilings = [
             _ceiling("modal", "research", 11, "app-overhead", "volume:tread-hf-cache", "volume:tread-runs"),
         ]
-        if route in ("modal-eval", "modal-replay", "modal-smoke-golden"):
-            rates.append(_rate("modal", "research", "CPU", 2))
-            if route != "modal-replay":
-                ceilings[0]["covers"].append("eval-sandboxes")
+        serves = route in ("modal-eval", "modal-rollout", "modal-replay", "modal-smoke-golden")
+        rates += _host_rates("-sandbox" if serves else "")
+        if serves and route != "modal-replay":
+            ceilings[0]["covers"].append("eval-sandboxes")
     return {"schema": "tread-launch-pricing/1", "route": route, "rates": rates, "ceilings": ceilings}
 
 
 @pytest.mark.parametrize(
-    "route", ["modal-eval", "modal-replay", "modal-stage-weights", "modal-sft", "modal-offline-grpo", "hf-online-grpo"]
+    "route",
+    [
+        "modal-eval",
+        "modal-rollout",
+        "modal-replay",
+        "modal-stage-weights",
+        "modal-sft",
+        "modal-offline-grpo",
+        "hf-online-grpo",
+    ],
 )
 @pytest.mark.parametrize("cap", [None, "nan", "inf", "-inf", "0", "-0.01", "not-a-quote"])
 def test_execution_refuses_invalid_cap_without_side_effects(route, cap, offline_launcher, monkeypatch, capsys):
@@ -642,7 +663,7 @@ def test_invalid_pricing_never_stages_reads_credentials_or_submits(
     launcher, args = (hf, _hf_args(offline_launcher)) if is_hf else (modal_app, _modal_args("eval"))
     payload = _pricing(route)
     rate, ceiling = payload["rates"][0], payload["ceilings"][-1]
-    cap = ("0.34" if is_hf else "15.99") if fault == "over-budget" else "20"
+    cap = ("0.34" if is_hf else "58.79") if fault == "over-budget" else "20"
     if fault == "wrong-route":
         payload["route"] = "modal-offline-grpo"
     elif fault == "wrong-provider":
@@ -809,13 +830,14 @@ def test_hf_refuses_other_external_rewards_before_submission(source, offline_lau
 @pytest.mark.parametrize(
     "kind,cap",
     [
-        ("sft", "12"),
-        ("offline-grpo", "12"),
-        ("eval", "16"),
-        ("replay", "11"),
-        ("stage-weights", "2"),
-        ("export", "2"),
-        ("convert-bf16", "2"),
+        ("sft", "32.8"),
+        ("offline-grpo", "32.8"),
+        ("eval", "58.8"),
+        ("rollout", "58.8"),
+        ("replay", "65.0"),
+        ("stage-weights", "4.2"),
+        ("export", "15.6"),
+        ("convert-bf16", "15.6"),
     ],
 )
 def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
@@ -887,13 +909,14 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
             "/hf-cache/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554"
         )
         return
-    cpu_only = kind in ("eval", "replay", "export", "convert-bf16")
+    cpu_only = kind in ("eval", "rollout", "replay", "export", "convert-bf16")
     assert observations["function"]["gpu"] == (None if cpu_only else "B200:2")
     assert observations["volumes"] == ["tread-hf-cache", "tread-runs"]
     assert observations["function"]["nonpreemptible"] is cpu_only
     assert {key: observations["function"][key] for key in ("cpu", "memory")} == {
         "eval": {"cpu": (2, 4), "memory": (4096, 8192)},
-        "replay": {"cpu": (2, 4), "memory": (4096, 8192)},
+        "rollout": {"cpu": (2, 4), "memory": (4096, 8192)},
+        "replay": {"cpu": (2, 8), "memory": (8192, 32768)},
         "export": {"cpu": (2, 4), "memory": (8192, 32768)},
         "convert-bf16": {"cpu": (2, 4), "memory": (8192, 32768)},
     }.get(kind, {"cpu": (2, 16), "memory": (8192, 131072)})
@@ -902,20 +925,29 @@ def test_modal_at_cap_binds_real_runtime_bounds_without_creating_volumes(
         snapshot = "models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee"
         assert f"--source /hf-cache/hub/{snapshot} --out /outputs/test/model && " in command
         assert command.endswith("--verify /outputs/test/model")
-    if kind in ("eval", "replay"):
+    if kind in ("eval", "rollout", "replay"):
         assert observations["sandbox"]["timeout"] == 4200
         # The engine sandbox holds no checkout: it receives the reviewed parser at the path its command names.
         assert observations["engine_files"] == ["/workspace/docker/vllm/plugins/gpt_oss_text_tool_parser.py"]
-        assert observations["sandbox"]["gpu"] == ("B200:2" if kind == "eval" else "B200")
+        assert observations["sandbox"]["gpu"] == ("B200" if kind == "replay" else "B200:2")
         assert receipt["accounts"] == [{"provider": "modal", "account": "research", "reserved_usd": cap}]
         assert (
             observations["function"]["secrets"]
             == observations["sandbox"]["secrets"]
             == [("tread-vllm", ("VLLM_API_KEY",))]
         )
-        assert {name: Decimal(cost) for name, cost in receipt["allocations_usd"].items()} == (
-            {"server": 14, "evaluator": 2} if kind == "eval" else {"server": 7, "evaluator": 2}
+        server = 7 if kind == "replay" else 14
+        host = (  # replay's evaluator holds one process per shard, so it runs 8 cores and 32 GiB
+            {"evaluator-cpu": 12, "evaluator-memory": "9.6"}
+            if kind == "replay"
+            else {"evaluator-cpu": 6, "evaluator-memory": "2.4"}
         )
+        assert {name: Decimal(cost) for name, cost in receipt["allocations_usd"].items()} == {
+            "server": server,
+            "server-cpu": 14,  # 8 cores x 7/6 h x $1.5
+            "server-memory": Decimal("22.4"),  # 64 GiB x 7/6 h x $0.3
+            **{name: Decimal(cost) for name, cost in host.items()},
+        }
     if kind == "replay":
         assert observations["remote"]["rows_per_source"] == 7 and observations["remote"]["output"] == "/outputs/test"
 
@@ -933,24 +965,45 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
     )
     assert job["server_argv"] == evaluation["server_argv"] and job["server_env"] == evaluation["server_env"]
     assert job["gpu"] == "B200" and job["hf_secret"] is None and job["secret_names"] == ["tread-vllm"]
-    for fault in ({"gpus": 2}, {"hf_secret": "tread-hub"}, {"vllm_secret": None}, {"rows_per_source": 0}):
+    for fault in (
+        {"gpus": 2},
+        {"hf_secret": "tread-hub"},
+        {"vllm_secret": None},
+        {"rows_per_source": 0},
+        {"replay_shards": 0},
+        {"replay_shards": 17},
+        {"replay_source": ["Other/data"]},
+        {"replay_source": ["OpenAssistant/oasst1"] * 2},
+    ):
         with pytest.raises(ValueError, match="replay needs"):
             modal_app.build_spec("replay", **{"rows_per_source": 50, **options, **fault})
     with pytest.raises(ValueError, match="replay needs"):
         modal_app.build_spec("replay", **options)
 
     sources = json.loads((modal_app.ROOT / "tread_quant/replay_sources.json").read_text())["sources"]
+    assert job["replay_sources"] == [s["hub_id"] for s in sources] and job["replay_shards"] == 1
     downloads, commands = [], []
+    output = tmp_path / "rep"
+    output.mkdir()
+
+    class FakeProc:
+        def __init__(self, argv):
+            self.args = argv
+            commands.append(argv)
+            hub = eval_matrix.option(argv, "--source")
+            Path(eval_matrix.option(argv, "--out")).write_text(json.dumps({"item_id": f"replay:{hub}@r:{hub}"}) + "\n")
+
+        def wait(self):
+            return 0
+
     monkeypatch.setattr("huggingface_hub.snapshot_download", lambda hub, **kwargs: downloads.append((hub, kwargs)))
-    monkeypatch.setattr(modal_app.subprocess, "run", lambda argv, check: commands.append(argv))
-    modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", Path("/outputs/rep"))
+    monkeypatch.setattr(modal_app.subprocess, "Popen", FakeProc)
+    modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", output)
     assert [(hub, kwargs["revision"], kwargs["allow_patterns"]) for hub, kwargs in downloads] == [
         (s["hub_id"], s["revision"], s["files"]) for s in sources
     ]
     assert all(k["repo_type"] == "dataset" and k["token"] is False for _, k in downloads)
-    (argv,) = commands
     snapshot = "/hf-cache/hub/models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee"
-    assert argv[:3] == ["python", "-m", "tread_quant.replay"]
     expected = {
         "--track": "ft-gpt-oss",
         "--mode": "generate",
@@ -959,10 +1012,35 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
         "--base-url": "https://abc.r1.modal.host/v1",
         "--model": eval_matrix.option(job["server_argv"], "--served-model-name"),
         "--api-key-env": "VLLM_API_KEY",
-        "--out": "/outputs/rep/oss-replay.jsonl",
     }
-    assert {flag: eval_matrix.option(argv, flag) for flag in expected} == expected
-    assert "--abstention-fraction" not in argv  # tool abstention is dataset-mode only
+    assert [eval_matrix.option(argv, "--source") for argv in commands] == [s["hub_id"] for s in sources]
+    assert {eval_matrix.option(argv, "--shard") for argv in commands} == {"0/1"}
+    for argv in commands:
+        assert argv[:3] == ["python", "-m", "tread_quant.replay"]
+        assert {flag: eval_matrix.option(argv, flag) for flag in expected} == expected
+        assert "--abstention-fraction" not in argv  # tool abstention is dataset-mode only
+    merged = (output / "oss-replay.jsonl").read_text().splitlines()
+    assert len(merged) == len(sources) and sorted(output.iterdir()) == [output / "oss-replay.jsonl"]
+
+    # A failed source leaves no merged file.
+    (output / "oss-replay.jsonl").unlink()
+    monkeypatch.setattr(FakeProc, "wait", lambda self: 1 if "NousResearch" in str(self.args) else 0)
+    with pytest.raises(subprocess.CalledProcessError):
+        modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", output)
+    assert not (output / "oss-replay.jsonl").exists()
+    monkeypatch.setattr(FakeProc, "wait", lambda self: 0)
+
+    # A prompt repeated across shards keeps its first row in (source, shard) order; later copies are dropped.
+    class SharedPrompt(FakeProc):
+        def __init__(self, argv):
+            self.args = argv
+            out = eval_matrix.option(argv, "--out")
+            Path(out).write_text(json.dumps({"item_id": "replay:x@r:same", "part": out}) + "\n")
+
+    monkeypatch.setattr(modal_app.subprocess, "Popen", SharedPrompt)
+    modal_app._run_replay({**job, "cwd": str(modal_app.ROOT)}, "https://abc.r1.modal.host", output)
+    (row,) = [json.loads(line) for line in (output / "oss-replay.jsonl").read_text().splitlines()]
+    assert row["part"].endswith("oss-replay.jsonl.0.0.part")
 
     price = tmp_path / "pricing.json"
     price.write_text(json.dumps(_pricing("modal-replay")))
@@ -973,9 +1051,114 @@ def test_modal_replay_serves_the_eval_gpt_oss_recipe_and_regenerates_replay_on_t
             output_volume="tread-runs",
             root=tmp_path,
             workspace="research",
-            max_usd="11",
+            max_usd="70",
             pricing=price,
         )
+
+
+def test_modal_replay_reserves_the_all_in_bound_at_published_modal_rates(tmp_path):
+    job = modal_app.build_spec(
+        "replay",
+        gpu="H100",
+        commit=PIN,
+        output_name="rep",
+        vllm_secret="tread-vllm",
+        rows_per_source=50,
+        replay_shards=8,
+        timeout=7200,
+        startup_timeout=900,
+    )
+    payload = _pricing("modal-replay")
+    payload["rates"] = [
+        _rate("modal", "research", "H100", "4.29"),
+        _rate("modal", "research", "CPU-sandbox", "0.1419"),
+        _rate("modal", "research", "MEM-GiB-sandbox", "0.024"),
+    ]
+    payload["ceilings"][0]["provider_gross_usd"] = 5  # below the compute, so the priced allocations are what binds
+    price = tmp_path / "pricing.json"
+    price.write_text(json.dumps(payload))
+    admission = modal_app._spend_admission(
+        job,
+        cache_volume="tread-hf-cache",
+        output_volume="tread-runs",
+        workspace="research",
+        hub_account=None,
+        max_usd="19.4691",
+        pricing=price,
+    )
+    assert {name: Decimal(cost) for name, cost in admission["allocations_usd"].items()} == {
+        "server": Decimal("9.6525"),  # H100 x 2.25 h
+        "server-cpu": Decimal("2.5542"),  # 8 sandbox cores x 2.25 h
+        "server-memory": Decimal("3.456"),  # 64 GiB x 2.25 h
+        "evaluator-cpu": Decimal("2.2704"),  # 8 nonpreemptible cores x 2 h
+        "evaluator-memory": Decimal("1.536"),  # 32 GiB x 2 h
+    }
+    assert Decimal(admission["reserved_usd"]) == Decimal("19.4691")
+    payload["rates"].pop()  # a missing memory rate is refused, never priced at zero
+    price.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="missing an all-in rate"):
+        modal_app._spend_admission(
+            job,
+            cache_volume="tread-hf-cache",
+            output_volume="tread-runs",
+            workspace="research",
+            hub_account=None,
+            max_usd="100",
+            pricing=price,
+        )
+
+
+def test_modal_replay_runs_one_process_per_selected_source_and_shard_and_keeps_partials_on_failure(
+    tmp_path, monkeypatch
+):
+    oasst = "OpenAssistant/oasst1"
+    options = {"gpu": "H100", "commit": PIN, "output_name": "rep", "vllm_secret": "tread-vllm", "rows_per_source": 642}
+    job = modal_app.build_spec("replay", replay_source=[oasst], replay_shards=3, **options)
+    assert job["replay_sources"] == [oasst] and job["replay_shards"] == 3
+    downloads, commands = [], []
+    output = tmp_path / "rep"
+    output.mkdir()
+
+    class FakeProc:
+        failing = None
+
+        def __init__(self, argv):
+            self.args = argv
+            commands.append(argv)
+            out = Path(eval_matrix.option(argv, "--out"))
+            shard = eval_matrix.option(argv, "--shard")
+            out.with_name(out.name + ".partial").write_text("accepted\n")  # replay.py keeps it on a shortfall
+            if shard != self.failing:
+                out.write_text(json.dumps({"item_id": f"replay:{oasst}@r:{shard[0]}"}) + "\n")
+                out.with_name(out.name + ".partial").unlink()
+
+        def wait(self):
+            return 1 if eval_matrix.option(self.args, "--shard") == self.failing else 0
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", lambda hub, **kwargs: downloads.append(hub))
+    monkeypatch.setattr(modal_app.subprocess, "Popen", FakeProc)
+    spec = {**job, "cwd": str(modal_app.ROOT)}
+    modal_app._run_replay(spec, "https://abc.r1.modal.host", output)
+    assert downloads == [oasst]  # the unselected Hermes source is neither downloaded nor generated
+    assert [(eval_matrix.option(a, "--source"), eval_matrix.option(a, "--shard")) for a in commands] == [
+        (oasst, "0/3"),
+        (oasst, "1/3"),
+        (oasst, "2/3"),
+    ]
+    assert {eval_matrix.option(a, "--rows-per-source") for a in commands} == {"642"}
+    assert [line.rsplit(":", 1)[1][:1] for line in (output / "oss-replay.jsonl").read_text().splitlines()] == [
+        "0",
+        "1",
+        "2",
+    ]
+    assert [p.name for p in output.iterdir()] == ["oss-replay.jsonl"]
+
+    (output / "oss-replay.jsonl").unlink()
+    FakeProc.failing = "1/3"
+    with pytest.raises(subprocess.CalledProcessError):
+        modal_app._run_replay(spec, "https://abc.r1.modal.host", output)
+    assert not (output / "oss-replay.jsonl").exists()
+    assert (output / "oss-replay.jsonl.0.1.part.partial").read_text() == "accepted\n"
 
 
 def test_modal_export_runs_the_pinned_offline_export_on_cpu():
@@ -1002,6 +1185,151 @@ def test_modal_export_runs_the_pinned_offline_export_on_cpu():
     ):
         with pytest.raises(ValueError):
             modal_app.build_spec("export", **{**options, **fault})
+
+
+def test_modal_export_and_smoke_weights_take_the_warm_start_the_adapter_trained_on():
+    options = {"commit": PIN, "output_name": "exp", "track": "ft-gpt-oss", "checkpoint": "/outputs/rl/checkpoint-3"}
+    official = "openai/gpt-oss-20b"
+    revision = "6cee5e81ee83917806bbde320786a8fb61efebee"
+    warm = "/outputs/oss-sft-v3-export/model"
+    base_args = lambda job: job["argv"][job["argv"].index("--base") :][:4]  # noqa: E731
+    assert base_args(modal_app.build_spec("export", **options)) == ["--base", official, "--base-revision", revision]
+    pinned = modal_app.build_spec("export", base=f"{official}@{revision}", **options)
+    assert base_args(pinned) == ["--base", official, "--base-revision", revision]
+    job = modal_app.build_spec("export", base=warm, **options)
+    assert base_args(job) == [
+        "--base",
+        warm,
+        "--base-revision",
+        revision,
+    ]  # the original Hub revision, not the warm start's
+    smoke = {"commit": PIN, "output_name": "s", "track": "ft-gpt-oss", "gpu": "B200", "run": "/outputs/rl", "steps": 3}
+    smoke |= {"export": "/outputs/rl-export/model"}
+    assert "--base" not in modal_app.build_spec("smoke-weights", **smoke)["argv"]
+    assert modal_app.build_spec("smoke-weights", base=warm, **smoke)["argv"][-6:] == [
+        *("--export", "/outputs/rl-export/model", "--base", warm, "--out", "/outputs/s/weights.json"),
+    ]
+    for fault in (
+        f"{official}@{'0' * 40}",
+        "Qwen/Qwen3-4B-Instruct-2507",
+        "/tmp/warm",
+        "/outputs/../tmp/warm",
+        "relative/warm",
+    ):
+        with pytest.raises(ValueError, match="--base"):
+            modal_app.build_spec("export", base=fault, **options)
+        with pytest.raises(ValueError, match="--base"):
+            modal_app.build_spec("smoke-weights", base=fault, **smoke)
+    with pytest.raises(ValueError, match="--base"):
+        modal_app.build_spec("convert-bf16", base=warm, commit=PIN, output_name="c")
+
+
+def test_modal_rollout_serves_the_checkpoint_under_its_own_name_and_reads_train_rows_only(tmp_path, monkeypatch):
+    volume = tmp_path / "vol"
+    export = volume / "export" / "model"
+    export.mkdir(parents=True)
+    (export / "config.json").write_text("{}")
+    (volume / "train.jsonl").write_text("")
+    manifest = volume / "train.manifest.jsonl"
+    manifest.write_text(json.dumps({"item_id": "a", "split": "train"}) + "\n")
+    monkeypatch.setattr(modal_app, "OUTPUTS", str(volume))
+    options = {
+        "gpu": "H100",
+        "commit": PIN,
+        "output_name": "rollouts",
+        "family": "gpt-oss",
+        "vllm_secret": "tread-vllm",
+        "model": str(export),
+        "dataset": str(volume / "train.jsonl"),
+        "manifest": str(manifest),
+        "split": "train",
+        "samples": 3,
+    }
+    job = modal_app.build_spec("rollout", **options)
+    assert (job["split"], job["seeds"], job["keep_reasoning"], job["prompt"]) == ("train", [0, 1, 2], True, None)
+    # The producer the trajectories record is the served checkpoint name, not the shared eval alias.
+    assert eval_matrix.option(job["server_argv"], "--served-model-name") == str(export)
+    assert modal_app.eval_launch_binding(job)["served_model"] == str(export)
+    for tampered in ({"split": "dev"}, {"split": "final"}, {"kind": "smoke-golden"}):
+        with pytest.raises(ValueError, match="evaluation launch"):
+            modal_app.eval_launch_binding({**job, **tampered})
+    with pytest.raises(ValueError, match="evaluation launch"):  # an eval launch cannot be relabelled as a rollout
+        modal_app.eval_launch_binding(
+            {**modal_app.build_spec("eval", **{**options, "split": "dev", "samples": None}), "split": "train"}
+        )
+    for fault in (
+        {"split": "dev"},
+        {"split": "final"},
+        {"family": "qwen"},
+        {"general": True},
+        {"prompt": "tread_quant/prompts/methodology.txt"},
+        {"samples": 1},
+        {"samples": modal_app.MAX_SAMPLES + 1},
+        {"dataset": "tread_quant/data/train.jsonl"},
+        {"manifest": "/tmp/train.manifest.jsonl"},
+    ):
+        with pytest.raises(ValueError, match="rollout|eval|general"):
+            modal_app.build_spec("rollout", **{**options, **fault})
+    with pytest.raises(ValueError, match="--samples"):
+        modal_app.build_spec("eval", **{**options, "split": "dev"})
+
+    commands = []
+    (output := tmp_path / "out").mkdir()
+    (output / "launch.json").write_text("{}")
+
+    def evaluator(argv, *, env, check):
+        option = lambda name: argv[argv.index(name) + 1]  # noqa: E731
+        commands.append((argv, env))
+        meta = {"type": "meta", "model": option("--model"), "split": option("--split")}
+        Path(option("--save_trajectories")).write_text(json.dumps(meta) + "\n")
+
+    monkeypatch.setattr(modal_app.subprocess, "run", evaluator)
+    modal_app._run_eval(job, "https://engine", output)
+    assert len(commands) == 3
+    for seed, (argv, env) in enumerate(commands):
+        option = lambda name: argv[argv.index(name) + 1]  # noqa: E731
+        assert (option("--split"), option("--model"), option("--num_samples")) == ("train", str(export), "1")
+        assert json.loads(env["HALO_EVAL_EXTRA_BODY"])["seed"] == seed
+        assert "--keep_reasoning" in argv and "--prompt" not in argv
+        assert option("--save_trajectories").endswith(f"seed-{seed}.jsonl")
+        contract = yaml.safe_load((output / "eval-contract.yaml").read_text())
+    # offline GRPO's rollouts must sample the way online GRPO would
+    online = yaml.safe_load(Path("tread_quant/configs/grpo-online-gpt-oss-20b-lora.yaml").read_text())
+    defaults = {f.name: f.default for f in dataclasses.fields(RolloutSamplingArguments)}
+    assert contract == {key: online[key] if key in online else defaults[key] for key in contract}
+    arm = json.loads((output / "arm.json").read_text())
+    assert arm["schema"] == modal_app.ROLLOUT_ARM_SCHEMA not in (modal_app.ARM_SCHEMA, modal_app.GENERAL_ARM_SCHEMA)
+    assert arm["producer"] == arm["served_model"] == str(export) and arm["split"] == "train"
+    assert arm["checkpoint_pin"] == tree_sha256(export) and arm["seeds"] == [0, 1, 2]
+    assert set(arm["trajectories"]) == {"0", "1", "2"}
+
+    # Only train manifests are read, and a trajectory that did not come from this checkpoint is refused.
+    manifest.write_text(json.dumps({"item_id": "a", "split": "final"}) + "\n")
+    with pytest.raises(ValueError, match="train manifests only"):
+        modal_app._run_eval(job, "https://engine", tmp_path / "out")
+    manifest.write_text(json.dumps({"item_id": "a", "split": "train"}) + "\n")
+    (tmp_path / "bad.jsonl").write_text(
+        json.dumps({"type": "meta", "model": "tread-quant-eval", "split": "train"}) + "\n"
+    )
+    with pytest.raises(ValueError, match="not a train-split trajectory"):
+        modal_app._require_producer(tmp_path / "bad.jsonl", str(export))
+
+
+def test_modal_rollout_preview_is_admitted_on_its_own_route(offline_launcher, monkeypatch, capsys):
+    price = offline_launcher.with_name("pricing.json")
+    price.write_text(json.dumps(_pricing("modal-rollout")))
+    args = [
+        *("rollout", "--gpu", "B200", "--output-name", "rl", "--timeout", "3600", "--workspace", "research"),
+        *("--family", "gpt-oss", "--vllm-secret", "tread-vllm", "--model", "/outputs/export/model", "--samples", "4"),
+        *("--dataset", "/outputs/train.jsonl", "--manifest", "/outputs/train.manifest.jsonl"),
+    ]
+    _run_launcher(monkeypatch, modal_app, args, "--max-usd", "70", "--pricing", str(price))
+    job = json.loads(capsys.readouterr().out)
+    assert (job["kind"], job["split"], job["seeds"]) == ("rollout", "train", [0, 1, 2, 3])
+    assert job["spend_admission"]["route"] == "modal-rollout"
+    price.write_text(json.dumps(_pricing("modal-eval")))
+    with pytest.raises(SystemExit), monkeypatch.context() as patch:  # the eval pricing record cannot admit a rollout
+        _run_launcher(patch, modal_app, args, "--max-usd", "70", "--pricing", str(price))
 
 
 def test_direct_modal_launch_is_also_guarded(offline_launcher):
