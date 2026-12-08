@@ -71,6 +71,9 @@ KNOWN_ENVIRONMENT_FAILURES = frozenset(
 )
 CPU_CORES = 8
 MEMORY_GIB = 16
+# The check shards run single-threaded pytest, so they reserve a smaller (non-preemptible) container.
+CHECK_CORES = 2
+CHECK_MEMORY_GIB = 8
 TIMEOUT = 90 * 60
 CHECK_TIMEOUT = 1800
 STARTUP_TIMEOUT = 120
@@ -133,7 +136,8 @@ def _spec(commit: str, architecture: str, plan: Path, digest: str | None, shards
     timeout = CHECK_TIMEOUT if checks else TIMEOUT
     attempts = 1 if checks else ASSUMED_ATTEMPTS
     multiplier = NONPREEMPTIBLE_MULTIPLIER if checks else 1
-    hourly = (CPU_CORES * CPU_RATE + MEMORY_GIB * MEMORY_RATE) * multiplier
+    cores, memory = (CHECK_CORES, CHECK_MEMORY_GIB) if checks else (CPU_CORES, MEMORY_GIB)
+    hourly = (cores * CPU_RATE + memory * MEMORY_RATE) * multiplier
     compute = hourly * (len(shards) if checks else 1) * attempts * timeout / SECONDS_PER_HOUR
     return {
         "commit": commit,
@@ -141,8 +145,8 @@ def _spec(commit: str, architecture: str, plan: Path, digest: str | None, shards
         "image_pin": "digest" if digest else "tag-only",
         "plan_sha256": file_sha256(plan),
         "oracle_sha256": json.loads(plan.read_bytes())["oracle_sha256"],
-        "cpu_cores": CPU_CORES,
-        "memory_mib": MEMORY_GIB * 1024,
+        "cpu_cores": cores,
+        "memory_mib": memory * 1024,
         "timeout_seconds": timeout,
         "startup_timeout_seconds": STARTUP_TIMEOUT,
         "non_model_limit_seconds": JUDGE_LIMIT,
@@ -512,8 +516,8 @@ def _submit(spec: dict, hub_cache: Path) -> dict:
 
         @app.function(
             image=image,
-            cpu=(CPU_CORES, CPU_CORES),
-            memory=(MEMORY_GIB * 1024, MEMORY_GIB * 1024),
+            cpu=(spec["cpu_cores"],) * 2,
+            memory=(spec["memory_mib"],) * 2,
             gpu=None,
             timeout=spec["timeout_seconds"],
             startup_timeout=STARTUP_TIMEOUT,
