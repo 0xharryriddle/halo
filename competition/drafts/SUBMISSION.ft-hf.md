@@ -1,5 +1,7 @@
 # Submission
 
+**Diagnostic entry, no final evaluation (D-100).** This track stopped at v4 before a final run; on the leave-family-out development panel every Qwen arm, the base included, scored 0 of 84 trap episodes (D-111). It is submitted to document the recipe, the data and the negative result, not as a scored model.
+
 <!-- DRAFT in competition/drafts/. Goes on the ft-hf branch. One page at most. -->
 
 ## Track
