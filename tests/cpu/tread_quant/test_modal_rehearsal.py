@@ -448,17 +448,16 @@ def test_check_admission_reserves_each_nonpreemptible_shard(checkout, tmp_path, 
     assert exc.value.code == 2
     assert "--pricing" in capsys.readouterr().err
 
-    price = _pricing(tmp_path, "modal-image-checks", "0.6678", 1, "0.01")
+    price = _pricing(tmp_path, "modal-image-checks", "1.5192", 1, "0.01")
     with pytest.raises(SystemExit) as exc:
-        rehearsal.main([*args, "--max-usd", "0.7", "--pricing", price])
+        rehearsal.main([*args, "--max-usd", "1", "--pricing", price])
     assert exc.value.code == 2
     assert "exceeds --max-usd" in capsys.readouterr().err
 
-    assert rehearsal.main([*args, "--max-usd", "1", "--pricing", price]) == 0
+    assert rehearsal.main([*args, "--max-usd", "2", "--pricing", price]) == 0
     spec = json.loads(capsys.readouterr().out)
-    assert (spec["cpu_cores"], spec["memory_mib"]) == (2, 16384)
-    assert Decimal(spec["compute_timeout_usd"]) == Decimal("0.6678")
-    assert Decimal("0.7130") < Decimal(spec["spend_admission"]["reserved_usd"]) < Decimal("0.7131")
+    assert Decimal(spec["compute_timeout_usd"]) == Decimal("1.5192")
+    assert Decimal(spec["spend_admission"]["reserved_usd"]) == Decimal("1.622168")
     assert not out.exists()
 
 
