@@ -1,5 +1,5 @@
 ---
-title: Tread-Quant — Qwen3-4B
+title: Tread-Quant (Qwen3-4B)
 emoji: 📈
 colorFrom: indigo
 colorTo: green
@@ -8,30 +8,31 @@ app_file: index.html
 pinned: false
 ---
 
-<!-- Skeleton. index.html is the recipe banner: build it with the command in competition/PACKAGING-TODO.md.
-     Every PENDING below is filled from the named file; delete this comment when done. -->
+<!-- Not published. index.html is the result sheet from tread/banners/render_banner.py. -->
 
-# Tread-Quant — Qwen3-4B: writeup
+# Tread-Quant (Qwen3-4B): writeup
 
 Team lead: @0xharryriddle
 
 ## What we did and why
-PENDING (from the final decision log entry and `competition/SUBMISSION.md`).
-
-## Method
-Executable-oracle post-training: SFT on verified trajectories with licensed replay, then online GRPO on oracle pass/fail. Details: `tread_quant/RUNBOOK.md`.
+Executable-oracle post-training on synthetic market-data research tasks with leakage traps and matched clean twins: supervised fine-tuning on oracle-verified trajectories with licensed replay. Honest summary: no final evaluation (D-100).
 
 ## Results
-PENDING: filled from `primary_analysis.json` of the final matrix (`$HALO_SCRATCH/qwen-final-matrix/`). Pre-training receipts are on the banner above.
+- **Final evaluation:** not run (D-100); no held-out claim.
+- **Dev warm-start panel (development data):** trained 96/96, raw 0/96, prompted 0/96.
+- **Dev retention:** blocked; macro −13.54 pp [−21.88, −5.21], tools −16.67 pp [−33.33, −4.17], math −41.67 pp [−66.67, −16.67].
+
+## Method
+Verified traces (first-party references, hosted teacher rows, licensed replay) → LoRA SFT, stopped at v4 (D-100). Details: `tread_quant/RUNBOOK.md`.
 
 ## How to reproduce
-Commands in `competition/SUBMISSION.md`. PENDING: public repository link.
+Commands in `competition/SUBMISSION.md`. {{PENDING:public repository link}}
 
 ## Third-party materials
-Base model, replay datasets (oasst1, hermes-function-calling-v1; Apache-2.0), Nebius-hosted gpt-oss-120b teacher traces (see the dataset card).
+Base model; `oasst1` and `hermes-function-calling-v1` (Apache-2.0); Nebius-hosted `gpt-oss-120b` teacher rows (Nebius terms).
 
 ## Platforms used
-PENDING: what ran where, how much and why, from the spend ledgers. Only platforms listed in `partner_tracks` count.
+{{PENDING:what ran where, how much and why, from the spend ledgers}}
 
 ## Limitations
-PENDING (mirror `limitations` in `submission.yaml`).
+No final evaluation; retention blocked; dev gains are not generalisation evidence.
