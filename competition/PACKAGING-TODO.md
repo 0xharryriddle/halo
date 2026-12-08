@@ -1,49 +1,49 @@
-# Packaging TODO (fill after training; no value below is a result)
+# Packaging TODO (local drafts only: nothing is pushed, published, uploaded or posted)
 
-Owner of `submission.yaml` / `SUBMISSION.md`: parent. This file lists what to fill and from which artifact. Keep both files in step (SUBMISSION.md states no number the manifest lacks).
+Generated files come from templates plus final-run artifacts, so no number is typed by hand:
 
-## partner_tracks
+```bash
+halo-private/.venv/bin/python scripts/tread/packaging_facts.py --ladder ~/.cache/tq-ops/drive/ladder/summary.json
+```
 
-Declare `["modal", "nebius"]`. Both were used and are disclosable in "Platforms used": Modal (dev headroom evals, SFT fit, offline GRPO for gpt-oss) and Nebius Token Factory (gpt-oss-120b teacher screen and collection, D-051/D-093). Spend per platform comes from `~/.cache/tq-ops/receipts/` and the launch spend ledgers.
-- `openrouter`: add only if its credits land and are actually used; otherwise omit.
-- `white-circle`: do NOT declare (D-091: reward stays oracle-only; calibration returned `block`).
-- `baseten`, `firecrawl`, `lovable`: omit unless used and written up under "Platforms used" (an undisclosed platform does not count).
+It renders `competition/templates/*` into `competition/cards/`, `competition/spaces/<track>/README.md` and `competition/drafts/` (`SUBMISSION.<track>.md`, `submission.<track>.yaml`, a comment-preserving copy of the track's manifest). Re-run it when `ladder/summary.json` gains rows: `{{LADDER:<model>}}` rows are filled only from that file. `--facts` prints the fact table. Banners: `python3 tread/banners/render_banner.py` (reads the same artifacts) then screenshot `tread/banners/out/<track>.html`.
 
-## submission.yaml fields (per track; `ft-hf` is a separate file on its branch with `track: "ft-hf"`, `extra.model: "Qwen/Qwen3-4B-Instruct-2507"`)
+Reporting order, fixed by D-103: the adverse held-out result comes first (eval-out traps: trained 9/270 vs raw 28/270, prompted 25/270, `not_shown`), eval-in gains are labelled in-distribution, D-102 numbers are labelled "excluding detected overlap", the `general:locked` retention block is disclosed, and the Qwen track states "no final evaluation (D-100)".
 
-| Field | Fill with |
-|---|---|
-| `partner_tracks` | see above |
-| `title`, `description` | one line + short summary, from the final decision-log entry |
-| `run.command` / `run.config` / `run.hardware` / `run.minutes` | blocked on T66 (no organizer-approved run command for the base commit); leave `command` empty until answered |
-| `result.metric` / `unit` | `research_correct`, pass rate on locked eval-out traps (`primary_analysis.json: endpoint, primary`) |
-| `result.baseline` / `value` / `repeats` / `seed` / `points` | raw-base and trained arms from `$HALO_SCRATCH/{oss,qwen}-final-matrix/primary_analysis.json`; `repeats: 3` (seeds in the report) |
-| `result.conditions` | sampling/eval contract from the matrix `eval-contract.yaml` |
-| `finetune.checkpoint` | Hub repo of the adapter/merged model (`competition/cards/model-card-<track>.md`), public before cutoff |
-| `finetune.recipe` | the promoted recipe (SFT or the GRPO config), not just the warm start |
-| `finetune.command` | the command that produced the promoted checkpoint |
-| `finetune.dataset` | Hub repo of the full dataset (`competition/cards/dataset-card.md`), public |
-| `finetune.generated_with` | `["nebius: openai/gpt-oss-120b"]` only if teacher rows are in the final bundle (D-093 rights review); `[]` otherwise |
-| `finetune.eval_data` | location of the frozen final bundle |
-| `finetune.post` | X post URL (owner posts; never automated) |
-| `partner.used` / `url` / `video` | what ran on Modal/Nebius; Space URL; demo video if any |
-| `trajectories` | HF repo or `trajectories.tar.gz` (<10 MB). Scan first: `bash scripts/tread/scan_trajectories.sh trajectories/` (requires `trufflehog`, not installed on this host) |
-| `builds_on` | Halo; replay datasets; nothing else unless reused |
-| `writeup` | public Space URL (`competition/spaces/<track>/`), required with `final_review: true` |
-| `artifacts`, `agents` | logs/receipts paths; coding agents used |
-| `notes`, `limitations` | mirror the model card limitations; disclose D-085 custody items and operating deviations |
-| `final_review` | `true` only in the last pushed commit |
+## Placeholders still open
 
-## SUBMISSION.md fields
-`Best-use tracks` (same as partner_tracks), `What changed and why`, `Result` (replace "No training result..." only from `primary_analysis.json`), `What it builds on`, and `Limits` (keep the T66 note until resolved).
+| Placeholder | Where | Fills from |
+|---|---|---|
+| `{{LADDER:deepseek-ai/DeepSeek-V4.1-Flash-1017}}`, `{{LADDER:anthropic/claude-sonnet-5.5}}`, `{{LADDER:openai/gpt-6.2-sol}}` | gpt-oss model card, gpt-oss Space | `~/.cache/tq-ops/drive/ladder/summary.json` (`models`; only `openai/gpt-oss-120b` and our three final arms are present now). Rows for OpenRouter models cover eval-out traps only, so eval-in and pooled cells print an em dash |
+| `{{PENDING:HF repo id ...}}` (3 cards), `{{PENDING:effective license ...}}` and license front-matter comments | cards | Owner: HF repo names; license after the teacher-rights decision below |
+| `{{PENDING:owner decision}}` (teacher rows publication) | cards | Owner decision on Nebius terms (D-051, D-093) |
+| `{{PENDING:public repository link}}`, `{{PENDING:what ran where ...}}` (Platforms used) | Spaces | Owner; spend ledgers (`~/.cache/tq-ops/receipts/`, `drive/oss-final/spend-by-app.txt`, `ladder/receipts.txt`) |
+| `{{PENDING:openrouter only if ...}}`, `{{PENDING:ft-hf branch name ...}}` | SUBMISSION drafts | Owner / see below |
 
-## HF artifacts (public before the cutoff; push nothing after)
-1. Model repos from `competition/cards/model-card-*.md` (replace `<HF_USER>`, license front matter after the rights review).
-2. Dataset repo from `competition/cards/dataset-card.md`: fill composition counts from `row_audit` output; confirm the Nebius-terms decision (D-051/D-093) before publishing teacher rows.
-3. Spaces: `competition/spaces/<track>/` (static). Build the banner into each Space, linking sources to the public repo:
-   `python3 tread/banners/render_banner.py <track> --link-base <public-repo-blob-url> --output-dir /tmp/b && cp /tmp/b/<track>.html halo-private/competition/spaces/<track>/index.html`
-   Render with `halo-private/.venv/bin/python` once the final matrix exists so `primary_analysis.json` is validated by the dashboard collector. Optional dashboard snapshot: `python -m tread_quant.dashboard --config competition/dashboards/<track>.json --export <path>.html` (config skips run directories that do not exist yet; set `HALO_SCRATCH`).
-4. Fill every PENDING in the Space README, then check "Platforms used" matches `partner_tracks`.
+## partner_tracks recommendation
 
-## Checks before push
-`bash tread/verify.sh`, `python3 tread/verify_vi.py --require-all` (tread docs), `ruff format --check . && ruff check .` in halo-private, scan trajectories, confirm HF repos public and `final_review: true` commit is the branch tip named in SUBMISSION.md.
+`["modal", "nebius"]` (both used and disclosable). Add `openrouter` only if the ladder's OpenRouter rows actually run and the "Platforms used" section states them. Do not declare `white-circle` (D-091: reward stays oracle-only) or `baseten`/`firecrawl`/`lovable` (not used in the final).
+
+## Manifest fields the drafts leave empty (owner / later)
+
+`run.command|config|hardware|minutes` (blocked on T66, no approved command for the base commit), `result.seed` (three seeds 0-2 are in `conditions`), `finetune.checkpoint|dataset|eval_data|post`, `partner.used|url|video`, `trajectories`, `builds_on`, `writeup`, `artifacts`, `agents`, `final_review` (`true` only in the last pushed commit). `finetune.recipe` still names the SFT recipe: the submitted candidate is the epoch-2 export locked in `oss-final/candidate-lock.json` (recipe sha256 recorded there); the manifest recipe is a path, so say so in `notes` if you keep it.
+
+The `ft-hf` draft is built from the `ft-hf` branch's manifest (`git show ft-hf:competition/submission.yaml`); the `ft-hf` branch must contain the work before a public push (earlier finding: the named branch can hold only the track-selection commit).
+
+## Secret scan (trufflehog 3.100.1 at `~/.local/bin/trufflehog`)
+
+`bash scripts/tread/scan_trajectories.sh DIR` (verified secrets only, exit 183 on a hit, exit 2 if the scanner is missing). Scanned with 0 verified secrets: `competition/`, `scripts/tread/`, `tread/banners/`, `tread/papers/`, and the evidence dirs `oss-final/{matrix,diag,general-locked,decontam}` and `tq-data/oss-final-data`. With unverified results included, the only hits are 3 `Circle` detector matches on a 40-hex git commit in `matrix/*/launch.json` (false positive). No agent-session `trajectories/` directory is staged anywhere, so none was scanned: scan it with the same script before it is archived or uploaded.
+
+## Owner approvals needed
+
+1. Push of `packaging-final` (and anything to the public fork); the `ft-hf` branch contents check.
+2. Creating and publishing HF model repos (two adapters), the dataset repo, and two static Spaces; making them public.
+3. Publishing teacher-derived rows (173 in the gpt-oss bundle, 178 in the Qwen bundle) under the Nebius terms, and the resulting license front matter.
+4. X posts (`finetune.post`), demo video, and the writeup URL.
+5. Declaring `openrouter` (if used) and confirming the partner list.
+6. Replacing `competition/SUBMISSION.md` and `submission.yaml` with the drafts (parent owns them), and setting `final_review: true`.
+7. Any trajectories upload (after scanning).
+
+## Checks before any push
+
+`bash tread/verify.sh`, `python3 tread/verify_vi.py --require-all`, `ruff format --check . && ruff check .` and the scoped tests (`tests/cpu/tread_quant/test_dashboard.py`, `test_packaging_facts.py`, `python3 -B tread/banners/test_render_banner.py`) in halo-private, the secret scan above, and a re-render so every number still matches the artifacts.

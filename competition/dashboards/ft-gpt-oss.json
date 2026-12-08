@@ -1,9 +1,6 @@
 {
   "runs": [
-    "~/.cache/tq-modal-oh3-261206172833",
-    "~/.cache/tq-ops/screen3-gpt-oss/teacher",
-    "$HALO_SCRATCH/oss-final-matrix",
-    "$HALO_SCRATCH/oss-sft",
-    "$HALO_SCRATCH/oss-offline"
+    "~/.cache/tq-ops/drive/oss-final/matrix",
+    "~/.cache/tq-ops/drive/oss-v4/gates"
   ]
 }

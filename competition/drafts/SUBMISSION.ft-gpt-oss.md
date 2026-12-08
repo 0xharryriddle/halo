@@ -1,0 +1,47 @@
+# Submission
+
+<!-- DRAFT in competition/drafts/. The owner copies it over competition/SUBMISSION.md. One page at most; state no number the manifest does not hold. -->
+
+## Track
+
+- Track: ft-gpt-oss
+- Model: openai/gpt-oss-20b
+- Category (optimization tracks): not applicable
+- Reference row (optimization tracks): not applicable
+- Best-use tracks: modal, nebius ({{PENDING:openrouter only if its credits are used by the ladder rows and disclosed; white-circle is not declared, D-091}})
+- Team lead: @0xharryriddle
+- Branch of the public fork that holds the final code: work
+
+## What changed and why
+
+Tread-Quant post-trains on research-code trajectories checked by a confined executable oracle. `tread_quant/generate.py` builds trap-and-clean-twin research tasks; `tread_quant/traces.py` filters oracle-verified trajectories and bundles them with licensed replay for LoRA SFT.
+
+## Result (adverse held-out result first)
+
+The preregistered superiority claim is **not shown**: on the eval-out trap cohort the trained model passed 9/270 (3.3%) against 28/270 (10.4%) for the raw base and 25/270 (9.3%) for the prompted base (trained − raw −7.04 pp [−11.11, −2.96]). On the seven trained families the model improved (352/378 vs 85/378 over all items; 325/348 excluding detected overlap), which is in-distribution, not generalisation. General retention on `general:locked` is blocked (tools −18.75 pp [−31.25, −8.33], macro −3.65 pp [−7.29, 0.00]). Source: `primary_analysis.json` of the final matrix and decisions D-100 to D-103.
+
+## How to reproduce
+
+The manifest's training command is the SFT recipe; the candidate is the epoch-2 export locked before the final (D-101). `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
+
+```bash
+python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/sft-gpt-oss-20b-lora.yaml --out "${HALO_SCRATCH:?}/oss-retrain" --execute
+```
+
+Scoring on the submitted checkout:
+
+```bash
+bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
+```
+
+## What it builds on
+
+Halo, `OpenAssistant/oasst1` (Apache-2.0), hosted `openai/gpt-oss-120b` teacher outputs via Nebius Token Factory (Nebius terms).
+
+## Limits
+
+Held-out result adverse; retention blocked; the final's overlap check against the training bundle was partial (D-102) and "excluding detected overlap" is not "uncontaminated". `run.command` is withheld: the unmodified base commit has neither this scoring script nor the Tread environment (T66); no organizer-approved alternative or clean-node rehearsal is recorded.
+
+## Acknowledgment
+
+- Rules read and accepted by: @0xharryriddle, 2026-12-02
