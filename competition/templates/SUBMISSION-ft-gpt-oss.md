@@ -8,7 +8,7 @@
 - Model: openai/gpt-oss-20b
 - Category (optimization tracks): not applicable
 - Reference row (optimization tracks): not applicable
-- Best-use tracks: modal, nebius ({{PENDING:openrouter only if its credits are used by the ladder rows and disclosed; white-circle is not declared, D-091}})
+- Best-use tracks: modal, nebius, openrouter (approved in D-104; white-circle is not declared, D-091)
 - Team lead: @0xharryriddle
 - Branch of the public fork that holds the final code: work
 
@@ -20,9 +20,11 @@ Tread-Quant post-trains on research-code trajectories checked by a confined exec
 
 The preregistered superiority claim is **not shown**: on the eval-out trap cohort the trained model passed {{fact:oss.primary.trained}} ({{fact:oss.primary.trained.pct}}) against {{fact:oss.primary.raw}} ({{fact:oss.primary.raw.pct}}) for the raw base and {{fact:oss.primary.prompted}} ({{fact:oss.primary.prompted.pct}}) for the prompted base (trained − raw {{fact:oss.primary.vs_raw}}). On the seven trained families the model improved ({{fact:oss.all.eval_in.trained}} vs {{fact:oss.all.eval_in.raw}} over all items; {{fact:oss.x.eval_in.trained}} excluding detected overlap), which is in-distribution, not generalisation. General retention on `general:locked` is blocked (tools {{fact:oss.general.tools}}, macro {{fact:oss.general.macro}}). Source: `primary_analysis.json` of the final matrix and decisions D-100 to D-103.
 
+Seed disclosure (D-112): each eval request used the run's constant sampling seed for every item and turn (`eval_matrix.py` `eval_extra_body`); within a seed, first assistant turns are identical across items of a family, so items are not independent samples and the paired interval understates seed uncertainty. Per seed, eval-out trap passes were trained {{fact:oss.seed.trained}} vs raw {{fact:oss.seed.raw}} and prompted {{fact:oss.seed.prompted}} (of {{fact:oss.primary.items}}). See D-112.
+
 ## How to reproduce
 
-The manifest's training command is the SFT recipe; the candidate is the epoch-2 export locked before the final (D-101). `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
+The manifest's training command is the SFT recipe; the candidate is the final-epoch export locked before the final (D-101). `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
 
 ```bash
 python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/sft-gpt-oss-20b-lora.yaml --out "${HALO_SCRATCH:?}/oss-retrain" --execute

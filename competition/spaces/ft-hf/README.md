@@ -32,7 +32,10 @@ Commands in `competition/SUBMISSION.md`. {{PENDING:public repository link}}
 Base model; `oasst1` and `hermes-function-calling-v1` (Apache-2.0); Nebius-hosted `gpt-oss-120b` teacher rows (Nebius terms).
 
 ## Platforms used
-{{PENDING:what ran where, how much and why, from the spend ledgers}}
+Only platforms declared in `partner_tracks` (`modal`, `nebius`) are counted. White Circle is not used (D-091). OpenRouter was not used for this track.
+
+- **Modal** (what ran: SFT, export, development scoring and the confined oracle's grading sandboxes; why: GPU jobs and the sandbox-based oracle run there). The workspace's per-app billing report covers both tracks and is not split by track (apps from the first receipt through the 2026-12-07T13:00:00 UTC hour): $123.14 across 98 apps: evaluation $57.12, grading sandboxes $37.79, replay $13.42, SFT $5.43, everything else $9.38.
+- **Nebius Token Factory** (what ran: the `openai/gpt-oss-120b` teacher whose accepted rows, 178 in the Qwen bundle, are in the SFT data (D-093); why: an open teacher for verified trajectories). Teacher-collection spend: {{PENDING:Nebius teacher-collection total; no settled ledger among the receipts}}.
 
 ## Limitations
 No final evaluation; retention blocked; dev gains are not generalisation evidence.

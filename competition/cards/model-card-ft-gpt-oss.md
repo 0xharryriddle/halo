@@ -11,6 +11,8 @@ Supervised fine-tune of `openai/gpt-oss-20b` (revision `6cee5e81ee83917806bbde32
 
 **Headline: the preregistered held-out claim was not shown, and the result is adverse.** On the eval-out trap cohort (`90` items × 3 seeds) the trained model passed 9/270 episodes (3.3%), the raw base 28/270 (10.4%) and the prompted base 25/270 (9.3%). Trained − raw: −7.04 pp [−11.11, −2.96] (7 wins, 26 losses, trained vs raw, over item-seed pairs); trained − prompted: −5.93 pp [−9.63, −2.59]. Decision: `not_shown`.
 
+**Seed disclosure (D-112).** Each eval request used the run's constant sampling seed for every item and turn (`eval_matrix.py` `eval_extra_body`); within a seed, first assistant turns are identical across items of a family, so items are not independent samples and the paired interval understates seed uncertainty. Per seed, eval-out trap passes were trained 9/0/0 vs raw 9/5/14 and prompted 7/6/12 (of 90). See D-112.
+
 Hub repo: {{PENDING:HF repo id, created and made public only with owner approval}}. Hub upload is not done.
 
 ## Intended use and non-use
@@ -20,7 +22,7 @@ Research use: studying what oracle-verified SFT does to backtest hygiene in a sm
 ## Training
 
 - Base: `openai/gpt-oss-20b` at the pinned revision above; Harmony chat template, reasoning on the analysis channel trained.
-- SFT only: LoRA r=32, α=64, LR 1e-4, `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`. Candidate: the epoch-2 export `/outputs/oss-sft-v3b-export/model`, adapter sha256 `f09f8c494bcd1f86…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
+- SFT only: LoRA r=32, α=64, LR 3e-05, 2 epochs (758 optimizer steps), `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`; LR, rank and α were read from that config and checked against the run's pinned recipe (sha256 `b6fc3139…`, the recipe locked in `oss-final/candidate-lock.json`) and the run's `trainer_state.json` (peak LR, final epoch). Candidate: the final-epoch export (Modal volume `tread-runs`: /oss-sft-v3b-export/model), adapter sha256 `f09f8c494bcd1f86…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
 - Reward/gate: oracle pass/fail only. White Circle is not used (D-091).
 
 ### Training data
@@ -69,15 +71,18 @@ Tools −18.75 pp [−31.25, −8.33], macro −3.65 pp [−7.29, 0.00]; breache
 
 | Model | Eval-out traps (primary cohort) | Eval-in, excluding detected overlap | Pooled, excluding detected overlap |
 |---|---|---|---|
+| trained (our final arm, 3 seeds pooled; primary basis) | 9/270 (3.3%, Wilson 1.8–6.2) | 325/348 (93.4%, Wilson 90.3–95.6) | 358/888 (40.3%, Wilson 37.1–43.6) |
 | trained (our final arm, seed 0) | 9/90 (10.0%, Wilson 5.4–17.9) | 108/116 (93.1%, Wilson 87.0–96.5) | 126/296 (42.6%, Wilson 37.1–48.3) |
+| raw-base (our final arm, 3 seeds pooled; primary basis) | 28/270 (10.4%, Wilson 7.3–14.6) | 84/348 (24.1%, Wilson 19.9–28.9) | 154/888 (17.3%, Wilson 15.0–20.0) |
 | raw-base (our final arm, seed 0) | 9/90 (10.0%, Wilson 5.4–17.9) | 19/116 (16.4%, Wilson 10.7–24.2) | 38/296 (12.8%, Wilson 9.5–17.1) |
+| prompted-base (our final arm, 3 seeds pooled; primary basis) | 25/270 (9.3%, Wilson 6.4–13.3) | 69/348 (19.8%, Wilson 16.0–24.3) | 125/888 (14.1%, Wilson 11.9–16.5) |
 | prompted-base (our final arm, seed 0) | 7/90 (7.8%, Wilson 3.8–15.2) | 28/116 (24.1%, Wilson 17.3–32.7) | 44/296 (14.9%, Wilson 11.3–19.4) |
 | openai/gpt-oss-120b (hosted, seed 0) | 23/90 (25.6%, Wilson 17.7–35.4) | 63/116 (54.3%, Wilson 45.3–63.1) | 108/296 (36.5%, Wilson 31.2–42.1) |
 | deepseek-ai/DeepSeek-V4.1-Flash-1017 (hosted, seed 0) | 16/90 (17.8%, Wilson 11.2–26.9) | 22/116 (19.0%, Wilson 12.9–27.0) | 48/296 (16.2%, Wilson 12.5–20.8) |
 | anthropic/claude-sonnet-5.5 (hosted, seed 0) | 79/90 (87.8%, Wilson 79.4–93.0) | — | 79/90 (87.8%, Wilson 79.4–93.0) |
 | openai/gpt-6.2-sol (hosted, seed 0) | 90/90 (100.0%, Wilson 95.9–100.0) | — | 90/90 (100.0%, Wilson 95.9–100.0) |
 
-Secondary external reference, descriptive only, not used for selection, one sampling seed; hosted endpoints use their own chat templates and tool-call parsing, so rows are not a controlled comparison. Source: `~/.cache/tq-ops/drive/ladder/summary.json`.
+Secondary external reference, descriptive only, not used for selection. Hosted rows are seed 0 only; for our arms the 3-seed pooled row is the primary basis and the seed 0 row is shown next to it so that seed 0 never stands alone. Hosted endpoints use their own chat templates and tool-call parsing, so rows are not a controlled comparison. Source: the ladder summary (`summary.json`, sha256 `216fcea7…`).
 
 ## Limitations
 
