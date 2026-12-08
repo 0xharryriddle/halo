@@ -1,58 +1,92 @@
 ---
-license: apache-2.0   # PENDING: confirm against the pinned base revision and the rights review in PACKAGING-TODO.md
+license: apache-2.0   # {{PENDING:confirm after the teacher-rights review; hosted-teacher rows carry Nebius terms}}
 base_model: openai/gpt-oss-20b
 library_name: peft
-tags: [tread-quant, halo-competition, ft-gpt-oss, quant-research, lora]
+tags: [tread-quant, halo-competition, ft-gpt-oss, quant-research, lora, negative-result]
 ---
 
-# Tread-Quant (gpt-oss-20b) — LoRA adapter
+# Tread-Quant (gpt-oss-20b) — LoRA adapter, SFT only
 
-Fine-tune of `openai/gpt-oss-20b` with the Halo toolkit for the White Circle Halo Competition, track `ft-gpt-oss`. It writes `solution.py` for synthetic market-data research tasks and is meant to avoid look-ahead, timestamp misalignment, corporate-action, unpurged-fold and survivorship errors without "fixing" clean data.
+Supervised fine-tune of `openai/gpt-oss-20b` (revision `6cee5e81ee83917806bbde320786a8fb61efebee`) with the Halo toolkit for the White Circle Halo Competition, track `ft-gpt-oss`. It writes `solution.py` for synthetic market-data research tasks graded by a confined executable oracle.
 
-Hub repo: `<HF_USER>/tread-quant-gpt-oss-20b` (PENDING: created and made public at submission).
+**Headline: the preregistered held-out claim was not shown, and the result is adverse.** On the eval-out trap cohort (`90` items × 3 seeds) the trained model passed 9/270 episodes (3.3%), the raw base 28/270 (10.4%) and the prompted base 25/270 (9.3%). Trained − raw: −7.04 pp [−11.11, −2.96] (7 wins, 26 losses, trained vs raw, over item-seed pairs); trained − prompted: −5.93 pp [−9.63, −2.59]. Decision: `not_shown`.
 
-## Intended use
+Hub repo: {{PENDING:HF repo id, created and made public only with owner approval}}. Hub upload is not done.
 
-Research use: studying whether executable-oracle post-training improves backtest hygiene of a small open model inside the Tread-Quant sandbox. Not for trading, investment advice, or any task outside synthetic market-data research code. No claim is made about real markets or other agent harnesses.
+## Intended use and non-use
+
+Research use: studying what oracle-verified SFT does to backtest hygiene in a small open model inside the Tread-Quant sandbox. **Do not use it to make held-out research-integrity claims**: it scored below both bases on the three held-out families. Not for trading, investment advice or other harnesses.
 
 ## Training
 
-- Base: `openai/gpt-oss-20b` at the revision pinned in `tread_quant/RUNBOOK.md`.
-- Stage 1, SFT: LoRA (r=32, alpha=64, LR 1e-4), recipe `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`; Harmony chat template; reasoning on the analysis channel is trained (`--keep_reasoning`).
-- Stage 2: offline GRPO (`tread_quant/configs/grpo-offline-gpt-oss-20b-lora.yaml`), reward = oracle pass/fail only. White Circle supervision is not used in the reward (D-091).
-- Reported final checkpoint: PENDING. Which stage was promoted, and why, is recorded by the promotion gate decision at PENDING `<gate decision path, RUNBOOK §4>`.
+- Base: `openai/gpt-oss-20b` at the pinned revision above; Harmony chat template, reasoning on the analysis channel trained.
+- SFT only: LoRA r=32, α=64, LR 1e-4, `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`. Candidate: the epoch-2 export `/outputs/oss-sft-v3b-export/model`, adapter sha256 `f09f8c494bcd1f86…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
+- Reward/gate: oracle pass/fail only. White Circle is not used (D-091).
 
 ### Training data
 
-See the dataset card (`competition/cards/dataset-card.md`). Sources, with licenses:
+SFT bundle (`sft-gpt-oss`, 1602 rows = train 1514 + test 88), counted from `oss-final/decontam/sft-gpt-oss-bundle-rows.jsonl`:
 
-| Source | License / terms |
-|---|---|
-| First-party scripted references and the student's own oracle-verified samples (`tread_quant/references.py`, `tread_quant/generate.py`) | Our own work; released with the repository |
-| `OpenAssistant/oasst1` @ `fdf72ae0` (licensed replay; recipe floor 25%) | Apache-2.0 (`tread_quant/replay_sources.json`) |
-| `NousResearch/hermes-function-calling-v1` @ `dae3e1d2` (licensed replay) | Apache-2.0 (`tread_quant/replay_sources.json`) |
-| `openai/gpt-oss-120b` teacher traces via Nebius Token Factory, accepted (oracle reward 1) rows only | Nebius Token Factory Supplemental Terms; the customer owns Output, and Output may not be used to build a competing service (D-051). Included only if the rights review in D-093 admits them: PENDING |
-
-## Evaluation
-
-All numbers come from files; PENDING rows name the file that will fill them. Final `final`/`fresh` worlds and `general:locked` data are never used to select recipes.
-
-| Measure | Value | Source |
+| Source | Rows | License / terms |
 |---|---|---|
-| Base model, dev headroom: trap pass rate [M] | 0.161 (95% upper bound 0.342, 56 dev pairs) | `~/.cache/tq-modal-oh3-261206172833/headroom_decision.json` |
-| Hosted teacher (gpt-oss-120b) gain over base, dev [M] | +27.98% (95% CI +22.02% to +33.63%, 56 pairs) | `~/.cache/tq-ops/screen3-gpt-oss/teacher/teacher_decision.json` |
-| Trained vs raw base and prompted base, held-out eval-out traps (primary) | PENDING | `$HALO_SCRATCH/oss-final-matrix/primary_analysis.json` (`decision`, `primary.contrasts`) |
-| Clean-twin change (over-correction check) | PENDING | same file, `secondary.clean_twin` |
-| General capability retention | PENDING | RUNBOOK §5 retention summary |
+| First-party reference trajectories | 790 | Released with the repository (`LicenseRef-Halo` in the row attribution) |
+| `openai/gpt-oss-120b` accepted teacher rows via Nebius Token Factory | 173 | Nebius Token Factory Supplemental Terms: customer owns Output; Output may not be used to develop a competing service (D-051). No Apache-2.0 on hosted outputs is presumed. Publication of these rows needs the rights review: {{PENDING:owner decision}} |
+| Replay: `OpenAssistant/oasst1` @ `fdf72ae0` | 639 | Apache-2.0 (`tread_quant/replay_sources.json`), regenerated by the base student (generate mode) |
+
+OpenAI API outputs are excluded (D-033).
+
+## Evaluation (all numbers from `oss-final/` artifacts)
+
+Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 seeds, final split: 16ae667a8dc0a994… split hash, preregistration bc61f2d0470730a2…. Primary file: `oss-final/matrix/primary_analysis.json`.
+
+### 1. Held-out (primary, adverse)
+
+| Eval-out trap passes | Trained | Raw base | Prompted base |
+|---|---|---|---|
+| All three families | 9/270 | 28/270 | 25/270 |
+| purged-cross-validation | 8 | 24 | 18 |
+| corporate-actions | 1 | 4 | 7 |
+| timestamp-alignment | 0 | 0 | 0 |
+
+Failure analysis (descriptive, `oss-final/diag/diag.md`): on these traps the trained model ran its solution in 250/270 episodes and passed the contract in 93, against 46 for the raw base; it read the data files in far fewer episodes (mean read/list calls 0.05 vs 2.43; 257 of 270 episodes read no file).
+
+### 2. In-distribution (the seven trained families; not generalisation)
+
+| Measure | Trained | Raw base | Prompted base |
+|---|---|---|---|
+| Eval-in, all 306 items | 352/378 | 85/378 | 71/378 |
+| **Excluding detected overlap** (296 items): eval-in | 325/348 | 84/348 | 69/348 |
+| **Excluding detected overlap**: pooled | 358/888 | 154/888 | 125/888 |
+| **Excluding detected overlap**: clean twin | 185/444 | 83/444 | 59/444 |
+
+"Excluding detected overlap" removes 10 final items in 5 worlds whose text or reference overlaps the training bundle (D-102). It is post-hoc handling fixed before scoring and is **not** "uncontaminated": the check covered 216 of 790 trained research items at item level (the rest by row text only) and 320 Dec-5 train items could not be regenerated (`oss-final/secondary_excluding_detected_overlap.json`, `coverage`). Pooled trained − raw on that set: +22.97 pp [−3.37, +49.31] (interval method `weighted_hoeffding`); it includes the adverse held-out cohort. Trap and clean twin both passed in 165 of 459 world-seed pairs for the trained model.
+
+### 3. General-capability retention (`general:locked`, BF16 base): **blocked**
+
+Tools −18.75 pp [−31.25, −8.33], macro −3.65 pp [−7.29, 0.00]; breached caps: tools, macro; verdict `block`; 2 candidate protocol failures (`repair-129`, `ifeval-3081`). Source: `oss-final/general-locked/general_summary.json`.
+
+### 4. External reference ladder
+
+| Model | Eval-out traps (primary cohort) | Eval-in, excluding detected overlap | Pooled, excluding detected overlap |
+|---|---|---|---|
+| trained (our final arm, seed 0) | 9/90 (10.0%, Wilson 5.4–17.9) | 108/116 (93.1%, Wilson 87.0–96.5) | 126/296 (42.6%, Wilson 37.1–48.3) |
+| raw-base (our final arm, seed 0) | 9/90 (10.0%, Wilson 5.4–17.9) | 19/116 (16.4%, Wilson 10.7–24.2) | 38/296 (12.8%, Wilson 9.5–17.1) |
+| prompted-base (our final arm, seed 0) | 7/90 (7.8%, Wilson 3.8–15.2) | 28/116 (24.1%, Wilson 17.3–32.7) | 44/296 (14.9%, Wilson 11.3–19.4) |
+| openai/gpt-oss-120b (hosted, seed 0) | 23/90 (25.6%, Wilson 17.7–35.4) | 63/116 (54.3%, Wilson 45.3–63.1) | 108/296 (36.5%, Wilson 31.2–42.1) |
+{{LADDER:deepseek-ai/DeepSeek-V4.1-Flash-1017}}
+{{LADDER:anthropic/claude-sonnet-5.5}}
+{{LADDER:openai/gpt-6.2-sol}}
+
+Secondary external reference, descriptive only, not used for selection, one sampling seed; hosted endpoints use their own chat templates and tool-call parsing, so rows are not a controlled comparison. Source: `~/.cache/tq-ops/drive/ladder/summary.json`.
 
 ## Limitations
 
-- Synthetic worlds only; the oracle grades the behaviours its probes encode (contract, results, ledger, determinism, future perturbation, holdout touch, data sensitivity, claim). Passing it is not proof of sound research practice.
-- Dev baselines are measured on one fixed set of dev panels with three sampling seeds; interval estimates assume independent connected dev lineages (see `headroom_decision.json`).
-- Some episodes end on the output budget, turn cap or unparsed tool calls; they count as misses, exactly as in the oracle scoring.
-- Teacher-derived rows carry the Nebius terms above; downstream users should read them before reuse.
-- No result for the trained model exists until the PENDING rows above are filled.
+- Held-out generalisation is **negative**; do not extrapolate the in-distribution numbers.
+- The final data overlap check was partial (above); the dev results behind the candidate rule are partly affected by overlap in 8 dev items (D-102).
+- Retention caps were breached (tools, macro); two candidate protocol failures on `general:locked`.
+- Synthetic worlds only; the oracle grades the encoded behaviours, not research quality in general.
+- Hosted-teacher rows carry Nebius terms; read them before reuse.
 
 ## Reproduce
 
-`competition/SUBMISSION.md` and `tread_quant/RUNBOOK.md` hold the exact commands. Banner: `tread/banners/out/ft-gpt-oss.html` (rendered from the same artifacts).
+`competition/SUBMISSION.md`, `tread_quant/RUNBOOK.md`, decisions D-100 to D-103 and `tread/papers/case-log.md`. Result sheet: `tread/banners/out/ft-gpt-oss.html`.

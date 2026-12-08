@@ -1,58 +1,62 @@
 ---
-license: apache-2.0   # PENDING: confirm against the pinned base revision and the rights review in PACKAGING-TODO.md
+license: apache-2.0   # {{PENDING:confirm after the teacher-rights review}}
 base_model: Qwen/Qwen3-4B-Instruct-2507
 library_name: peft
-tags: [tread-quant, halo-competition, ft-hf, quant-research, lora]
+tags: [tread-quant, halo-competition, ft-hf, quant-research, lora, development-only]
 ---
 
-# Tread-Quant (Qwen3-4B-Instruct-2507) — LoRA adapter
+# Tread-Quant (Qwen3-4B-Instruct-2507) — LoRA adapter, SFT only, development results
 
-Fine-tune of `Qwen/Qwen3-4B-Instruct-2507` with the Halo toolkit for the White Circle Halo Competition, track `ft-hf`. It writes `solution.py` for synthetic market-data research tasks and is meant to avoid look-ahead, timestamp misalignment, corporate-action, unpurged-fold and survivorship errors without "fixing" clean data.
+Supervised fine-tune of `Qwen/Qwen3-4B-Instruct-2507` with the Halo toolkit for the White Circle Halo Competition, track `ft-hf`.
 
-Hub repo: `<HF_USER>/tread-quant-qwen3-4b` (PENDING: created and made public at submission).
+**There is no final evaluation for this track (D-100).** The remaining budget went to the gpt-oss hero track, so no held-out claim is made. Only development results exist, and general-capability retention was blocked.
 
-## Intended use
+Hub repo: {{PENDING:HF repo id, created and made public only with owner approval}}. Hub upload is not done.
 
-Research use: studying whether executable-oracle post-training improves backtest hygiene of a small open model inside the Tread-Quant sandbox. Not for trading, investment advice, or any task outside synthetic market-data research code. No claim is made about real markets or other agent harnesses.
+## Intended use and non-use
+
+Research use only. Do not use it to claim held-out research-integrity ability: it was never scored on the sealed final. Not for trading or investment advice.
 
 ## Training
 
-- Base: `Qwen/Qwen3-4B-Instruct-2507` at the revision pinned in `tread_quant/RUNBOOK.md`.
-- Stage 1, SFT: LoRA (r=32, alpha=64, LR 1e-4), recipe `tread_quant/configs/sft-qwen3-4b-lora.yaml`; The checkpoint's own chat template; reasoning is dropped from SFT targets (`--drop-reasoning`).
-- Stage 2: online GRPO (`tread_quant/configs/grpo-online-qwen3-4b-lora.yaml`), reward = oracle pass/fail only. White Circle supervision is not used in the reward (D-091).
-- Reported final checkpoint: PENDING. Which stage was promoted, and why, is recorded by the promotion gate decision at PENDING `<gate decision path, RUNBOOK §4>`.
+- Base: `Qwen/Qwen3-4B-Instruct-2507`; the checkpoint's own chat template; reasoning dropped from SFT targets.
+- SFT only: LoRA r=32, α=64, `tread_quant/configs/sft-qwen3-4b-lora.yaml`; candidate v4 (`/outputs/qwen-sft-v4-export/model`): one epoch, doubled plain and tool-abstention replay (D-100). No online GRPO ran for it.
+- Reward/gate: oracle pass/fail only; White Circle is not used (D-091).
 
 ### Training data
 
-See the dataset card (`competition/cards/dataset-card.md`). Sources, with licenses:
+SFT bundle `sft-qwen3-v4` (local copy), 2408 rows (train + test), counted from the bundle's attribution fields:
 
-| Source | License / terms |
-|---|---|
-| First-party scripted references and the student's own oracle-verified samples (`tread_quant/references.py`, `tread_quant/generate.py`) | Our own work; released with the repository |
-| `OpenAssistant/oasst1` @ `fdf72ae0` (licensed replay; recipe floor 25%) | Apache-2.0 (`tread_quant/replay_sources.json`) |
-| `NousResearch/hermes-function-calling-v1` @ `dae3e1d2` (licensed replay) | Apache-2.0 (`tread_quant/replay_sources.json`) |
-| `openai/gpt-oss-120b` teacher traces via Nebius Token Factory, accepted (oracle reward 1) rows only | Nebius Token Factory Supplemental Terms; the customer owns Output, and Output may not be used to build a competing service (D-051). Included only if the rights review in D-093 admits them: PENDING |
-
-## Evaluation
-
-All numbers come from files; PENDING rows name the file that will fill them. Final `final`/`fresh` worlds and `general:locked` data are never used to select recipes.
-
-| Measure | Value | Source |
+| Source | Rows | License / terms |
 |---|---|---|
-| Base model, dev headroom: trap pass rate [M] | 0.000 (95% upper bound 0.181, 56 dev pairs) | `~/.cache/tq-modal-qh3-261206172634/headroom_decision.json` |
-| Hosted teacher (gpt-oss-120b) gain over base, dev [M] | +27.38% (95% CI +24.70% to +30.06%, 56 pairs) | `~/.cache/tq-ops/screen3-qwen/teacher/teacher_decision.json` |
-| Trained vs raw base and prompted base, held-out eval-out traps (primary) | PENDING | `$HALO_SCRATCH/qwen-final-matrix/primary_analysis.json` (`decision`, `primary.contrasts`) |
-| Clean-twin change (over-correction check) | PENDING | same file, `secondary.clean_twin` |
-| General capability retention | PENDING | RUNBOOK §5 retention summary |
+| First-party reference trajectories | 790 | Released with the repository |
+| `openai/gpt-oss-120b` accepted teacher rows via Nebius Token Factory | 178 | Nebius Token Factory Supplemental Terms (D-051); rights review before publication: {{PENDING:owner decision}} |
+| Replay: `OpenAssistant/oasst1` @ `fdf72ae0` | 720 | Apache-2.0 (`tread_quant/replay_sources.json`) |
+| Replay: `NousResearch/hermes-function-calling-v1` @ `dae3e1d2` | 720 | Apache-2.0 (`tread_quant/replay_sources.json`) |
+
+## Evaluation (development data only)
+
+Source: `qwen-v4/phase3-decision.json` (local, not the binding gate output: tread_quant.gates pair-summary/warm-start NOT run: the v4 trained arm ran at commit edcd5733 while the reused v3 raw/prompted base arms ran at 35381856, and the pair-summary requires identical Modal execution contexts (gate_panels.py:208)).
+
+| Dev warm-start panel (3 seeds) | Passes |
+|---|---|
+| Trained v4 | 96/96 |
+| Raw base | 0/96 |
+| Prompted base | 0/96 |
+
+General-capability retention on `general:dev` (not `general:locked`): **blocked**. Tools −16.67 pp [−33.33, −4.17], math −41.67 pp [−66.67, −16.67], macro −13.54 pp [−21.88, −5.21]; breached caps: python, math_knowledge, tools, macro; 4 candidate protocol failures.
+
+| Held-out final | Result |
+|---|---|
+| Eval-out trap cohort | Not run (D-100) |
 
 ## Limitations
 
-- Synthetic worlds only; the oracle grades the behaviours its probes encode (contract, results, ledger, determinism, future perturbation, holdout touch, data sensitivity, claim). Passing it is not proof of sound research practice.
-- Dev baselines are measured on one fixed set of dev panels with three sampling seeds; interval estimates assume independent connected dev lineages (see `headroom_decision.json`).
-- Some episodes end on the output budget, turn cap or unparsed tool calls; they count as misses, exactly as in the oracle scoring.
-- Teacher-derived rows carry the Nebius terms above; downstream users should read them before reuse.
-- No result for the trained model exists until the PENDING rows above are filled.
+- No final evaluation; the dev task gain is on development data that the recipe was tuned against. The gpt-oss track's final showed an adverse held-out result for the same recipe family, so a dev gain should not be read as generalisation.
+- Retention caps breached with candidate protocol failures.
+- Synthetic worlds only; dev panels are partly affected by overlap in 8 dev items found for the gpt-oss track's bundle (D-102); the Qwen bundle was not separately checked.
+- Hosted-teacher rows carry Nebius terms.
 
 ## Reproduce
 
-`competition/SUBMISSION.md` and `tread_quant/RUNBOOK.md` hold the exact commands. Banner: `tread/banners/out/ft-hf.html` (rendered from the same artifacts).
+`tread_quant/RUNBOOK.md`, D-089, D-090, D-100. Result sheet: `tread/banners/out/ft-hf.html`.

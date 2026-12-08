@@ -1,37 +1,41 @@
 ---
-license: apache-2.0   # PENDING: effective license of the combined bundle after the teacher-rights review (PACKAGING-TODO.md)
+license: apache-2.0   # {{PENDING:effective license of the combined bundle after the teacher-rights review}}
 task_categories: [text-generation]
 tags: [tread-quant, halo-competition, agentic, tool-use, quant-research]
 ---
 
 # Tread-Quant SFT trajectories
 
-Training corpus for the two Tread-Quant fine-tunes (`ft-gpt-oss`, `ft-hf`): agent trajectories that write and run `solution.py` in a sandbox for synthetic market-data research tasks, filtered to oracle-verified episodes, plus licensed general replay. Built by `tread_quant/traces.py` (`build`, `bundle`); the generators are `tread_quant/generate.py` and `tread_quant/families/`.
+Training corpora for the two Tread-Quant fine-tunes: agent trajectories that write and run `solution.py` in a sandbox for synthetic market-data research tasks, oracle-verified, plus licensed replay. Built by `tread_quant/traces.py` (`build`, `bundle`); task generators in `tread_quant/generate.py` and `tread_quant/families/`.
 
-Hub repo: PENDING `<HF_USER>/tread-quant-sft` (public by the submission cutoff).
+Hub repo: {{PENDING:HF dataset id; not uploaded; needs owner approval and the Nebius rights decision}}.
 
-## Composition
+## Composition (counted from the bundle rows)
 
-Counts are PENDING and are read from `data/tread_quant/<bundle>/` after the final bundle is frozen (`python -m tread_quant.row_audit` output, RUNBOOK §1). Nothing here is estimated.
+| Bundle | Rows | First-party | gpt-oss-120b teacher (Nebius) | Replay oasst1 | Replay hermes |
+|---|---|---|---|---|---|
+| `sft-gpt-oss` (candidate bundle of the gpt-oss final) | 1602 | 790 | 173 | 639 | 0 |
+| `sft-qwen3-v4` | 2408 | 790 | 178 | 720 | 720 |
 
-| Part | Origin | License / terms |
-|---|---|---|
-| Reference trajectories | First-party scripted solutions rendered through the real tools | Released with the repository |
-| Self-generated verified trajectories | The student models' own train-split samples with oracle reward 1 | Released with the repository; subject to the base models' licenses |
-| Teacher trajectories | `openai/gpt-oss-120b` via Nebius Token Factory; accepted rows only, scrubbed | Nebius Token Factory Supplemental Terms (customer owns Output; no use to develop a competing service), D-051. Admission requires the rights review of D-093: PENDING |
-| Replay: `OpenAssistant/oasst1` @ `fdf72ae0`, English reviewed train rows | Apache-2.0 | `tread_quant/replay_sources.json` |
-| Replay: `NousResearch/hermes-function-calling-v1` @ `dae3e1d2` (`func-calling.json`) | Apache-2.0 | `tread_quant/replay_sources.json` |
+Sources: `oss-final/decontam/sft-gpt-oss-bundle-rows.jsonl` and the `sft-qwen3-v4` Arrow bundle (attribution and source fields).
 
-OpenAI API outputs are excluded (D-033). Replay sources and all derivatives are excluded from the general-capability panel.
+| Origin | License / terms |
+|---|---|
+| First-party references | Released with the repository (`LicenseRef-Halo`) |
+| Teacher rows (`openai/gpt-oss-120b` via Nebius Token Factory, oracle-accepted, scrubbed) | Nebius Token Factory Supplemental Terms: customer owns Output; no use to develop a competing service (D-051). Admission needs the rights review of D-093; publication is {{PENDING:owner decision}} |
+| `OpenAssistant/oasst1` @ `fdf72ae0` | Apache-2.0 |
+| `NousResearch/hermes-function-calling-v1` @ `dae3e1d2` | Apache-2.0 |
+
+OpenAI API outputs are excluded (D-033). Replay sources and derivatives are excluded from the general-capability panels.
 
 ## Structure
 
-One JSON row per episode: `messages` (system, user, assistant turns with tool calls, tool replies) and `tools`. Only assistant channels train; prompts and tool replies are context (D-048). The `ft-hf` bundle drops reasoning, the `ft-gpt-oss` bundle keeps it on the analysis channel.
+One row per episode: `messages` (system, user, assistant with tool calls, tool replies), `tools`, `item_id`, `source`, `attribution`, `replay_mode`, `provenance`. Only assistant channels train (D-048). The Qwen bundle drops reasoning; the gpt-oss bundle keeps it on the analysis channel.
 
-## Held-out data
+## Overlap with the evaluation data (disclosed)
 
-Dev, final, fresh and general-locked worlds are not part of this dataset. The `final` worlds are sealed until candidate selection is frozen.
+For the gpt-oss final (D-102), the overlap check against this bundle found 8 final items in 5 worlds, all in the seven trained (eval-in) families; none in the held-out families, `general:dev` or `general:locked`. The check covered 216 of 790 trained research items at item level; the rest was checked on row text only, and 320 Dec-5 train items could not be regenerated, so overlap with them is unchecked. Dev panels have 8 affected items in 6 worlds. Verdict: `overlap_found_handled_post_hoc`. The final split, dev, `fresh` and `general:locked` worlds are not part of this dataset.
 
 ## Limitations
 
-Synthetic data from one task generator family set (7 train leakage families); no real market data. Verified means the oracle passed, not that the code is ideal. Teacher-derived rows inherit the provider terms above. The dataset is not a benchmark.
+Synthetic data from seven train leakage families; no real market data. "Verified" means the oracle passed. A model trained on it improved in-distribution and was adverse on held-out families in the gpt-oss final: do not describe it as a generalisation dataset. Teacher rows inherit provider terms.
