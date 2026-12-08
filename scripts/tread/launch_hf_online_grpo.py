@@ -35,6 +35,7 @@ from scripts.tread.launch_spend import (
     require_max_usd,
 )
 from tread_quant.budgets import load_budget_preregistration
+from tread_quant.subset import require_families
 
 TRAIN_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 ROLLOUT_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
@@ -63,7 +64,7 @@ unset TREAD_GIT_TOKEN
 """
 
 _TRAIN_CONFIG = """\
-import hashlib, os, sys
+import hashlib, json, os, sys
 from pathlib import Path
 from ruamel.yaml import YAML
 
@@ -81,6 +82,16 @@ config['rollout_server_configs'] = [
 config['rollout_sync_topology'] = 'per_server'
 config['rollout_connection_timeout'] = max(900, config.get('rollout_connection_timeout', 0))
 config['environment_kwargs']['train_trajectory_dir'] = str(Path(dst).parent / 'trajectories')
+patch = json.loads(os.environ.get('TREAD_RL_PATCH') or '{}')
+if 'max_steps' in patch:
+    config['max_steps'] = patch['max_steps']
+if patch.get('families'):
+    from tread_quant.gate_policy import write_receipt
+    from tread_quant.subset import select_families
+    rows = Path(dst).with_name('rows.jsonl')
+    subset = select_families(config['dataset'], config['environment_kwargs']['manifest'], patch['families'], rows)
+    config['dataset'] = str(rows)
+    write_receipt(Path(dst).with_name('subset.json'), subset)
 if revision:
     config['model_revision'] = revision
 else:
@@ -89,7 +100,6 @@ if template:
     config['chat_template'] = template
     config['force_chat_template'] = True
 if terms := [term for term in config.get('rewards', []) if term.get('source') == 'whitecircle']:
-    import json
     from tread_quant.gate_policy import write_receipt
     from tread_quant.whitecircle_calibration import apply_calibration
     receipt = json.loads(os.environ['TREAD_WHITECIRCLE_RECEIPT'])
@@ -211,6 +221,8 @@ def build_jobs(
     with_hf_secret: bool = False,
     calibration_receipt: Path | None = None,
     bounded_rewards: bool = False,
+    families: list[str] | None = None,
+    max_steps: int | None = None,
 ) -> list[dict]:
     require_commit(commit)
     require_run_name(group)
@@ -298,9 +310,17 @@ def build_jobs(
         apply_calibration(whitecircle_terms, receipt)
         whitecircle_env = {name: os.environ[name] for name in SERVICE_SETTINGS if name in os.environ}
         whitecircle_env["TREAD_WHITECIRCLE_RECEIPT"] = json.dumps(receipt, separators=(",", ":"))
+    patch = {}
+    if families:
+        patch["families"] = require_families(families)
+    if max_steps is not None:
+        if max_steps < 1:
+            raise ValueError("--max-steps must be positive")
+        patch["max_steps"] = max_steps
     trainer_env = {
         **net_env,
         **whitecircle_env,
+        **({"TREAD_RL_PATCH": json.dumps(patch, separators=(",", ":"))} if patch else {}),
         "DIST_NCCL_TIMEOUT_MINUTES": "60",
         "HF_HOME": "/outputs/hf",
         "HF_DATASETS_CACHE": "/outputs/hf/datasets",
@@ -423,6 +443,12 @@ def main() -> None:
     parser.add_argument("--sandbox-workspace", help="Approved Modal workspace for the trainer sandbox credentials")
     parser.add_argument("--hub-account", help="Approved HF account for the optional private Hub access")
     add_spend_args(parser)
+    parser.add_argument(
+        "--families", nargs="+", help="Train on these trainable families' rows only (leave-family-out rounds)"
+    )
+    parser.add_argument(
+        "--max-steps", type=int, help="Override the config's max_steps so the run ends inside its caps"
+    )
     parser.add_argument("--trainer-timeout", default="4h", help="HF Jobs timeout of the trainer job")
     parser.add_argument("--server-timeout", default="5h", help="Leave headroom over the trainer's timeout")
     parser.add_argument("--calibration-receipt", type=Path, help="passing live receipt for White Circle rewards only")
