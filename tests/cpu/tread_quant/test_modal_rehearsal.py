@@ -344,7 +344,6 @@ def test_check_scope_expands_and_balances_tracked_cpu_files(checkout, tmp_path):
         "area/sub/test_b.py",
         "area/test_c.py",
         "area/conftest.py",
-        "conventions/test_d.py",
     ):
         path = test_root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -352,7 +351,7 @@ def test_check_scope_expands_and_balances_tracked_cpu_files(checkout, tmp_path):
     _git(repo, "add", "tests")
     (test_root / "area/test_untracked.py").touch()
     scope = tmp_path / "scope"
-    scope.write_text("tests/cpu/area\ntests/cpu/area/test_a.py\ntests/cpu/conventions\n")
+    scope.write_text("tests/cpu/area\ntests/cpu/area/test_a.py\n")
 
     assert rehearsal._split_check_scope(repo, scope, 2) == [
         ["tests/cpu/area/sub/test_b.py", "tests/cpu/area/test_c.py"],
@@ -377,7 +376,7 @@ def test_check_shard_deselects_locked_panel_and_reports_exact_test_ids(tmp_path)
     result = rehearsal._run_check_shard(spec, 1, root=tmp_path, hub=tmp_path / "hub")
 
     assert result["exit"] == 1
-    assert result["counts"] == {"passed": 1, "failed": 1, "errors": 0}
+    assert result["counts"] == {"passed": 1, "failed": 1, "errors": 0, "skipped": 0}
     assert result["failing_test_ids"] == [f"{test_path}::test_fail[bad.value]"]
 
 
@@ -406,7 +405,7 @@ def test_checks_verdict_requires_clean_guards_and_completed_allowlisted_shards(
         "passed_known_environment_failures": [KNOWN_FAILURE] if shard_exit == 0 else [],
         "steps": [
             {"name": n, "exit": guard_exit if n == "ruff-check" else 0}
-            for n in ("ruff-check", "ruff-format", "conventions")
+            for n in ("ruff-check", "ruff-format", "harmony-import")
         ],
     }
     result = RuntimeError("container exited") if shard_exit is None else one_shard
@@ -448,16 +447,16 @@ def test_check_admission_reserves_each_nonpreemptible_shard(checkout, tmp_path, 
     assert exc.value.code == 2
     assert "--pricing" in capsys.readouterr().err
 
-    price = _pricing(tmp_path, "modal-image-checks", "1.5192", 1, "0.01")
+    price = _pricing(tmp_path, "modal-image-checks", "0.6678", 1, "0.01")
     with pytest.raises(SystemExit) as exc:
         rehearsal.main([*args, "--max-usd", "1", "--pricing", price])
     assert exc.value.code == 2
     assert "exceeds --max-usd" in capsys.readouterr().err
 
-    assert rehearsal.main([*args, "--max-usd", "2", "--pricing", price]) == 0
+    assert rehearsal.main([*args, "--max-usd", "1.5", "--pricing", price]) == 0
     spec = json.loads(capsys.readouterr().out)
-    assert Decimal(spec["compute_timeout_usd"]) == Decimal("1.5192")
-    assert Decimal(spec["spend_admission"]["reserved_usd"]) == Decimal("1.622168")
+    assert Decimal(spec["compute_timeout_usd"]) == Decimal("1.2243")
+    assert Decimal(spec["spend_admission"]["reserved_usd"]) == Decimal("1.269562")
     assert not out.exists()
 
 
@@ -471,13 +470,13 @@ def test_preemptible_checks_bill_the_list_rate(checkout, tmp_path, capsys):
     _git(repo, "commit", "--quiet", "-m", "Add test scope")
     scope = tmp_path / "scope"
     scope.write_text("tests/cpu/area\n")
-    price = _pricing(tmp_path, "modal-image-checks", "0.5064", 1, "0.01")
+    price = _pricing(tmp_path, "modal-image-checks", "0.2226", 1, "0.01")
     args = ["--check-scope", str(scope), "--shards", "2", "--commit", _git(repo, "rev-parse", "HEAD")]
     args += ["--out", str(out), "--workspace", WORKSPACE, "--max-usd", "1", "--pricing", price, "--preemptible"]
     assert rehearsal.main(args) == 0
     spec = json.loads(capsys.readouterr().out)
     assert spec["nonpreemptible"] is False
-    assert Decimal(spec["compute_timeout_usd"]) == Decimal("0.5064")
+    assert Decimal(spec["compute_timeout_usd"]) == Decimal("0.4081")
 
 
 if __name__ == "__main__":

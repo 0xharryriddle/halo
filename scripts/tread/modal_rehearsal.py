@@ -40,7 +40,7 @@ DESELECT = (
     LOCKED_PANEL_TEST,
     f"{FIXTURE_TESTS}/test_integrated_preflight.py::test_modal_stages_importable_checkout_at_the_requested_commit",
 )
-CONVENTIONS = "tests/cpu/conventions"
+SERVING_PARITY = "tests/cpu/tread_quant/test_serving_parity.py"
 KNOWN_FAILURE_BASE = "3a2f14edf675a35eb8330a781918df6909521524"
 KNOWN_ENVIRONMENT_FAILURES = frozenset(
     f"tests/cpu/environments/test_{file}.py::{test}"
@@ -72,7 +72,10 @@ KNOWN_ENVIRONMENT_FAILURES = frozenset(
 CPU_CORES = 8
 MEMORY_GIB = 16
 TIMEOUT = 90 * 60
-CHECK_TIMEOUT = 1800
+# Check shards run single-threaded pytest: a small preemptible container with room for the Halo CPU suites.
+CHECK_CORES = 2
+CHECK_MEMORY_GIB = 16
+CHECK_TIMEOUT = 3300
 STARTUP_TIMEOUT = 120
 SCALEDOWN_WINDOW = 2
 JUDGE_LIMIT = 30 * 60
@@ -121,6 +124,10 @@ class Report:
     def pytest_terminal_summary(self, terminalreporter):
         stats = terminalreporter.stats
         ids = {kind: sorted({report.nodeid for report in stats.get(kind, ())}) for kind in ("passed", "failed", "error")}
+        ids["skipped"] = {
+            report.nodeid: str(report.longrepr[-1]) if isinstance(report.longrepr, tuple) else str(report.longrepr)
+            for report in stats.get("skipped", ())
+        }
         Path(sys.argv[1]).write_text(json.dumps(ids), encoding="utf-8")
 
 sys.exit(pytest.main(sys.argv[2:], plugins=[Report()]))
@@ -140,7 +147,8 @@ def _spec(
     timeout = CHECK_TIMEOUT if checks else TIMEOUT
     attempts = 1 if checks else ASSUMED_ATTEMPTS
     multiplier = NONPREEMPTIBLE_MULTIPLIER if checks and not preemptible else 1
-    hourly = (CPU_CORES * CPU_RATE + MEMORY_GIB * MEMORY_RATE) * multiplier
+    cores, memory = (CHECK_CORES, CHECK_MEMORY_GIB) if checks else (CPU_CORES, MEMORY_GIB)
+    hourly = (cores * CPU_RATE + memory * MEMORY_RATE) * multiplier
     compute = hourly * (len(shards) if checks else 1) * attempts * timeout / SECONDS_PER_HOUR
     return {
         "commit": commit,
@@ -148,8 +156,8 @@ def _spec(
         "image_pin": "digest" if digest else "tag-only",
         "plan_sha256": file_sha256(plan),
         "oracle_sha256": json.loads(plan.read_bytes())["oracle_sha256"],
-        "cpu_cores": CPU_CORES,
-        "memory_mib": MEMORY_GIB * 1024,
+        "cpu_cores": cores,
+        "memory_mib": memory * 1024,
         "timeout_seconds": timeout,
         "startup_timeout_seconds": STARTUP_TIMEOUT,
         "non_model_limit_seconds": JUDGE_LIMIT,
@@ -181,7 +189,7 @@ def _split_check_scope(root: Path, scope: Path, count: int) -> list[list[str]]:
         if not matches:
             raise ValueError(f"--check-scope entry is not a tracked CPU test or test directory: {line}")
         selected.update(matches)
-    files = sorted(test for test in selected if not test.startswith(f"{CONVENTIONS}/"))
+    files = sorted(selected)
     if not 1 <= count <= len(files):
         raise ValueError(f"--shards must be between 1 and the number of scoped test files ({len(files)})")
     return [files[index::count] for index in range(count)]
@@ -389,7 +397,7 @@ def _check_commands(py: str) -> dict[str, list[str]]:
     return {
         "ruff-check": ["ruff", "check", "--output-format=github", "."],
         "ruff-format": ["ruff", "format", "--check", "."],
-        "conventions": [py, "-m", "pytest", "-m", "cpu", "-p", "no:cacheprovider", CONVENTIONS],
+        "harmony-import": [py, "-c", "import openai_harmony; print('openai_harmony', openai_harmony.__file__)"],
     }
 
 
@@ -426,11 +434,23 @@ def _run_check_shard(spec: dict, index: int, *, root: Path, hub: Path) -> dict:
     failed = set(ids["failed"]) if ids else set()
     errors = set(ids["error"]) if ids else set()
     passed = set(ids["passed"]) - failed - errors if ids else set()
+    skipped = ids["skipped"] if ids else {}
+    parity = {
+        **{test: "passed" for test in passed if SERVING_PARITY in test},
+        **{test: "failed" for test in failed | errors if SERVING_PARITY in test},
+        **{test: f"skipped: {reason}" for test, reason in skipped.items() if SERVING_PARITY in test},
+    }
     return {
         **shard,
         "steps": steps,
         "euid": os.geteuid(),
-        "counts": {"passed": len(passed), "failed": len(failed), "errors": len(errors)} if ids else None,
+        "counts": (
+            {"passed": len(passed), "failed": len(failed), "errors": len(errors), "skipped": len(skipped)}
+            if ids
+            else None
+        ),
+        "skipped_tests": skipped,
+        "serving_parity_outcomes": parity,
         "failing_test_ids": sorted(failed),
         "error_test_ids": sorted(errors),
         "passed_known_environment_failures": sorted(passed & KNOWN_ENVIRONMENT_FAILURES),
@@ -523,8 +543,8 @@ def _submit(spec: dict, hub_cache: Path) -> dict:
 
         @app.function(
             image=image,
-            cpu=(CPU_CORES, CPU_CORES),
-            memory=(MEMORY_GIB * 1024, MEMORY_GIB * 1024),
+            cpu=(spec["cpu_cores"],) * 2,
+            memory=(spec["memory_mib"],) * 2,
             gpu=None,
             timeout=spec["timeout_seconds"],
             startup_timeout=STARTUP_TIMEOUT,
