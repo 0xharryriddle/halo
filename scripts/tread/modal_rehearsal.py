@@ -127,12 +127,19 @@ sys.exit(pytest.main(sys.argv[2:], plugins=[Report()]))
 """
 
 
-def _spec(commit: str, architecture: str, plan: Path, digest: str | None, shards: list[list[str]] | None) -> dict:
+def _spec(
+    commit: str,
+    architecture: str,
+    plan: Path,
+    digest: str | None,
+    shards: list[list[str]] | None,
+    preemptible: bool = False,
+) -> dict:
     image = HALO_IMAGE.format(architecture=architecture)
     checks = shards is not None
     timeout = CHECK_TIMEOUT if checks else TIMEOUT
     attempts = 1 if checks else ASSUMED_ATTEMPTS
-    multiplier = NONPREEMPTIBLE_MULTIPLIER if checks else 1
+    multiplier = NONPREEMPTIBLE_MULTIPLIER if checks and not preemptible else 1
     hourly = (CPU_CORES * CPU_RATE + MEMORY_GIB * MEMORY_RATE) * multiplier
     compute = hourly * (len(shards) if checks else 1) * attempts * timeout / SECONDS_PER_HOUR
     return {
@@ -154,7 +161,11 @@ def _spec(commit: str, architecture: str, plan: Path, digest: str | None, shards
             "nonpreemptible_multiplier": multiplier,
         },
         "compute_timeout_usd": str(compute),
-        **({"check_shards": shards, "deselected_test_ids": [LOCKED_PANEL_TEST]} if checks else {}),
+        **(
+            {"check_shards": shards, "deselected_test_ids": [LOCKED_PANEL_TEST], "nonpreemptible": not preemptible}
+            if checks
+            else {}
+        ),
     }
 
 
@@ -519,7 +530,7 @@ def _submit(spec: dict, hub_cache: Path) -> dict:
             startup_timeout=STARTUP_TIMEOUT,
             retries=0,
             max_containers=len(shards) if shards else 1,
-            nonpreemptible=shards is not None,
+            nonpreemptible=bool(spec.get("nonpreemptible")),
             scaledown_window=SCALEDOWN_WINDOW,
             block_network=True,
             serialized=True,
@@ -558,6 +569,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--check-scope", type=Path, help="Run repository checks and shard the CPU tests listed here")
     parser.add_argument("--shards", type=int, default=8, help="Number of parallel check shards (default: %(default)s)")
+    parser.add_argument(
+        "--preemptible",
+        action="store_true",
+        help="Run check shards preemptibly at the list rate (Modal restarts them)",
+    )
     add_spend_args(parser)
     args = parser.parse_args(argv)
     try:
@@ -574,7 +590,7 @@ def main(argv: list[str] | None = None) -> int:
         if subprocess.run(["git", "diff", "--quiet", PLAN_FREEZE, commit, "--", PLAN], cwd=ROOT).returncode != 0:
             raise ValueError("cannot verify the committed calibration plan against its freeze")
         shards = _split_check_scope(ROOT, args.check_scope, args.shards) if args.check_scope is not None else None
-        spec = _spec(commit, args.arch, ROOT / PLAN, args.image_digest, shards)
+        spec = _spec(commit, args.arch, ROOT / PLAN, args.image_digest, shards, args.preemptible)
         if workspace is not None:
             spec["workspace"] = workspace
         if spec["oracle_sha256"] != oracle_digest():

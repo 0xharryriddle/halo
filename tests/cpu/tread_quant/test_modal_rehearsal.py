@@ -461,5 +461,24 @@ def test_check_admission_reserves_each_nonpreemptible_shard(checkout, tmp_path, 
     assert not out.exists()
 
 
+def test_preemptible_checks_bill_the_list_rate(checkout, tmp_path, capsys):
+    repo, _, out = checkout
+    test_root = repo / "tests/cpu/area"
+    test_root.mkdir(parents=True)
+    for name in ("test_a.py", "test_b.py"):
+        (test_root / name).touch()
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "--quiet", "-m", "Add test scope")
+    scope = tmp_path / "scope"
+    scope.write_text("tests/cpu/area\n")
+    price = _pricing(tmp_path, "modal-image-checks", "0.5064", 1, "0.01")
+    args = ["--check-scope", str(scope), "--shards", "2", "--commit", _git(repo, "rev-parse", "HEAD")]
+    args += ["--out", str(out), "--workspace", WORKSPACE, "--max-usd", "1", "--pricing", price, "--preemptible"]
+    assert rehearsal.main(args) == 0
+    spec = json.loads(capsys.readouterr().out)
+    assert spec["nonpreemptible"] is False
+    assert Decimal(spec["compute_timeout_usd"]) == Decimal("0.5064")
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
