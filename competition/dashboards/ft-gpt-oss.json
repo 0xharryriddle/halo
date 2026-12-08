@@ -5,7 +5,8 @@
     {
       "path": "~/.cache/tq-ops/drive/dash-src/oss-final",
       "title": "Final matrix · SFT v3b (locked candidate)",
-      "note": "Preregistered held-out evaluation of the candidate locked by D-101. The result is adverse and reported as such; superiority is not shown (D-103)."
+      "note": "Preregistered held-out evaluation of the candidate locked by D-101. The result is adverse and reported as such; superiority is not shown (D-103).",
+      "precision_note": "Served weights as recorded in each arm's launch record and vLLM engine log. The trained arm is a BF16 export; the base arms serve the official checkpoint (MXFP4 MoE weights). No same-precision BF16 base arm was run on the final split; a BF16 base ran only on the general retention sets (dev and locked; D-103)."
     },
     {
       "path": "~/.cache/tq-ops/drive/dash-src/oss-v4",
@@ -29,7 +30,7 @@
       "Training is a supervised warm start on filtered, grader-verified trajectories with licensed replay data, followed by at most one reinforcement round. The headline result is the preregistered final evaluation: held-out families, trap items, item-weighted paired difference between the trained checkpoint and each matched base arm over all seeds. Dev-split runs and leave-family-out proxies are diagnostics used to choose a recipe; they are not claimed as results.",
       "Pooled and per-family tables are descriptive. Every number on this page is read from a run artifact (primary_analysis.json, eval_summary.json, trainer_state.json) at export time."
     ],
-    "reference": "halo-private/tread_quant/RUNBOOK.md"
+    "reference": "tread_quant/RUNBOOK.md"
   },
   "changelog": {
     "file": "~/dev/github.com/0xharryriddle/whitecircle/tread/docs/18-decision-log.md",

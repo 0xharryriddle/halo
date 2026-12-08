@@ -13,7 +13,7 @@ from tread_quant.dashboard.server import build_server, export_dashboard
 def load_config(path):
     """Run directories and page content from a JSON config.
 
-    `runs` entries are a directory or `{"path", "title", "note"}`; `~`, `$VARS` and paths relative to the config are
+    `runs` entries are a directory or `{"path", "title", "note", "precision_note"}`; `~`, `$VARS` and paths relative to the config are
     expanded. A directory that does not exist yet (a run still to come) is skipped with a notice on stderr. Optional
     page keys: `track`, `title`, `method` (`{"paragraphs": [...], "reference": "..."}`) and `changelog`
     (`{"file", "first", "last"}`, a decision-log table and its D-number range).
@@ -30,7 +30,7 @@ def load_config(path):
         run = resolve(entry["path"])
         if run.is_dir():
             runs.append(run)
-            labels.append({"title": entry.get("title"), "note": entry.get("note")})
+            labels.append({key: entry.get(key) for key in ("title", "note", "precision_note")})
         else:
             print(f"dashboard: skipping missing run directory {entry['path']}", file=sys.stderr)  # noqa: T201
     page = {key: config.get(key) for key in ("track", "title", "method")}
