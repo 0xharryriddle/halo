@@ -149,6 +149,7 @@ def build_spec(
     base: str | None = None,
     samples: int | None = None,
     families: list[str] | None = None,
+    items_per_family: int | None = None,
     weights: str | None = None,
     fold_accept: str | None = None,
     dataset: str | None = None,
@@ -346,8 +347,8 @@ def build_spec(
     if general and (dataset or manifest or prompt or keep_reasoning or split not in GENERAL_PANELS):
         raise ValueError("--general takes only --split dev or locked and fixes the panel and its settings")
     declared_model_revision(model)
-    if families and (not rollout or not str(dataset).endswith(".jsonl")):
-        raise ValueError("--families restricts a rollout's JSONL rows to the named trainable families")
+    if (families or items_per_family) and (not rollout or not families or not str(dataset).endswith(".jsonl")):
+        raise ValueError("--families (and --items-per-family) restrict a rollout's JSONL rows to trainable families")
     if rollout:
         # Offline GRPO's rollouts: the gpt-oss eval contract is its online sampling contract. Train rows only, and the
         # checkpoint's own name is the producer the trajectories record.
@@ -392,7 +393,7 @@ def build_spec(
         seeds=[DEFAULT_SEED] if general else list(range(samples)) if rollout else list(SEEDS),
         max_workers=max_workers,
         keep_reasoning=keep_reasoning,
-        **({"families": require_families(families)} if families else {}),
+        **({"families": require_families(families), "items_per_family": items_per_family} if families else {}),
         **({"panel": "general"} if general else {}),
     )
     return job
@@ -535,7 +536,9 @@ def _run_eval(job: dict, endpoint: str, output: Path) -> None:
         dataset = stage / ("dataset" + "".join(rows.suffixes))
         if families := job.get("families"):
             # Leave-family-out rounds: this job's private copies hold only the named families' rows and records.
-            receipt["subset"] = select_families(rows, job["manifest"], families, dataset, manifest)
+            receipt["subset"] = select_families(
+                rows, job["manifest"], families, dataset, manifest, job["items_per_family"]
+            )
         else:
             shutil.copyfile(job["manifest"], manifest)
             if rows.is_dir():
@@ -960,6 +963,9 @@ def main() -> None:
     parser.add_argument("--samples", type=int, help="rollout: samples per train item (one seeded pass each)")
     parser.add_argument(
         "--families", nargs="+", help="rollout: keep only these trainable families' rows (leave-family-out rounds)"
+    )
+    parser.add_argument(
+        "--items-per-family", type=int, help="rollout with --families: each family's first N rows, to fit the window"
     )
     parser.add_argument("--weights", help="smoke-golden: passing weights receipt on the outputs volume")
     parser.add_argument(

@@ -40,6 +40,10 @@ def test_subset_keeps_only_named_families_byte_for_byte(tmp_path):
     kept = (tmp_path / "r.jsonl").read_text().splitlines()
     assert kept == [line for line in rows.read_text().splitlines() if not any(name in line for name in WITHHELD)]
     assert receipt["rows"] == 10 and set(receipt["by_family"]) == set(LFO)
+    capped = select_families(rows, manifest, LFO, tmp_path / "c1.jsonl", per_family=1)
+    assert capped["rows"] == 5 and (tmp_path / "c1.jsonl").read_text().splitlines() == [
+        line for line in kept if line.split('"')[3].endswith("-0")
+    ]
     assert {json.loads(line)["family"] for line in (tmp_path / "m.jsonl").read_text().splitlines()} == set(LFO)
 
 
@@ -89,8 +93,8 @@ def test_modal_rollout_stages_only_the_named_families(tmp_path, monkeypatch):
         "split": "train",
         "samples": 2,
     }
-    job = modal_app.build_spec("rollout", **options, families=[*LFO[::-1], LFO[0]])
-    assert job["families"] == LFO
+    job = modal_app.build_spec("rollout", **options, families=[*LFO[::-1], LFO[0]], items_per_family=1)
+    assert (job["families"], job["items_per_family"]) == (LFO, 1)
     assert "families" not in modal_app.build_spec("rollout", **options)
     for fault in ({"families": ["corporate-actions"]}, {"dataset": str(volume / "train.parquet")}):
         with pytest.raises(ValueError, match="protected|--families"):
@@ -116,7 +120,7 @@ def test_modal_rollout_stages_only_the_named_families(tmp_path, monkeypatch):
         for text in (staged_rows, staged_manifest):
             assert text and not any(name in text for name in WITHHELD)
     arm = json.loads((output / "arm.json").read_text())
-    assert arm["subset"]["families"] == LFO and arm["subset"]["rows"] == 10
+    assert arm["subset"]["families"] == LFO and arm["subset"]["rows"] == 5
 
 
 def test_hf_job_rewrites_its_config_to_the_family_subset(tmp_path):

@@ -41,15 +41,20 @@ def select_families(
     families: list[str] | tuple[str, ...],
     out_rows: str | Path,
     out_manifest: str | Path | None = None,
+    per_family: int | None = None,
 ) -> dict:
-    """Write the rows (and optionally the manifest records) of ``families`` to new files; return a receipt."""
+    """Write the rows (and optionally the manifest records) of ``families`` to new files; return a receipt.
+
+    ``per_family`` keeps each family's first N rows in file order, so a metered pass fits its time window."""
     names = require_families(families)
     identity = {}
     for record in read_jsonl(manifest):
         if record["split"] != TRAIN:
             raise StoreError(f"{manifest}: {record['item_id']} is a {record['split']} item; RL reads train items only")
         identity[record["item_id"]] = record["family"]
-    kept, by_family = [], Counter()
+    if per_family is not None and per_family < 1:
+        raise ValueError("items per family must be positive")
+    kept, kept_ids, by_family = [], set(), Counter()
     with open(rows, encoding="utf-8") as handle:
         for line in handle:
             if not line.strip():
@@ -57,14 +62,16 @@ def select_families(
             item_id = json.loads(line)["item_id"]
             if item_id not in identity:
                 raise StoreError(f"{rows}: row {item_id} is not in the trusted manifest")
-            if identity[item_id] in names:
+            if identity[item_id] in names and (per_family is None or by_family[identity[item_id]] < per_family):
                 kept.append(line if line.endswith("\n") else line + "\n")
+                kept_ids.add(item_id)
                 by_family[identity[item_id]] += 1
     if missing := [name for name in names if not by_family[name]]:
         raise StoreError(f"{rows}: no rows for families {missing}")
     Path(out_rows).write_text("".join(kept), encoding="utf-8")
     receipt = {
         "families": names,
+        "per_family": per_family,
         "rows": len(kept),
         "by_family": dict(sorted(by_family.items())),
         "source_rows_sha256": file_sha256(Path(rows)),
@@ -72,7 +79,7 @@ def select_families(
     }
     if out_manifest is not None:
         with open(manifest, encoding="utf-8") as handle:
-            lines = [ln for ln in handle if ln.strip() and identity[json.loads(ln)["item_id"]] in names]
+            lines = [ln for ln in handle if ln.strip() and json.loads(ln)["item_id"] in kept_ids]
         Path(out_manifest).write_text(
             "".join(ln if ln.endswith("\n") else ln + "\n" for ln in lines), encoding="utf-8"
         )
@@ -87,12 +94,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--families", required=True, nargs="+")
     parser.add_argument("--out-rows", required=True, type=Path)
     parser.add_argument("--out-manifest", type=Path)
+    parser.add_argument("--per-family", type=int, help="keep each family's first N rows")
     args = parser.parse_args(argv)
     try:
         for path in (args.out_rows, args.out_manifest):
             if path is not None and path.exists():
                 raise ValueError(f"{path} exists; use a new output path")
-        receipt = select_families(args.rows, args.manifest, args.families, args.out_rows, args.out_manifest)
+        receipt = select_families(
+            args.rows, args.manifest, args.families, args.out_rows, args.out_manifest, args.per_family
+        )
     except (OSError, KeyError, ValueError) as exc:
         parser.error(str(exc))
     sys.stdout.write(json.dumps(receipt, indent=2) + "\n")
