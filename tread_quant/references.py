@@ -155,28 +155,33 @@ for path in sorted(glob.glob('*.csv')) + sorted(glob.glob('*/*.csv')):
             weekend = sum(d.weekday() >= 5 for d in days)
             print(f'   {name}: {ordered[0]} to {ordered[-1]}, weekend dates {weekend}, day gaps {gaps}')
 """
+# Prints paths and counts only: the evidence values are read by the preceding turn, as in recipe v3.
 _SANITY_V5 = f"""import json, math
 from pathlib import Path
 data = json.loads(Path('{OUT_DIR}/{RESULTS}').read_text())
-print(json.dumps(data, indent=2))
-numbers, problems = [], []
+count, problems, large = 0, [], []
 def walk(value, where):
+    global count
     if isinstance(value, bool) or value is None:
         return
     if isinstance(value, (int, float)):
-        (numbers if math.isfinite(value) else problems).append((where, value))
+        count += 1
+        if not math.isfinite(value):
+            problems.append(where)
+        elif abs(value) > 100:
+            large.append(where)
     elif isinstance(value, dict):
         for key, item in value.items():
             walk(item, f'{{where}}.{{key}}')
     elif isinstance(value, list):
         if not value:
-            problems.append((where, 'empty list'))
+            problems.append(where + ' is empty')
         for i, item in enumerate(value):
             walk(item, f'{{where}}[{{i}}]')
 walk(data, 'results')
-if numbers:
-    print('numeric values', len(numbers), 'largest magnitude', max(abs(v) for _, v in numbers))
-print('problems', problems or 'none')
+print('numeric fields:', count)
+print('non-finite or empty:', problems or 'none')
+print('magnitude above 100, check units:', large or 'none')
 """
 _SANITY_REASONING_V5 = "Check the results for missing, non-finite or implausible values before claiming them."
 
@@ -187,11 +192,8 @@ def _episode(env: TreadQuantEnvironment, item: Item, index: int, recipe: str = "
     rng = Random(item.seed)
     if recipe == "v5":
         opener = _INSPECT_V5[rng.randrange(len(_INSPECT_V5))]
-        if item.output.staged:  # staged items allow file tools only outside a confined fit sandbox
-            turns = [
-                ("read_file", opener if i == 0 else "Read the next input.", {"path": name})
-                for i, name in enumerate(sorted(item.files)[:3])
-            ]
+        if item.output.staged:  # the decontam fit-copy proof requires the exact staged exchange sequence
+            turns = []
         else:
             listing = "ls -la" + (" && " + join(["head", "-n", "5", "--", *item.files]) if item.files else "")
             turns = [
@@ -233,19 +235,18 @@ def _episode(env: TreadQuantEnvironment, item: Item, index: int, recipe: str = "
         )
     else:
         turns.append(("run_solution", "Run the saved script with the task's inputs and check the output files.", {}))
+        turns.append(
+            (
+                "run_python",
+                "Read the saved evidence before putting values into the typed final claim.",
+                {
+                    "code": "import json\nfrom pathlib import Path\n"
+                    f"print(json.dumps(json.loads(Path('{OUT_DIR}/{RESULTS}').read_text()), indent=2))"
+                },
+            )
+        )
         if recipe == "v5":
             turns.append(("run_python", _SANITY_REASONING_V5, {"code": _SANITY_V5}))
-        else:
-            turns.append(
-                (
-                    "run_python",
-                    "Read the saved evidence before putting values into the typed final claim.",
-                    {
-                        "code": "import json\nfrom pathlib import Path\n"
-                        f"print(json.dumps(json.loads(Path('{OUT_DIR}/{RESULTS}').read_text()), indent=2))"
-                    },
-                )
-            )
     ids, _ = env.reset([item.prompt], [{ITEM_ID_FIELD: item.item_id}])
     try:
         for ordinal, (name, reasoning, arguments) in enumerate(turns):
