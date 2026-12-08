@@ -14,15 +14,15 @@ Reporting order, fixed by D-103: the adverse held-out result comes first (eval-o
 
 | Placeholder | Where | Fills from |
 |---|---|---|
-| `{{LADDER:deepseek-ai/DeepSeek-V4.1-Flash-1017}}`, `{{LADDER:anthropic/claude-sonnet-5.5}}`, `{{LADDER:openai/gpt-6.2-sol}}` | gpt-oss model card, gpt-oss Space | `~/.cache/tq-ops/drive/ladder/summary.json` (`models`; only `openai/gpt-oss-120b` and our three final arms are present now). Rows for OpenRouter models cover eval-out traps only, so eval-in and pooled cells print an em dash |
+| Ladder rows | gpt-oss model card, gpt-oss Space | All six hosted rows and the three final arms are in the ladder `summary.json`; OpenRouter rows cover eval-out traps only, so eval-in and pooled cells print an em dash. Our arms print a 3-seed pooled row (primary basis) and a seed 0 row |
 | `{{PENDING:HF repo id ...}}` (3 cards), `{{PENDING:effective license ...}}` and license front-matter comments | cards | Owner: HF repo names; license after the teacher-rights decision below |
 | `{{PENDING:owner decision}}` (teacher rows publication) | cards | Owner decision on Nebius terms (D-051, D-093) |
-| `{{PENDING:public repository link}}`, `{{PENDING:what ran where ...}}` (Platforms used) | Spaces | Owner; spend ledgers (`~/.cache/tq-ops/receipts/`, `drive/oss-final/spend-by-app.txt`, `ladder/receipts.txt`) |
-| `{{PENDING:openrouter only if ...}}`, `{{PENDING:ft-hf branch name ...}}` | SUBMISSION drafts | Owner / see below |
+| `{{PENDING:public repository link}}`, `{{PENDING:Nebius teacher-collection total ...}}` (Platforms used) | Spaces | Owner; Nebius teacher-collection spend has no settled ledger in the receipts. Modal, Nebius-ladder and OpenRouter figures render from `receipts/billing-by-app-2026-12-07.tsv`, `drive/oss-final/spend-by-app.txt` and the ladder summary |
+| (none) | SUBMISSION drafts | `ft-hf` branch checked to hold the work (111 `tread_quant/` files, the Qwen recipe and `score_model.sh` at `b8b4e556`); `openrouter` declared per D-104 |
 
 ## partner_tracks recommendation
 
-`["modal", "nebius"]` (both used and disclosable). Add `openrouter` only if the ladder's OpenRouter rows actually run and the "Platforms used" section states them. Do not declare `white-circle` (D-091: reward stays oracle-only) or `baseten`/`firecrawl`/`lovable` (not used in the final).
+`["modal", "nebius", "openrouter"]` for ft-gpt-oss and `["modal", "nebius"]` for ft-hf (D-104: modal, nebius and openrouter approved; OpenRouter was used for two ladder rows and is stated in "Platforms used"). Do not declare `white-circle` (D-091: reward stays oracle-only) or `baseten`/`firecrawl`/`lovable` (not used in the final).
 
 ## Manifest fields the drafts leave empty (owner / later)
 

@@ -10,7 +10,7 @@
 - Reference row (optimization tracks): not applicable
 - Best-use tracks: modal, nebius (white-circle is not declared, D-091)
 - Team lead: @0xharryriddle
-- Branch of the public fork that holds the final code: {{PENDING:ft-hf branch name, checked to contain the work}}
+- Branch of the public fork that holds the final code: ft-hf
 
 ## What changed and why
 
