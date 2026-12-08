@@ -73,7 +73,7 @@ CPU_CORES = 8
 MEMORY_GIB = 16
 # The check shards run single-threaded pytest, so they reserve a smaller (non-preemptible) container.
 CHECK_CORES = 2
-CHECK_MEMORY_GIB = 8
+CHECK_MEMORY_GIB = 16
 TIMEOUT = 90 * 60
 CHECK_TIMEOUT = 1800
 STARTUP_TIMEOUT = 120
