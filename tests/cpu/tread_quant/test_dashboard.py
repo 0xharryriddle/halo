@@ -132,6 +132,8 @@ def test_primary_receipts_bind_model_identity_without_directory_inference(tmp_pa
     root = tmp_path / "TOY-ft-hf"
     _toy_matrix(root, "gpt-oss", "superior")
     headline = collect.collect_run(root)["primary"]
+    cohorts = headline.pop("cohorts")
+    assert cohorts["eval-out"] == ["corporate-actions", "purged-cross-validation", "timestamp-alignment"]
     assert headline == {
         "decision": "superior",
         "track": "ft-gpt-oss",
@@ -151,7 +153,7 @@ def test_primary_receipts_bind_model_identity_without_directory_inference(tmp_pa
     plan = root / "eval-plan.json"
     original = plan.read_bytes()
     plan.unlink()
-    assert collect.collect_run(root)["primary"] == {**headline, "track": None}
+    assert collect.collect_run(root)["primary"] == {**headline, "cohorts": cohorts, "track": None}
     plan.write_bytes(original.replace(b'"family": "gpt-oss"', b'"family": "qwen"'))
     assert collect.collect_run(root)["primary"]["decision"] == "invalid"
     plan.write_bytes(original)
@@ -424,6 +426,19 @@ def test_halo_run_log_supplies_method_and_final_elapsed_time(tmp_path):
     assert run["method"] == "SFT"
     assert run["wall_time_s"] == 18.25
     assert run["steps"] is None
+    log.write_text(
+        "Starting SFT training (mode: lora)...\n{'train_runtime': '910.3', 'epoch': 2.0}\n", encoding="utf-8"
+    )
+    assert collect.collect_run(tmp_path)["wall_time_s"] == 910.3  # Halo also logs the runtime as a quoted string
+
+
+def test_served_paths_are_shown_as_readers_name_them():
+    cache = "/hf-cache/hub/models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee"
+    assert collect._display(cache) == "openai/gpt-oss-20b@6cee5e81"
+    assert (
+        collect._display("/outputs/oss-sft-v3b-export/model") == "Modal volume tread-runs: /oss-sft-v3b-export/model"
+    )
+    assert collect._display("Qwen/Qwen3-4B-Instruct-2507") == "Qwen/Qwen3-4B-Instruct-2507"
 
 
 def test_incomplete_snapshot_does_not_hide_finished_checkpoint(tmp_path):
@@ -638,7 +653,7 @@ window.addEventListener('load', () => {
     xs = json.loads(positions[1])
     assert len(xs) == 3 and min(xs) > 0 and xs == pytest.approx([xs[0]] * 3, abs=0.03)
     assert "+37.5 [+12.5, +62.5]" in html
-    assert "[-12.5, +50.0]" in html
+    assert "[\u221212.5, +50.0]" in html
     paired = re.search(r'<figure class="paired">(.*?)</figure>', html, re.S)
     assert paired and '<div class="paired-axis"' in paired[1]
 
@@ -727,10 +742,14 @@ window.addEventListener('load', async () => {
     ]
     for i, result in enumerate(seen):
         headline, case = result["primary"], i // 2
-        assert result["heading"] == runs[i].name and labels[case] in headline
+        assert result["heading"] == runs[i].name
         assert result["cleared"] and runs[1 if i == 0 else 0].name in result["baseline"]
         assert "75.0%" in result["pooled"]
-        if cases[case] in ("missing", "invalid"):
+        if cases[case] == "missing":  # a run without a final has no primary panel to show
+            assert "Final primary analysis" not in headline
+            continue
+        assert labels[case] in headline
+        if cases[case] == "invalid":
             assert not result["rows"] and "checkpoint" not in headline
         else:
             family, track = ("gpt-oss", "ft-gpt-oss") if i % 2 == 0 else ("qwen", "ft-hf")
@@ -749,7 +768,7 @@ window.addEventListener('load', async () => {
                     ["trained − prompted-base", "+10.00", "[0.00, +25.00]"],
                 ]
             elif cases[case] == "incomplete":
-                expected[1][1:] = ["Not available", "Not available"]
+                expected[1][1:] = ["\u2014", "\u2014"]
             assert result["rows"] == expected
     assert len(seen) == len(runs)
 

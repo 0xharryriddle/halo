@@ -3,10 +3,12 @@
 const byId = id => globalThis.document?.getElementById(id);
 const snapshot = byId("snapshot");
 const svgNamespace = byId("svg-namespace")?.content.firstElementChild.namespaceURI;
-const unavailable = "Not available";
+const dash = "\u2014";
 const number = value => Number.isFinite(value);
-const show = value => value ?? unavailable;
-const percent = value => number(value) ? `${(value * 100).toFixed(1)}%` : unavailable;
+const show = value => value ?? dash;
+const percent = value => number(value) ? `${(value * 100).toFixed(1)}%` : dash;
+const signed = (value, places = 2) => new Intl.NumberFormat("en-US", {signDisplay: "exceptZero", useGrouping: false,
+  minimumFractionDigits: places, maximumFractionDigits: places}).format(value).replace("-", "\u2212");
 
 const runMenu = byId("runs"), compare = byId("compare"), ema = byId("ema");
 const output = byId("run-data"), status = byId("status");
@@ -61,6 +63,13 @@ function table(container, caption, labels, rows) {
   }
   const body = grid.createTBody();
   for (const row of rows) {
+    if (typeof row === "string") {
+      const cell = body.insertRow().insertCell();
+      cell.colSpan = labels.length;
+      cell.className = "group-row";
+      cell.textContent = row;
+      continue;
+    }
     const tr = body.insertRow();
     row.forEach((value, index) => {
       const cell = tr.insertCell();
@@ -77,8 +86,9 @@ function table(container, caption, labels, rows) {
 function definitions(items, className) {
   const list = el("dl", null, className);
   for (const [label, value] of items) {
+    if (value == null) continue;
     const pair = el("div");
-    pair.append(el("dt", label), el("dd", show(value)));
+    pair.append(el("dt", label), el("dd", value));
     list.append(pair);
   }
   return list;
@@ -90,9 +100,10 @@ function meta(run) {
   byId("run-heading").textContent = heading(run);
   byId("run-note").textContent = run.note ?? "";
   byId("run-note").hidden = !run.note;
-  const fields = [["Model", run.model], ["Method", run.method], ["Steps", run.max_steps == null ? run.steps : `${show(run.steps)} / ${run.max_steps}`],
-    ["Wall time", number(run.wall_time_s) ? `${run.wall_time_s} s` : null]].filter(([label, value]) => label === "Steps" || value != null);
-  byId("run-meta").replaceChildren(...definitions(fields).children);
+  const seconds = run.wall_time_s, minutes = Math.floor(seconds / 60);
+  const wall = !number(seconds) ? null : seconds < 60 ? `${Math.round(seconds)} s` : `${minutes} min ${Math.round(seconds - 60 * minutes)} s`;
+  const steps = run.steps == null ? null : run.max_steps == null ? run.steps : `${run.steps} / ${run.max_steps}`;
+  byId("run-meta").replaceChildren(...definitions([["Model", run.model], ["Method", run.method], ["Steps", steps], ["Wall time", wall]]).children);
 }
 
 function domain(values, fixed) {
@@ -148,7 +159,7 @@ function axisFormatter(step, suffix = "") {
   const stepExponent = step > 0 && number(step) ? exponent(step) : 0;
   const decimals = Math.min(100, Math.max(0, -stepExponent));
   return value => {
-    if (!number(value)) return unavailable;
+    if (!number(value)) return dash;
     const magnitude = Math.abs(value);
     if (magnitude && (magnitude < 1e-3 || magnitude > 1e5)) {
       const places = Math.min(16, Math.max(1, exponent(magnitude) - stepExponent));
@@ -178,10 +189,6 @@ function metricAxis(series, bounds, suffix) {
 function chart({title, series, axis}, steps) {
   const figure = el("figure", null, "chart");
   figure.append(el("figcaption", title));
-  if (!series.length) {
-    figure.append(el("p", unavailable, "empty-chart"));
-    return figure;
-  }
   const left = 63, right = 334, top = 13, bottom = 109;
   const graph = svg("svg", {viewBox: "0 0 364 142", role: "img", "aria-label": `${title} by training step`});
   const x = scale(steps.limits, left, right);
@@ -318,20 +325,24 @@ function training(run, baseline) {
   const configs = coreCharts.map(([title, keys, bounds, suffix]) =>
     build(title, keys[0] === "reward" ? [...keys, ...names] : keys, bounds, suffix));
   const additional = [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([group, keys]) => [group,
-    [...keys].sort().map(key => build(key, [key], undefined, key === "eval_outcome/solve_rate" ? "%" : undefined))]);
-  const last = key => {
+    [...keys].sort().map(key => build(key, [key], undefined, key === "eval_outcome/solve_rate" ? "%" : undefined))
+      .filter(config => config.series.length)]);
+  if (start === Infinity) return;
+  const last = (key, whole) => {
     const value = run.last[seriesKey(key, primary)];
+    if (!number(value)) return null;
+    if (whole) return String(value);
     // The axis step sets the tick precision; a latest value needs its own (about three significant digits).
-    const axis = axes.get(key), shown = number(value) ? (axis?.units ?? (v => v))(value) : null;
+    const axis = axes.get(key), shown = (axis?.units ?? (v => v))(value);
     return axisFormatter(Math.abs(shown) / 100, axis?.suffix)(shown);
   };
-  panel("Latest logged values").append(definitions([
+  const latest = definitions([
     ["Reward", last("reward")], ["Solve rate", last("outcome/solve_rate")], ["Loss", last("loss")], ["KL", last("kl")],
     ["Learning rate", last("learning_rate")], ["Gradient norm", last("grad_norm")],
-    ["Total rollouts", last("async/total_rollouts")], ["Eval solve rate", last("eval_outcome/solve_rate")],
-  ].filter(([, value]) => value !== unavailable), "last-values"));
+    ["Total rollouts", last("async/total_rollouts", true)], ["Eval solve rate", last("eval_outcome/solve_rate")],
+  ], "last-values");
+  if (latest.children.length) panel("Latest logged values").append(latest);
   const section = panel("Training curves");
-  if (start === Infinity) { section.append(el("p", unavailable, "muted")); return; }
   const steps = niceAxis(start === stop ? Math.max(0, start - 1) : start, start === stop ? stop + 1 : stop, 1);
   const note = baseline ? `Baseline: ${baseline.name} · Shared step axis` : "Shared step axis";
   const header = el("div", null, "training-header");
@@ -353,32 +364,32 @@ function training(run, baseline) {
   }
 }
 
-function pairedPlot(section, pairs) {
+function pairedPlot(section, groups) {
   const figure = el("figure", null, "paired");
-  figure.append(el("figcaption", "Paired differences · percentage points"));
-  const pp = value => number(value) ? value * 100 : null;
-  const signed = new Intl.NumberFormat("en-US", {signDisplay: "exceptZero", useGrouping: false,
-    minimumFractionDigits: 1, maximumFractionDigits: 1});
-  const format = value => number(value) ? signed.format(value) : unavailable;
-  const {limits, ticks} = niceAxis(...domain(pairs.flatMap(p => [pp(p.diff), pp(p.ci_lo), pp(p.ci_hi)]), [0, 0]));
+  figure.append(el("figcaption", "Paired differences \u00b7 percentage points"));
+  const format = value => number(value) ? signed(value, 1) : dash;
+  const rows = groups.flatMap(group => group.rows);
+  const {limits, ticks} = niceAxis(...domain(rows.flatMap(r => [r.effect, r.lo, r.hi]), [0, 0]));
   const left = 80, right = 920;
   const x = scale(limits, left, right);
   const grid = el("div", null, "paired-grid");
-  for (const p of pairs) {
-    const row = el("div", null, "paired-row");
-    const info = el("div", null, "paired-info");
-    info.append(el("strong", p.family), el("span", `${p.arm} − ${p.baseline} · n = ${show(p.n_pairs)}`));
-    const graph = svg("svg", {viewBox: "0 0 1000 28", preserveAspectRatio: "none", "aria-hidden": "true"});
-    for (const tick of ticks) graph.append(svg("line", {x1: x(tick), x2: x(tick), y1: 0, y2: 28,
-      class: tick === 0 ? "zero" : "gridline"}));
-    graph.append(svg("line", {x1: left, x2: right, y1: 14, y2: 14, class: "gridline"}));
-    const low = pp(p.ci_lo), high = pp(p.ci_hi), estimate = pp(p.diff);
-    const interval = number(low) && number(high);
-    if (interval) graph.append(svg("line", {x1: x(low), x2: x(high), y1: 14, y2: 14, class: "run-ink interval"}));
-    if (number(estimate)) graph.append(svg("path", {d: `M${x(estimate)},14h0`, class: "run-ink estimate"}));
-    const text = `${format(estimate)}${interval ? ` [${format(low)}, ${format(high)}]` : ""}`;
-    row.append(info, graph, el("span", text, "numeric"));
-    grid.append(row);
+  for (const group of groups) {
+    if (group.title) grid.append(el("h4", group.title, "paired-group"));
+    for (const r of group.rows) {
+      const row = el("div", null, "paired-row");
+      const info = el("div", null, "paired-info");
+      info.append(el("strong", r.name), el("span", r.detail));
+      const graph = svg("svg", {viewBox: "0 0 1000 28", preserveAspectRatio: "none", "aria-hidden": "true"});
+      for (const tick of ticks) graph.append(svg("line", {x1: x(tick), x2: x(tick), y1: 0, y2: 28,
+        class: tick === 0 ? "zero" : "gridline"}));
+      graph.append(svg("line", {x1: left, x2: right, y1: 14, y2: 14, class: "gridline"}));
+      const interval = number(r.lo) && number(r.hi);
+      if (interval) graph.append(svg("line", {x1: x(r.lo), x2: x(r.hi), y1: 14, y2: 14, class: "run-ink interval"}));
+      if (number(r.effect)) graph.append(svg("path", {d: `M${x(r.effect)},14h0`, class: "run-ink estimate"}));
+      const text = `${format(r.effect)}${interval ? ` [${format(r.lo)}, ${format(r.hi)}]` : ""}`;
+      row.append(info, graph, el("span", text, "numeric"));
+      grid.append(row);
+    }
   }
   const axis = el("div", null, "paired-axis");
   axis.setAttribute("aria-hidden", "true");
@@ -393,29 +404,62 @@ function pairedPlot(section, pairs) {
 }
 
 function primaryResult(run) {
-  const section = panel("Final primary analysis");
   const result = run.primary;
+  if (result.decision === "missing") return;
+  const section = panel("Final primary analysis");
   const verdict = {superior: "Superiority demonstrated", not_shown: "Superiority not demonstrated",
-    incomplete: "Insufficient data: the final matrix is incomplete", missing: "No primary analysis for this run",
+    incomplete: "Insufficient data: the final matrix is incomplete",
     invalid: "Invalid primary analysis: the final report could not be verified for this run"};
   section.append(el("strong", verdict[result.decision]));
   if (!result.contrasts) return;
   section.append(el("p", "Final research_correct on eval-out traps. Item-weighted differences in percentage points (pp).", "section-note"),
-    definitions([["Track", result.track ?? "Not verified"], ["Eval-out trap items", result.items],
+    definitions([["Track", result.track], ["Eval-out trap items", result.items],
       ["Trained checkpoint", result.trained], ["Matched base", result.base]], "run-meta"));
-  const signed = value => new Intl.NumberFormat("en-US", {signDisplay: "exceptZero", useGrouping: false,
-    minimumFractionDigits: 2, maximumFractionDigits: 2}).format(value).replace("-", "\u2212");
   table(section, "Final trained checkpoint minus each matched base arm", ["Comparison", ["Difference (pp)", 1], ["95% CI (pp)", 1]],
-    Object.entries(result.contrasts).map(([arm, {effect_pp, ci95_pp}]) => [`trained − ${arm}`,
-      number(effect_pp) ? signed(effect_pp) : unavailable, ci95_pp ? `[${ci95_pp.map(signed).join(", ")}]` : unavailable]));
+    Object.entries(result.contrasts).map(([arm, {effect_pp, ci95_pp}]) => [`trained \u2212 ${arm}`,
+      number(effect_pp) ? signed(effect_pp) : dash, ci95_pp ? `[${ci95_pp.map(v => signed(v)).join(", ")}]` : dash]));
   table(section, "Final research_correct episodes per arm", ["Arm", ["Passed", 1], ["Episodes", 1], ["Rate", 1]],
     Object.entries(result.arms).map(([arm, {passes, scheduled}]) => [arm, passes, scheduled, percent(passes / scheduled)]));
+  if (run.serving) {
+    table(section, "Served weights and precision per final arm", ["Arm", "Served weights", "Weight quantization", "vLLM dtype"],
+      run.serving.map(s => [s.arm, s.model, s.quantization, s.dtype]));
+    if (run.precision_note) section.append(el("p", run.precision_note, "section-note"));
+  }
 }
 
-function evaluation(data) {
-  const section = panel("Descriptive evaluation · trap and twin");
-  if (!data) { section.append(el("p", unavailable, "muted")); return; }
-  section.append(el("p", `${data.split} split · ${data.created_utc} · Seeds: ${data.seeds.join(", ") || unavailable}`, "section-note"));
+function cohortLabels(run) {
+  const overlap = run.overlap;
+  return {"eval-out": "Held-out families (eval-out) \u00b7 preregistered primary cohort",
+    "eval-in": `In-distribution (trained families)${overlap ? `; ${overlap.items} items in ${overlap.worlds} worlds overlap training \u2014 ${overlap.decision}` : ""}`};
+}
+
+function pairGroups(run) {
+  const pp = value => number(value) ? value * 100 : null;
+  const row = (p, name = p.family) => ({name, detail: `${p.arm} \u2212 ${p.baseline} \u00b7 n = ${show(p.n_pairs)}`,
+    effect: pp(p.diff), lo: pp(p.ci_lo), hi: pp(p.ci_hi)});
+  const pairs = run.eval.paired, cohorts = run.primary.cohorts;
+  if (!cohorts) return [{rows: pairs.map(p => row(p))}];
+  const labels = cohortLabels(run), overlap = run.overlap;
+  const groups = ["eval-out", "eval-in"].map(cohort => ({title: labels[cohort],
+    rows: pairs.filter(p => cohorts[cohort].includes(p.family)).map(p => row(p))}));
+  const pooled = pairs.filter(p => p.family === "all");
+  const unlisted = pairs.filter(p => p.family !== "all" && !Object.values(cohorts).some(families => families.includes(p.family)));
+  if (unlisted.length) groups.push({rows: unlisted.map(p => row(p))});
+  const pooledTitle = overlap ? `Pooled incl. trained families and detected overlap (${overlap.decision}); not a primary result`
+    : "Pooled incl. trained families; not a primary result";
+  groups.push({title: pooledTitle, rows: pooled.map(p => row(p, `all (n=${p.n_pairs})`))});
+  if (overlap) groups.push({title: `Pooled excluding the ${overlap.worlds} overlapping worlds (${overlap.decision}) \u00b7 n = ${overlap.excluded_pairs} pairs \u00b7 interval: ${Object.values(overlap.contrasts)[0].interval.replaceAll("_", " ")}`,
+    rows: Object.entries(overlap.contrasts).map(([base, c]) => ({name: `all excl. overlap (n=${overlap.excluded_pairs})`,
+      detail: `trained \u2212 ${base} \u00b7 n = ${overlap.excluded_pairs}`, effect: c.effect_pp, lo: c.ci95_pp[0], hi: c.ci95_pp[1]}))});
+  return groups.filter(group => group.rows.length);
+}
+
+function evaluation(run) {
+  const data = run.eval;
+  if (!data) return;
+  const section = panel("Descriptive evaluation \u00b7 trap and twin");
+  section.append(el("p", `${data.split} split \u00b7 ${data.created_utc}${data.seeds.length ? ` \u00b7 Seeds: ${data.seeds.join(", ")}` : ""}`, "section-note"));
+  const cohorts = run.primary.cohorts, labels = cohorts && cohortLabels(run);
   const matrix = new Map();
   for (const cell of data.cells) {
     const id = JSON.stringify([cell.arm, cell.family, cell.seed]);
@@ -423,29 +467,42 @@ function evaluation(data) {
     matrix.get(id)[cell.variant] = cell;
   }
   const cellValues = cell => [percent(cell?.rate), cell?.n_valid, cell?.n_infra_invalid];
-  const rows = [];
-  for (const family of data.families) for (const arm of data.arms) {
-    const results = [...matrix.values()].filter(r => r.arm === arm.name && r.family === family);
-    for (const item of results.length ? results : [{}]) {
-      const name = el("span", arm.name);
-      name.title = arm.model;
-      rows.push([family, name, results.length ? (item.seed ?? "Pooled") : unavailable, ...cellValues(item.trap), ...cellValues(item.twin)]);
+  // Cells of one cohort (or all families when the final design is unverified), grouped under a heading per cohort.
+  const tableRows = pooled => {
+    const rows = [];
+    const unlisted = data.families.filter(f => !Object.values(cohorts ?? {}).some(families => families.includes(f)));
+    for (const [cohort, families] of [...Object.entries(cohorts ?? {}), [null, unlisted]]) {
+      const block = [];
+      for (const family of data.families.filter(f => families.includes(f))) for (const arm of data.arms) {
+        for (const item of [...matrix.values()].filter(r => r.arm === arm.name && r.family === family && (r.seed == null) === pooled)) {
+          const name = el("span", arm.name);
+          name.title = arm.model;
+          block.push([family, name, ...(pooled ? [] : [item.seed]), ...cellValues(item.trap), ...cellValues(item.twin)]);
+        }
+      }
+      if (block.length) rows.push(...(cohort ? [labels[cohort]] : []), ...block);
     }
+    return rows;
+  };
+  const columns = pooled => ["Family", "Arm", ...(pooled ? [] : ["Seed"]), ["Trap pass", 1], ["Trap n", 1], ["Trap invalid", 1],
+    ["Twin pass", 1], ["Twin n", 1], ["Twin invalid", 1]];
+  const pooledRows = tableRows(true), seedRows = tableRows(false);
+  if (pooledRows.length) table(section, "Pooled trap and twin pass rates over all seeds, valid counts (n), and infrastructure-invalid counts",
+    columns(true), pooledRows);
+  if (seedRows.length) {
+    const cells = el("details", null, "metric-group");
+    cells.dataset.state = "evaluation-cells";
+    cells.append(el("summary", `Per-seed cells \u00b7 ${seedRows.filter(row => typeof row !== "string").length} rows`));
+    table(cells, "Trap and twin pass rates per seed, valid counts (n), and infrastructure-invalid counts", columns(false), seedRows);
+    section.append(cells);
   }
-  const cells = el("details", null, "metric-group");
-  cells.dataset.state = "evaluation-cells";
-  cells.append(el("summary", `Per-family and per-seed cells · ${rows.length} rows`));
-  if (rows.length) table(cells, "Trap and twin pass rates, valid counts (n), and infrastructure-invalid counts",
-    ["Family", "Arm", "Seed", ["Trap pass", 1], ["Trap n", 1], ["Trap invalid", 1], ["Twin pass", 1], ["Twin n", 1], ["Twin invalid", 1]], rows);
-  else section.append(el("p", "No evaluation cells saved.", "muted"));
-  if (rows.length) section.append(cells);
+  if (data.funnel?.length && cohorts) section.append(el("p", `Diagnostic funnel \u00b7 pooled incl. trained families${run.overlap ? ` and detected overlap (${run.overlap.decision})` : ""}; not a primary result`, "section-note"));
   if (data.funnel?.length) table(section, "Diagnostic funnel per arm, all seeds: episodes by how they ended, then the oracle tiers of valid completed ones. Length cutoff overlaps the others; leak rate is witnessed look-ahead over numeric pass",
     ["Arm", ["Total", 1], ["Invalid", 1], ["Output budget", 1], ["Max turns", 1], ["Unparsed tool call", 1], ["Valid completed", 1], ["Length cutoff", 1],
       ["Contract pass", 1], ["Numeric pass", 1], ["Research correct", 1], ["Leak rate", 1]],
     data.funnel.map(f => [f.arm, f.total, f.infra_invalid, f.output_budget, f.max_turns, f.unparsed_tool_call, f.valid_completed, f.length_cutoff,
       f.contract_pass, f.numeric_pass, f.research_correct, percent(f.leak_rate)]));
-  if (data.paired.length) pairedPlot(section, data.paired);
-  else section.append(el("p", "Paired differences: Not available", "muted"));
+  if (data.paired.length) pairedPlot(section, pairGroups(run));
 }
 
 function teacher(data) {
@@ -491,6 +548,36 @@ function completions(rows) {
         row.reward_components == null ? null : el("code", JSON.stringify(row.reward_components)), details];
     }));
   samples.classList.add("completion-table");
+}
+
+function trackSections() {
+  const holder = byId("track-data");
+  holder.replaceChildren();
+  const behaving = runs.filter(run => run.mechanism), gated = runs.filter(run => run.retention);
+  if (!behaving.length && !gated.length) return;
+  const node = el("section", null, "panel");
+  node.append(el("h3", "Mechanism"));
+  node.append(el("p", "How each arm works through an episode. Trap pass is research_correct on trap episodes; the rest are per-episode means and rates.", "section-note"));
+  for (const run of behaving) {
+    const {basis, episodes, rows} = run.mechanism;
+    const block = el("div", null, "mechanism-run");
+    block.append(el("h4", heading(run)), el("p", `${episodes} episodes per arm \u00b7 ${basis}`, "section-note"));
+    table(block, `Behavior per arm in ${heading(run)}`, ["Arm", ["Trap pass", 1], ["read_file / ep", 1], ["list_files / ep", 1], ["Tool calls / ep", 1],
+      ["Final answer", 1], ["Turn cap", 1]],
+      rows.map(r => [r.arm, `${r.trap_pass[0]}/${r.trap_pass[1]} (${percent(r.trap_pass[0] / r.trap_pass[1])})`, r.read_file.toFixed(2),
+        r.list_files.toFixed(2), r.tool_calls.toFixed(2), percent(r.final_answer), percent(r.turn_cap)]));
+    node.append(block);
+  }
+  for (const run of gated) {
+    const gate = run.retention, block = el("div", null, "mechanism-run");
+    block.append(el("h4", `General retention \u00b7 general:${gate.set} \u00b7 ${heading(run)}`));
+    block.append(el("p", `Verdict: ${gate.verdict}${gate.breached.length ? ` \u00b7 breached: ${gate.breached.join(", ")}` : ""}`, "verdict"),
+      el("p", `Candidate ${gate.candidate} against ${gate.baseline}. Caps: stratum loss ${gate.caps.max_stratum_loss_pp} pp, macro loss ${gate.caps.max_macro_loss_pp} pp; ${gate.critical_failures} critical failures.`, "section-note"));
+    table(block, `General retention strata, candidate minus baseline, ${heading(run)}`, ["Stratum", ["Difference (pp)", 1], ["95% CI (pp)", 1], ["Items", 1]],
+      gate.rows.map(r => [r.stratum, signed(r.diff_pp), `[${signed(r.ci_lo_pp)}, ${signed(r.ci_hi_pp)}]`, r.n_items]));
+    node.append(block);
+  }
+  holder.append(node);
 }
 
 function pageSections(page) {
@@ -562,7 +649,7 @@ async function update(automatic = false) {
       notices.setAttribute("role", "alert");
       output.append(notices);
     }
-    evaluation(run.eval);
+    evaluation(run);
     training(run, baseline);
     teacher(run.teacher);
     completions(run.completions);
@@ -578,6 +665,7 @@ async function boot() {
     const manifest = snapshot ? JSON.parse(snapshot.textContent) : await fetchJson("/api/runs");
     runs = manifest.runs;
     pageSections(manifest.page);
+    trackSections();
     refreshSeconds = manifest.refresh;
     byId("mode").textContent = snapshot ? "Offline snapshot" : "Local · read only";
     if (!runs.length) { status.textContent = "No registered runs."; return; }

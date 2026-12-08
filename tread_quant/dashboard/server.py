@@ -8,7 +8,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from tread_quant.dashboard.collect import collect_run
+from tread_quant.dashboard.collect import collect_overview, collect_run
 
 _STATIC_DIR = Path(__file__).with_name("static")
 _ASSETS = {
@@ -67,7 +67,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(
                 200,
                 {
-                    "runs": [{"id": i, "name": run.name or "Run"} for i, run in enumerate(self.runs)],
+                    "runs": [self._listed(i) for i in range(len(self.runs))],
                     "refresh": self.refresh,
                     **({"page": self.page} if self.page else {}),
                 },
@@ -76,6 +76,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(200, self._run(index))
         else:
             self._json(404, {"error": "Not found"})
+
+    def _listed(self, index):
+        run = self.runs[index]
+        overview = {key: value for key, value in collect_overview(run).items() if value}
+        return _labelled({"id": index, "name": run.name or "Run", **overview}, self.page, index)
 
     def _run(self, index):
         return _labelled(collect_run(self.runs[index]), self.page, index)

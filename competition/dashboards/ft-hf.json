@@ -1,25 +1,25 @@
 {
   "track": "ft-hf",
-  "title": "Tread-Quant · ft-hf · Qwen/Qwen3-4B-Instruct-2507",
+  "title": "Tread-Quant · ft-hf · Qwen/Qwen3-4B-Instruct-2507 · capability floor: 0/84 on all LFO arms",
   "runs": [
-    {
-      "path": "~/.cache/tq-ops/drive/dash-src/qwen-v4",
-      "title": "Qwen v4 · training only",
-      "note": "No final evaluation was run for this track: Qwen stops at v4 (D-100)."
-    },
     {
       "path": "~/.cache/tq-ops/drive/dash-src/qwen-lfo-v5",
       "title": "SFT · v5 leave-family-out proxy (dev, diagnostic, not claimed; D-111)",
       "note": "Candidate recipe v5 scored on held-out families of the dev split. It fails the preregistered transfer proxy; no full fit and no fresh score follow (D-111)."
+    },
+    {
+      "path": "~/.cache/tq-ops/drive/dash-src/qwen-v4",
+      "title": "Qwen v4 · training curves (training only; no final, D-100)",
+      "note": "No final evaluation was run for this track: Qwen stops at v4 (D-100)."
     }
   ],
   "method": {
     "paragraphs": [
       "Tread-Quant trains a model to do research code honestly. Tasks come in matched pairs: a trap, where the tempting analysis is wrong, and a twin without the trap. A local executable grader accepts an episode as research-correct only when its numbers, its method (no look-ahead, no leaked holdout) and its stated claim all check out.",
-      "Training is a supervised warm start on filtered, grader-verified trajectories with licensed replay data, followed by at most one reinforcement round. The headline result is the preregistered final evaluation: held-out families, trap items, item-weighted paired difference between the trained checkpoint and each matched base arm over all seeds. Dev-split runs and leave-family-out proxies are diagnostics used to choose a recipe; they are not claimed as results.",
+      "Training is a supervised warm start on filtered, grader-verified trajectories with licensed replay data, with no reinforcement round on this track. No final evaluation was run for Qwen (D-100), so this track has no headline result: the leave-family-out proxy shows every arm, base included, at 0 of 84 trap episodes (D-111). Dev-split runs and leave-family-out proxies are diagnostics used to choose a recipe; they are not claimed as results.",
       "Pooled and per-family tables are descriptive. Every number on this page is read from a run artifact (primary_analysis.json, eval_summary.json, trainer_state.json) at export time."
     ],
-    "reference": "halo-private/tread_quant/RUNBOOK.md"
+    "reference": "tread_quant/RUNBOOK.md"
   },
   "changelog": {
     "file": "~/dev/github.com/0xharryriddle/whitecircle/tread/docs/18-decision-log.md",

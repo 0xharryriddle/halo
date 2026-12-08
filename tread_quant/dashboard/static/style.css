@@ -76,6 +76,7 @@ h1 span { margin-inline-start: 0.4rem; font-weight: 550; }
 .run-note { margin-bottom: 0.7rem; padding: 0.4rem 0.7rem; border-inline-start: 3px solid var(--accent); background: var(--tint); color: var(--strong); font-weight: 600; }
 .method-text { max-width: 75ch; margin-bottom: 0.6rem; }
 #page-data { margin-top: 1.5rem; }
+#track-data { margin-bottom: 1.2rem; }
 #page-data td:nth-child(-n+2) { white-space: nowrap; }
 .panel h3 { color: var(--strong); }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--shadow); margin-bottom: 1rem; padding: 0.9rem 1.1rem; }
@@ -122,6 +123,11 @@ th { background: var(--wash); font-weight: 650; overflow-wrap: normal; }
 .paired-info { overflow-wrap: anywhere; padding-block: 0.3rem; }
 .paired-info strong, .paired-info span { display: block; }
 .paired-info span, .paired-axis { color: var(--muted); }
+.paired-group { grid-column: 1 / -1; margin: 0.8rem 0 0.2rem; font-size: 0.9rem; color: var(--strong); }
+.group-row { background: var(--tint); color: var(--strong); font-weight: 650; }
+.mechanism-run { margin-top: 0.9rem; }
+.mechanism-run h4 { margin: 0; color: var(--strong); font-size: 0.95rem; }
+.verdict { font-weight: 700; margin: 0.2rem 0; }
 .paired-axis { grid-column: 2; position: relative; min-height: 1.65em; font-size: 0.75rem; }
 .paired-axis span { position: absolute; top: 0.2em; transform: translateX(-50%); white-space: nowrap; }
 .funnel { max-width: 60rem; margin-block: 0.65rem; }
