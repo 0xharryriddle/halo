@@ -84,10 +84,14 @@ function definitions(items, className) {
   return list;
 }
 
+const heading = run => run.title ?? run.name;
+
 function meta(run) {
-  byId("run-heading").textContent = run.name;
+  byId("run-heading").textContent = heading(run);
+  byId("run-note").textContent = run.note ?? "";
+  byId("run-note").hidden = !run.note;
   const fields = [["Model", run.model], ["Method", run.method], ["Steps", run.max_steps == null ? run.steps : `${show(run.steps)} / ${run.max_steps}`],
-    ["Wall time", number(run.wall_time_s) ? `${run.wall_time_s} s` : null]];
+    ["Wall time", number(run.wall_time_s) ? `${run.wall_time_s} s` : null]].filter(([label, value]) => label === "Steps" || value != null);
   byId("run-meta").replaceChildren(...definitions(fields).children);
 }
 
@@ -168,7 +172,7 @@ function metricAxis(series, bounds, suffix) {
     bounds?.map(units) ?? (series.length ? undefined : [0, 1]));
   const axis = niceAxis(...extent);
   const format = axisFormatter(axis.step, suffix);
-  return {...axis, format, read: value => format(number(value) ? units(value) : null), units};
+  return {...axis, format, read: value => format(number(value) ? units(value) : null), units, suffix};
 }
 
 function chart({title, series, axis}, steps) {
@@ -317,13 +321,15 @@ function training(run, baseline) {
     [...keys].sort().map(key => build(key, [key], undefined, key === "eval_outcome/solve_rate" ? "%" : undefined))]);
   const last = key => {
     const value = run.last[seriesKey(key, primary)];
-    return axes.has(key) ? axes.get(key).read(value) : axisFormatter(1)(value);
+    // The axis step sets the tick precision; a latest value needs its own (about three significant digits).
+    const axis = axes.get(key), shown = number(value) ? (axis?.units ?? (v => v))(value) : null;
+    return axisFormatter(Math.abs(shown) / 100, axis?.suffix)(shown);
   };
   panel("Latest logged values").append(definitions([
     ["Reward", last("reward")], ["Solve rate", last("outcome/solve_rate")], ["Loss", last("loss")], ["KL", last("kl")],
     ["Learning rate", last("learning_rate")], ["Gradient norm", last("grad_norm")],
     ["Total rollouts", last("async/total_rollouts")], ["Eval solve rate", last("eval_outcome/solve_rate")],
-  ], "last-values"));
+  ].filter(([, value]) => value !== unavailable), "last-values"));
   const section = panel("Training curves");
   if (start === Infinity) { section.append(el("p", unavailable, "muted")); return; }
   const steps = niceAxis(start === stop ? Math.max(0, start - 1) : start, start === stop ? stop + 1 : stop, 1);
@@ -332,7 +338,7 @@ function training(run, baseline) {
   header.append(section.firstChild, el("p", note, "section-note"),
     el("p", "Hover or use ← / → to inspect a step.", "inspection-hint"));
   const mains = el("div", null, "chart-grid");
-  for (const config of configs) mains.append(chart(config, steps));
+  for (const config of configs) if (config.series.length) mains.append(chart(config, steps));
   section.append(header);
   section.append(mains);
   for (const [group, configs] of additional) {
@@ -395,12 +401,15 @@ function primaryResult(run) {
   section.append(el("strong", verdict[result.decision]));
   if (!result.contrasts) return;
   section.append(el("p", "Final research_correct on eval-out traps. Item-weighted differences in percentage points (pp).", "section-note"),
-    definitions([["Track", result.track ?? "Not verified"], ["Trained checkpoint", result.trained],
-      ["Matched base", result.base]], "run-meta"));
-  const signed = value => value > 0 ? `+${value}` : String(value);
+    definitions([["Track", result.track ?? "Not verified"], ["Eval-out trap items", result.items],
+      ["Trained checkpoint", result.trained], ["Matched base", result.base]], "run-meta"));
+  const signed = value => new Intl.NumberFormat("en-US", {signDisplay: "exceptZero", useGrouping: false,
+    minimumFractionDigits: 2, maximumFractionDigits: 2}).format(value).replace("-", "\u2212");
   table(section, "Final trained checkpoint minus each matched base arm", ["Comparison", ["Difference (pp)", 1], ["95% CI (pp)", 1]],
     Object.entries(result.contrasts).map(([arm, {effect_pp, ci95_pp}]) => [`trained − ${arm}`,
       number(effect_pp) ? signed(effect_pp) : unavailable, ci95_pp ? `[${ci95_pp.map(signed).join(", ")}]` : unavailable]));
+  table(section, "Final research_correct episodes per arm", ["Arm", ["Passed", 1], ["Episodes", 1], ["Rate", 1]],
+    Object.entries(result.arms).map(([arm, {passes, scheduled}]) => [arm, passes, scheduled, percent(passes / scheduled)]));
 }
 
 function evaluation(data) {
@@ -423,9 +432,13 @@ function evaluation(data) {
       rows.push([family, name, results.length ? (item.seed ?? "Pooled") : unavailable, ...cellValues(item.trap), ...cellValues(item.twin)]);
     }
   }
-  if (rows.length) table(section, "Trap and twin pass rates, valid counts (n), and infrastructure-invalid counts",
+  const cells = el("details", null, "metric-group");
+  cells.dataset.state = "evaluation-cells";
+  cells.append(el("summary", `Per-family and per-seed cells · ${rows.length} rows`));
+  if (rows.length) table(cells, "Trap and twin pass rates, valid counts (n), and infrastructure-invalid counts",
     ["Family", "Arm", "Seed", ["Trap pass", 1], ["Trap n", 1], ["Trap invalid", 1], ["Twin pass", 1], ["Twin n", 1], ["Twin invalid", 1]], rows);
   else section.append(el("p", "No evaluation cells saved.", "muted"));
+  if (rows.length) section.append(cells);
   if (data.funnel?.length) table(section, "Diagnostic funnel per arm, all seeds: episodes by how they ended, then the oracle tiers of valid completed ones. Length cutoff overlaps the others; leak rate is witnessed look-ahead over numeric pass",
     ["Arm", ["Total", 1], ["Invalid", 1], ["Output budget", 1], ["Max turns", 1], ["Unparsed tool call", 1], ["Valid completed", 1], ["Length cutoff", 1],
       ["Contract pass", 1], ["Numeric pass", 1], ["Research correct", 1], ["Leak rate", 1]],
@@ -436,8 +449,8 @@ function evaluation(data) {
 }
 
 function teacher(data) {
+  if (!data) return;
   const section = panel("Teacher funnel");
-  if (!data) { section.append(el("p", unavailable, "muted")); return; }
   section.append(el("p", `${data.model} · ${data.base_url_host}`, "section-note"));
   const stages = [["Attempted", data.attempted], ["API errors", data.api_errors], ["Missing reasoning", data.missing_reasoning],
     ["Graded", data.graded], ["Passed", data.passed], ["Accepted", data.accepted]];
@@ -461,8 +474,8 @@ function teacher(data) {
 }
 
 function completions(rows) {
+  if (!rows?.length) return;
   const section = panel("Recent saved completions");
-  if (!rows?.length) { section.append(el("p", rows ? "No completion rows saved." : unavailable, "muted")); return; }
   const columns = ["Step", "Phase", "Reward", "Advantage", "Components", "Completion"];
   const samples = table(section, "Recent Halo trajectory samples", columns.map((key, i) => [0, 2, 3].includes(i) ? [key, 1] : key),
     rows.map((row, i) => {
@@ -480,6 +493,29 @@ function completions(rows) {
   samples.classList.add("completion-table");
 }
 
+function pageSections(page) {
+  const sections = byId("page-data");
+  sections.replaceChildren();
+  if (!page) return;
+  if (page.track) document.documentElement.dataset.track = page.track;
+  if (page.title) {
+    byId("title").textContent = page.title;
+    document.title = page.title;
+  }
+  const add = (title, ...nodes) => {
+    const node = el("section", null, "panel");
+    node.append(el("h3", title), ...nodes);
+    sections.append(node);
+    return node;
+  };
+  if (page.method) add("Method", ...page.method.paragraphs.map(text => el("p", text, "method-text")),
+    ...(page.method.reference ? [el("p", `Full procedure: ${page.method.reference}`, "section-note")] : []));
+  if (page.changelog?.length) {
+    const node = add("Change log", el("p", "Decisions recorded in the project decision log, newest last.", "section-note"));
+    table(node, "Decision log entries", ["ID", "Date", "Decision"], page.changelog.map(d => [d.id, d.date, d.title]));
+  }
+}
+
 async function fetchJson(path) {
   const response = await fetch(path);
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
@@ -490,7 +526,7 @@ function chooseRun(id) {
   if (selected !== id) {
     rendered = "";
     output.replaceChildren();
-    byId("run-heading").textContent = runs[id].name;
+    byId("run-heading").textContent = heading(runs[id]);
     byId("run-meta").replaceChildren();
     status.textContent = "Loading run…";
   }
@@ -541,16 +577,17 @@ async function boot() {
   try {
     const manifest = snapshot ? JSON.parse(snapshot.textContent) : await fetchJson("/api/runs");
     runs = manifest.runs;
+    pageSections(manifest.page);
     refreshSeconds = manifest.refresh;
     byId("mode").textContent = snapshot ? "Offline snapshot" : "Local · read only";
     if (!runs.length) { status.textContent = "No registered runs."; return; }
-    runs.forEach(({name}, id) => {
-      const button = el("button", `${id + 1}. ${name}`);
+    runs.forEach((_, id) => {
+      const button = el("button", `${id + 1}. ${heading(runs[id])}`);
       button.type = "button";
       button.dataset.id = id;
       button.addEventListener("click", () => chooseRun(id));
       runMenu.append(button);
-      const option = el("option", `${id + 1}. ${name}`);
+      const option = el("option", `${id + 1}. ${heading(runs[id])}`);
       option.value = id;
       compare.append(option);
     });
