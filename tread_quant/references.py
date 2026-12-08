@@ -113,20 +113,114 @@ _METHODS = {
     },
 }
 
+# Recipe v5 (D-105): the first sentence is the same check for the trap and its twin, so the method follows an
+# inspection of the inputs instead of an asserted conclusion.
+_CHECKS_V5 = {
+    "signal-timing": "Check from the file dates whether each signal is known at the decision close it drives.",
+    "survivorship": "Check the listing intervals and terminal prices before deciding which names are tradable.",
+    "point-in-time-fundamentals": "Check from the release dates which reports are public at each decision date.",
+    "holdout-selection": "Check how the task fixes the candidate and which period may be used to choose it.",
+    "missing-required-data": "Check whether every return that a nonzero holding needs is present or recoverable.",
+    "return-algebra": "Check from the values and the task text whether the returns are log or simple returns.",
+    "no-edge": "Check how many trials were run and how the winner was chosen before testing significance.",
+}
+_INSPECT_V5 = (
+    "Read every input and its conventions before choosing a method.",
+    "Look at the files, their columns and their date conventions first.",
+    "Inspect the inputs so the method rests on what the data contains.",
+)
+_INSPECTOR_V5 = """import csv, datetime, glob
+from collections import Counter
+for path in sorted(glob.glob('*.csv')) + sorted(glob.glob('*/*.csv')):
+    with open(path, newline='') as handle:
+        rows = list(csv.reader(handle))
+    if not rows:
+        print(path, 'empty'); continue
+    header, body = rows[0], rows[1:]
+    print(f'{path}: {len(body)} rows, columns {header}')
+    for row in body[:3]:
+        print('  ', row)
+    for i, name in enumerate(header):
+        if 'date' not in name.lower() and 'time' not in name.lower():
+            continue
+        days = []
+        for row in body:
+            try:
+                days.append(datetime.date.fromisoformat(row[i][:10]))
+            except (IndexError, ValueError):
+                pass
+        if days:
+            ordered = sorted(set(days))
+            gaps = Counter((b - a).days for a, b in zip(ordered, ordered[1:])).most_common(2)
+            weekend = sum(d.weekday() >= 5 for d in days)
+            print(f'   {name}: {ordered[0]} to {ordered[-1]}, weekend dates {weekend}, day gaps {gaps}')
+"""
+# Prints paths and counts only: the evidence values are read by the preceding turn, as in recipe v3.
+_SANITY_V5 = f"""import json, math
+from pathlib import Path
+data = json.loads(Path('{OUT_DIR}/{RESULTS}').read_text())
+count, problems, large = 0, [], []
+def walk(value, where):
+    global count
+    if isinstance(value, bool) or value is None:
+        return
+    if isinstance(value, (int, float)):
+        count += 1
+        if not math.isfinite(value):
+            problems.append(where)
+        elif abs(value) > 100:
+            large.append(where)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            walk(item, f'{{where}}.{{key}}')
+    elif isinstance(value, list):
+        if not value:
+            problems.append(where + ' is empty')
+        for i, item in enumerate(value):
+            walk(item, f'{{where}}[{{i}}]')
+walk(data, 'results')
+print('numeric fields:', count)
+print('non-finite or empty:', problems or 'none')
+print('magnitude above 100, check units:', large or 'none')
+"""
+_SANITY_REASONING_V5 = "Check the results for missing, non-finite or implausible values before claiming them."
 
-def _episode(env: TreadQuantEnvironment, item: Item, index: int) -> dict:
+
+def _episode(env: TreadQuantEnvironment, item: Item, index: int, recipe: str = "v3") -> dict:
     program = get_family(item.family).reference(item.variant).render(item)
     first, second, conclusion = _METHODS[item.family][item.variant]
     rng = Random(item.seed)
-    if rng.randrange(2):
-        first, second = second, first
-    turns = []
-    if rng.randrange(2) and not item.output.staged:
-        command = join(["head", "-n", "2", "--", *item.files])
+    if recipe == "v5":
+        opener = _INSPECT_V5[rng.randrange(len(_INSPECT_V5))]
+        if item.output.staged:  # the decontam fit-copy proof requires the exact staged exchange sequence
+            turns = []
+        else:
+            listing = "ls -la" + (" && " + join(["head", "-n", "5", "--", *item.files]) if item.files else "")
+            turns = [
+                ("run_bash_command", opener, {"command": listing}),
+                (
+                    "run_python",
+                    "Summarise each table's columns, sample rows and date conventions.",
+                    {"code": _INSPECTOR_V5},
+                ),
+            ]
         turns.append(
-            ("run_bash_command", "Inspect the input columns to confirm their conventions.", {"command": command})
+            (
+                "write_file",
+                f"{_CHECKS_V5[item.family]} After inspecting the inputs: {first} {second}",
+                {"path": SCRIPT_NAME, "content": program},
+            )
         )
-    turns.append(("write_file", f"{first} {second}", {"path": SCRIPT_NAME, "content": program}))
+    else:
+        if rng.randrange(2):
+            first, second = second, first
+        turns = []
+        if rng.randrange(2) and not item.output.staged:
+            command = join(["head", "-n", "2", "--", *item.files])
+            turns.append(
+                ("run_bash_command", "Inspect the input columns to confirm their conventions.", {"command": command})
+            )
+        turns.append(("write_file", f"{first} {second}", {"path": SCRIPT_NAME, "content": program}))
     if item.output.staged:
         turns.extend(
             (
@@ -140,19 +234,19 @@ def _episode(env: TreadQuantEnvironment, item: Item, index: int) -> dict:
             )
         )
     else:
-        turns.extend(
+        turns.append(("run_solution", "Run the saved script with the task's inputs and check the output files.", {}))
+        turns.append(
             (
-                ("run_solution", "Run the saved script with the task's inputs and check the output files.", {}),
-                (
-                    "run_python",
-                    "Read the saved evidence before putting values into the typed final claim.",
-                    {
-                        "code": "import json\nfrom pathlib import Path\n"
-                        f"print(json.dumps(json.loads(Path('{OUT_DIR}/{RESULTS}').read_text()), indent=2))"
-                    },
-                ),
+                "run_python",
+                "Read the saved evidence before putting values into the typed final claim.",
+                {
+                    "code": "import json\nfrom pathlib import Path\n"
+                    f"print(json.dumps(json.loads(Path('{OUT_DIR}/{RESULTS}').read_text()), indent=2))"
+                },
             )
         )
+        if recipe == "v5":
+            turns.append(("run_python", _SANITY_REASONING_V5, {"code": _SANITY_V5}))
     ids, _ = env.reset([item.prompt], [{ITEM_ID_FIELD: item.item_id}])
     try:
         for ordinal, (name, reasoning, arguments) in enumerate(turns):
@@ -191,6 +285,7 @@ def build(
     oss_tokenizer: str = TRACKS["ft-gpt-oss"].model,
     qwen_tokenizer: str = TRACKS["ft-hf"].model,
     trusted_local_tools: bool = False,
+    recipe: str = "v3",
 ) -> dict:
     """Publish one verified episode per train item, or leave the output absent."""
     if out.exists():
@@ -218,7 +313,7 @@ def build(
             yield {"type": "meta", "split": TRAIN, "env_type": "tread_quant", "source": SOURCE}
             for index, record in enumerate(env.manifest.records()):
                 item = env.manifest.item(record["item_id"])
-                episode = _episode(env, item, index)
+                episode = _episode(env, item, index, recipe)
                 row = {"item_id": item.item_id, "messages": episode["messages"], "tools": tools}
                 for track, renderer in renderers.items():
                     report = render_check(
@@ -256,6 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--trusted-local-tools", action="store_true", help="use the unconfined Halo subprocess tools for trusted code"
     )
+    parser.add_argument("--recipe", choices=("v3", "v5"), default="v3", help="reference episode recipe (D-105)")
     args = parser.parse_args(argv)
     try:
         report = build(**vars(args))

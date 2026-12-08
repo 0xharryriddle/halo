@@ -1,0 +1,32 @@
+# Recipe v5 preregistration (D-105), written 2026-12-08 before any v5 data, fit or score exists.
+# Goal: research-correct transfer to unseen families without memorising trained templates.
+# final is spent (D-103) and is never used to select or report v5 as binding; fresh is the binding held-out split.
+version: 1
+recipe_selection:
+  # Leave-family-out proxy for transfer, dev only.
+  lfo_holdout_families: [signal-timing, point-in-time-fundamentals]
+  lfo_train_families: [holdout-selection, missing-required-data, no-edge, return-algebra, survivorship]
+  lfo_panels: [warm-start, exploration]   # dev-panels.yaml, holdout families only: 14 + 14 pairs
+  seeds: [0, 1, 2]
+  arms: [raw-base, prompted-base, v3b-recipe-lfo, v5-lfo]
+  pass_rule: >-
+    v5-lfo trap research_correct beats the stronger of raw-base and prompted-base with a paired 95%
+    lower bound above 0 pp, and is not below v3b-recipe-lfo by more than 0 pp at the point estimate.
+  rl_rule: >-
+    GRPO is kept only if the GRPO-from-v5-lfo checkpoint beats v5-lfo on the same holdout panels at the
+    point estimate without new candidate critical failures; otherwise the final fit is SFT-only.
+final_fit:
+  families: all seven eval-in families
+  recipe: the selected v5 recipe unchanged (data rules, epochs, learning rate, RL on/off)
+  gates:
+    warm_start: locked dev-warm-start panel, superiority over the stronger matched base
+    retention: general:dev caps 5 pp per stratum, 3 pp macro, no candidate critical failure (D-099)
+    golden: smoke-golden path rule (D-097)
+binding_evaluation:
+  split: fresh
+  salt: chosen privately by the owner; never printed, committed or shown to agents
+  composition: tread_quant/configs/final-split.yaml targets
+  primary: eval-out trap research_correct, trained against raw-base and prompted-base, item weighted,
+    seeds [0, 1, 2], interval and fallback rules of primary-preregistration.yaml
+  overlap_check: every v5 training row against fresh before any fresh arm is scored; stop on any eval-out overlap
+  reselection: none; a failing candidate is reported as failing

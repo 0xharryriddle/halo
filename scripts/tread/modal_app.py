@@ -53,6 +53,7 @@ from tread_quant.budgets import TRACK_FAMILIES
 from tread_quant.gate_policy import file_sha256, tree_sha256, write_receipt
 from tread_quant.general.items import DEFAULT_SEED, EVAL_SETTINGS, MAX_TURNS, panel_digest
 from tread_quant.items import TRAIN
+from tread_quant.subset import require_families, select_families
 
 GPUS = ("B200", "H100", "H200")
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
@@ -147,6 +148,8 @@ def build_spec(
     steps: int | None = None,
     base: str | None = None,
     samples: int | None = None,
+    families: list[str] | None = None,
+    items_per_family: int | None = None,
     weights: str | None = None,
     fold_accept: str | None = None,
     dataset: str | None = None,
@@ -344,6 +347,8 @@ def build_spec(
     if general and (dataset or manifest or prompt or keep_reasoning or split not in GENERAL_PANELS):
         raise ValueError("--general takes only --split dev or locked and fixes the panel and its settings")
     declared_model_revision(model)
+    if (families or items_per_family) and (not rollout or not families or not str(dataset).endswith(".jsonl")):
+        raise ValueError("--families (and --items-per-family) restrict a rollout's JSONL rows to trainable families")
     if rollout:
         # Offline GRPO's rollouts: the gpt-oss eval contract is its online sampling contract. Train rows only, and the
         # checkpoint's own name is the producer the trajectories record.
@@ -388,6 +393,7 @@ def build_spec(
         seeds=[DEFAULT_SEED] if general else list(range(samples)) if rollout else list(SEEDS),
         max_workers=max_workers,
         keep_reasoning=keep_reasoning,
+        **({"families": require_families(families), "items_per_family": items_per_family} if families else {}),
         **({"panel": "general"} if general else {}),
     )
     return job
@@ -526,14 +532,20 @@ def _run_eval(job: dict, endpoint: str, output: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="tread-eval-") as staging:
         stage = Path(staging)
         manifest = stage / "manifest.jsonl"
-        shutil.copyfile(job["manifest"], manifest)
-        receipt.update(manifest=str(manifest), manifest_sha256=file_sha256(manifest))
         rows = Path(job["dataset"])
         dataset = stage / ("dataset" + "".join(rows.suffixes))
-        if rows.is_dir():
-            shutil.copytree(rows, dataset)
+        if families := job.get("families"):
+            # Leave-family-out rounds: this job's private copies hold only the named families' rows and records.
+            receipt["subset"] = select_families(
+                rows, job["manifest"], families, dataset, manifest, job["items_per_family"]
+            )
         else:
-            shutil.copyfile(rows, dataset)
+            shutil.copyfile(job["manifest"], manifest)
+            if rows.is_dir():
+                shutil.copytree(rows, dataset)
+            else:
+                shutil.copyfile(rows, dataset)
+        receipt.update(manifest=str(manifest), manifest_sha256=file_sha256(manifest))
         cfg = stage / "eval-contract.yaml"
         cfg.write_text(yaml.safe_dump(build_eval_contract(job["family"])), encoding="utf-8")
         shutil.copyfile(cfg, output / cfg.name)
@@ -949,6 +961,12 @@ def main() -> None:
     parser.add_argument("--screens", nargs="+", help="merge select (with --run): screen receipts in alpha order")
     parser.add_argument("--confirmation", help="merge select: confirmation receipt on the outputs volume")
     parser.add_argument("--samples", type=int, help="rollout: samples per train item (one seeded pass each)")
+    parser.add_argument(
+        "--families", nargs="+", help="rollout: keep only these trainable families' rows (leave-family-out rounds)"
+    )
+    parser.add_argument(
+        "--items-per-family", type=int, help="rollout with --families: each family's first N rows, to fit the window"
+    )
     parser.add_argument("--weights", help="smoke-golden: passing weights receipt on the outputs volume")
     parser.add_argument(
         "--fold-accept", help="smoke-golden: tread-fold-accept/1 receipt on the outputs volume for a logits-only block"

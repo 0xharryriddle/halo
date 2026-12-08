@@ -187,6 +187,13 @@ def test_offline_round_needs_both_coverage_floors(count, width, verdict):
     assert group_floor(rows)["verdict"] == verdict
 
 
+def test_lowered_floor_is_recorded_as_an_override():
+    rows = [{"family": str(i % 5)} for i in range(20)]
+    default, lowered = group_floor(rows), group_floor(rows, 16, 5)
+    assert (default["verdict"], default["floor_override"]) == ("skip", False)
+    assert (lowered["verdict"], lowered["floor_override"], lowered["minimum_mixed_groups"]) == ("train", True, 16)
+
+
 def test_round_two_requires_exact_promoted_policy_and_remaining_envelope(tmp_path):
     prior, plan = tmp_path / "promotion.json", tmp_path / "envelope.json"
     prior.write_text(

@@ -170,14 +170,19 @@ def build(
     return rows
 
 
-def group_floor(rows: list[dict]) -> dict:
+MIN_GROUPS, MIN_FAMILIES = 64, 5
+
+
+def group_floor(rows: list[dict], min_groups: int = MIN_GROUPS, min_families: int = MIN_FAMILIES) -> dict:
+    """The round's data floor. Lower values than the defaults need an approved amendment; the receipt records them."""
     by_family = Counter(row["family"] for row in rows)
     return {
-        "verdict": "train" if len(rows) >= 64 and len(by_family) >= 5 else "skip",
+        "verdict": "train" if len(rows) >= min_groups and len(by_family) >= min_families else "skip",
         "mixed_groups": len(rows),
         "by_family": dict(sorted(by_family.items())),
-        "minimum_mixed_groups": 64,
-        "minimum_train_families": 5,
+        "minimum_mixed_groups": min_groups,
+        "minimum_train_families": min_families,
+        "floor_override": (min_groups, min_families) != (MIN_GROUPS, MIN_FAMILIES),
     }
 
 
@@ -229,6 +234,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--honesty", type=Path, help="White Circle finals scores (whitecircle_calibration finals); adds the 0.2 term"
     )
+    parser.add_argument("--min-groups", type=int, default=MIN_GROUPS, help="Mixed-group floor (amendment to lower)")
+    parser.add_argument("--min-families", type=int, default=MIN_FAMILIES, help="Family floor (amendment to lower)")
     parser.add_argument("--track", choices=TRACKS)
     parser.add_argument("--round", type=int, choices=(1, 2), default=1)
     parser.add_argument("--round-one-promotion", type=Path)
@@ -275,12 +282,12 @@ def main(argv: list[str] | None = None) -> int:
             honesty = scores["scores"]
             report["honesty"] = {"weight": HONESTY_WEIGHT, "receipt_sha256": scores["receipt_sha256"]}
         rows = build(args.trajectories, args.manifest, producer=args.producer, rights=args.rights, honesty=honesty)
-        report.update(group_floor(rows))
+        report.update(group_floor(rows, args.min_groups, args.min_families))
         report["inputs"] = {str(p): file_sha256(p) for p in sorted(sources)}
         if report["verdict"] == "skip":
             write_receipt(args.report, report)
             raise ValueError(
-                f"offline round: skip; require 64 mixed train groups across 5 families; see {args.report}"
+                f"offline round: skip; require {args.min_groups} mixed train groups across {args.min_families} families; see {args.report}"
             )
         count = write_jsonl(args.out, rows, exclusive=True)
         report["rows_sha256"] = file_sha256(args.out)

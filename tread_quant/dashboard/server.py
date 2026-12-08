@@ -36,9 +36,16 @@ def _hash_source(text):
     return f"'sha256-{digest}'"
 
 
+def _labelled(run, page, index):
+    """Attach the config's title and note for this run, when it has any."""
+    labels = page["labels"] if page else []
+    return {**run, **labels[index]} if index < len(labels) else run
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
-    def __init__(self, *args, runs, refresh, host, **kwargs):
+    def __init__(self, *args, runs, refresh, host, page, **kwargs):
         self.runs = runs
+        self.page = page
         self.refresh = refresh
         self.allowed_hosts = {host.lower()}
         if host in ("127.0.0.1", "localhost", "0.0.0.0"):
@@ -62,12 +69,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 {
                     "runs": [{"id": i, "name": run.name or "Run"} for i, run in enumerate(self.runs)],
                     "refresh": self.refresh,
+                    **({"page": self.page} if self.page else {}),
                 },
             )
         elif (match := _RUN_ROUTE.fullmatch(self.path)) and (index := int(match[1])) < len(self.runs):
-            self._json(200, collect_run(self.runs[index]))
+            self._json(200, self._run(index))
         else:
             self._json(404, {"error": "Not found"})
+
+    def _run(self, index):
+        return _labelled(collect_run(self.runs[index]), self.page, index)
 
     def _json(self, status, data):
         self._send(status, "application/json", _encode_json(data).encode("ascii"))
@@ -83,22 +94,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def build_server(directories, host="127.0.0.1", port=8765, refresh=15):
+def build_server(directories, host="127.0.0.1", port=8765, refresh=15, page=None):
     """Bind an HTTP server with a fixed registry of run roots."""
     runs = tuple(Path(directory).resolve() for directory in directories)
-    handler = partial(DashboardHandler, runs=runs, refresh=refresh, host=host)
+    handler = partial(DashboardHandler, runs=runs, refresh=refresh, host=host, page=page)
     return ThreadingHTTPServer((host, port), handler)
 
 
-def export_dashboard(directories, output):
+def export_dashboard(directories, output, page=None):
     """Create a standalone snapshot without overwriting a file."""
     html = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
     style = (_STATIC_DIR / "style.css").read_text(encoding="utf-8")
     script = (_STATIC_DIR / "app.js").read_text(encoding="utf-8")
     policy = _policy(_hash_source(script), _hash_source(style), "'none'")
-    data = _encode_json({"runs": [collect_run(directory) for directory in directories]}).translate(
-        _SCRIPT_DATA_ESCAPES
-    )
+    data = _encode_json(
+        {"runs": [_labelled(collect_run(directory), page, i) for i, directory in enumerate(directories)], "page": page}
+    ).translate(_SCRIPT_DATA_ESCAPES)
     html = html.replace(
         '<link rel="stylesheet" href="/style.css">',
         f'<meta http-equiv="Content-Security-Policy" content="{policy}">\n<style>{style}</style>',

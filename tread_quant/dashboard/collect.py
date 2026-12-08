@@ -163,6 +163,33 @@ def _validated_summary(data, filename, version, schema, notices):
     return data
 
 
+def _arm_track(root, report, notices):
+    """Track named by the per-arm launch records whose trajectory hashes the primary report itself lists."""
+    if not (root / _PRIMARY_ARMS[0] / "arm.json").exists():
+        return None
+    listed = {}
+    for item in report["inputs"]["trajectories"]:
+        listed.setdefault(item["arm"], {})[str(item["seed"])] = item["sha256"]
+    families = set()
+    for arm in _PRIMARY_ARMS:
+        path = root / arm / "arm.json"
+        record = _read_json(root, path, notices)
+        if (
+            path.is_symlink()
+            or record is None
+            or record.get("schema") != "tread-modal-eval-arm/1"
+            or record.get("split") != report["split"]
+            or record.get("trajectories") != listed.get(arm)
+            or record.get("family") not in TRACKS.values()
+        ):
+            notices.append(f"{arm}/arm.json: conflicts with this run's primary report. Primary result withheld.")
+            raise ValueError
+        families.add(record["family"])
+    if len(families) != 1:
+        raise ValueError
+    return next(key for key, family in TRACKS.items() if family in families)
+
+
 def _primary_track(root, report, summary, digests, notices):
     tracks = {BASE_TRACKS[a["model"]] for a in report["arms"] if a["model"] in BASE_TRACKS}
     refs = report["inputs"]["matrix_receipts"]
@@ -202,6 +229,8 @@ def _primary_track(root, report, summary, digests, notices):
                 # An unbound receipt can contradict this run, but cannot identify it.
                 if bound:
                     tracks.add(track)
+    if track := _arm_track(root, report, notices):
+        tracks.add(track)
     if len(tracks) > 1:
         raise ValueError
     return next(iter(tracks), None)
@@ -331,6 +360,8 @@ def _primary_snapshot(root, report, summary, digests, notices):
         "trained": arms[2]["model"],
         "base": arms[0]["model"],
         "contrasts": contrasts,
+        "arms": {name: {key: primary["arms"][name][key] for key in ("passes", "scheduled")} for name in _PRIMARY_ARMS},
+        "items": primary["manifest_items"],
     }
 
 
@@ -539,6 +570,18 @@ def _read_completions(root, notices):
     return rows if readable else None
 
 
+_DECISION = re.compile(r"\| (D-([0-9]+)) \| ([0-9-]+) \| \*\*(.+?)\*\*")
+
+
+def read_changelog(path, first, last):
+    """Decisions D-<first>..D-<last>, in file order: id, date and the bold title line of each table row."""
+    rows = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if (match := _DECISION.match(line)) and first <= int(match[2]) <= last:
+            rows.append({"id": match[1], "date": match[3], "title": match[4]})
+    return rows
+
+
 def collect_run(directory):
     """Return a JSON-ready run snapshot; missing or non-finite data is null."""
     root = Path(directory).resolve()
@@ -555,6 +598,7 @@ def collect_run(directory):
         if "train_runtime" not in last:
             runtime = logged_runtime
     primary, evaluation = _read_evaluation(root, notices)
+    model = model or primary.get("trained")
     teacher = _read_json(root, root / "teacher_funnel.json", notices)
     return {
         "name": root.name or str(root),
