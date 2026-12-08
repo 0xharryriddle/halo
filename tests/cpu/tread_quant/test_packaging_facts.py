@@ -13,7 +13,14 @@ def test_unknown_fact_fails_loudly_and_unfilled_placeholders_survive():
 
 def test_ladder_row_is_filled_only_from_a_summary_that_has_it():
     ladder = {
-        "models": {"nb": {"model": "openai/gpt-oss-120b", "cohorts": {"eval_out_trap": CELL}}},
+        "models": {
+            "nb": {
+                "model": "openai/gpt-oss-120b",
+                "scope_items": 90,
+                "cohorts": {"eval_out_trap": CELL, "pooled_all": CELL},
+            },
+            "ds": {"model": "x/partial", "scope_items": 306, "cohorts": {"pooled_all": {**CELL, "n": 71}}},
+        },
         "final_arms": {"raw-base": {"seed0": {"eval_out_trap": CELL}}},
     }
     row = render("{{LADDER:openai/gpt-oss-120b}}", {}, ladder)
@@ -22,6 +29,8 @@ def test_ladder_row_is_filled_only_from_a_summary_that_has_it():
     )
     assert render("{{LADDER:arm:raw-base}}", {}, ladder).startswith("| raw-base (our final arm, seed 0) |")
     assert render("{{LADDER:other/model}}", {}, ladder) == "{{LADDER:other/model}}"
+    assert "incomplete: 71/306 items scored" in render("{{LADDER:x/partial}}", {}, ladder)
+    assert ladder_row("x", {"eval_out_trap": {**CELL, "n": 0}}).count("\u2014") == 3
     assert ladder_row("x", {}).count("\u2014") == 3
 
 

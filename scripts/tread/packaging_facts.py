@@ -269,7 +269,7 @@ def submission_draft(track, facts):
 def ladder_row(label, cells):
     def cell(key):
         c = cells.get(key)
-        if not c:
+        if not c or not c["n"]:
             return "\u2014"
         return f"{c['pass']}/{c['n']} ({c['rate_pct']}%, Wilson {c['wilson95'][0]}\u2013{c['wilson95'][1]})"
 
@@ -289,7 +289,11 @@ def render(text, facts, ladder=None):
                 return ladder_row(f"{key[4:]} (our final arm, seed 0)", ladder["final_arms"][key[4:]]["seed0"])
             row = next((m for m in ladder["models"].values() if m["model"] == key), None)
             if row:
-                return ladder_row(f"{key} (hosted, seed 0)", row["cohorts"])
+                scored = (row["cohorts"].get("pooled_all") or {}).get("n", 0)
+                note = (
+                    f", incomplete: {scored}/{row['scope_items']} items scored" if scored < row["scope_items"] else ""
+                )
+                return ladder_row(f"{key} (hosted, seed 0{note})", row["cohorts"])
         return match[0]
 
     return _PLACEHOLDER.sub(fill, text)
