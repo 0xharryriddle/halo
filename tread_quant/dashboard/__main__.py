@@ -6,23 +6,38 @@ import os
 import sys
 from pathlib import Path
 
+from tread_quant.dashboard.collect import read_changelog
 from tread_quant.dashboard.server import build_server, export_dashboard
 
 
-def config_runs(path):
-    """Run directories listed in a JSON config; `~`, `$VARS` and paths relative to the config are expanded.
+def load_config(path):
+    """Run directories and page content from a JSON config.
 
-    A directory that does not exist yet (a run still to come) is skipped with a notice on stderr.
+    `runs` entries are a directory or `{"path", "title", "note"}`; `~`, `$VARS` and paths relative to the config are
+    expanded. A directory that does not exist yet (a run still to come) is skipped with a notice on stderr. Optional
+    page keys: `track`, `title`, `method` (`{"paragraphs": [...], "reference": "..."}`) and `changelog`
+    (`{"file", "first", "last"}`, a decision-log table and its D-number range).
     """
     path = Path(path)
-    runs = []
-    for raw in json.loads(path.read_text(encoding="utf-8"))["runs"]:
-        run = path.parent / Path(os.path.expandvars(raw)).expanduser()
+    config = json.loads(path.read_text(encoding="utf-8"))
+
+    def resolve(raw):
+        return path.parent / Path(os.path.expandvars(raw)).expanduser()
+
+    runs, labels = [], []
+    for entry in config["runs"]:
+        entry = {"path": entry} if isinstance(entry, str) else entry
+        run = resolve(entry["path"])
         if run.is_dir():
             runs.append(run)
+            labels.append({"title": entry.get("title"), "note": entry.get("note")})
         else:
-            print(f"dashboard: skipping missing run directory {raw}", file=sys.stderr)  # noqa: T201
-    return runs
+            print(f"dashboard: skipping missing run directory {entry['path']}", file=sys.stderr)  # noqa: T201
+    page = {key: config.get(key) for key in ("track", "title", "method")}
+    page["labels"] = labels
+    if log := config.get("changelog"):
+        page["changelog"] = read_changelog(resolve(log["file"]), log["first"], log["last"])
+    return runs, page
 
 
 def main():
@@ -36,7 +51,9 @@ def main():
         metavar="DIR",
         help="Final matrix or Halo training directories, in display order",
     )
-    where.add_argument("--config", type=Path, metavar="FILE.json", help='JSON {"runs": [DIR, ...]} instead of --runs')
+    where.add_argument(
+        "--config", type=Path, metavar="FILE.json", help="JSON config (runs and page content) instead of --runs"
+    )
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="HTTP port (default: 8765; 0 picks an available port)")
     parser.add_argument(
@@ -46,8 +63,9 @@ def main():
         "--export", type=Path, metavar="OUT.html", help="Create an offline snapshot instead of serving"
     )
     args = parser.parse_args()
+    page = None
     if args.config is not None:
-        args.runs = config_runs(args.config)
+        args.runs, page = load_config(args.config)
         if not args.runs:
             parser.error(f"no run directory in {args.config} exists yet")
     for run in args.runs:
@@ -59,9 +77,9 @@ def main():
         parser.error("--refresh must be in 0..2147483 seconds")
     try:
         if args.export is not None:
-            export_dashboard(args.runs, args.export)
+            export_dashboard(args.runs, args.export, page)
             return
-        with build_server(args.runs, host=args.host, port=args.port, refresh=args.refresh) as server:
+        with build_server(args.runs, host=args.host, port=args.port, refresh=args.refresh, page=page) as server:
             print(f"Halo training dashboard: http://{args.host}:{server.server_port}", flush=True)  # noqa: T201
             try:
                 server.serve_forever()

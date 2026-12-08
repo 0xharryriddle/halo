@@ -13,7 +13,7 @@
   <a class="skip-link" href="#run-heading">Skip to run</a>
   <header class="masthead">
     <div class="frame masthead-inner">
-      <h1>Halo <span>training dashboard</span></h1>
+      <h1 id="title">Halo <span>training dashboard</span></h1>
       <span id="mode">Read only</span>
     </div>
   </header>
@@ -32,9 +32,11 @@
     <main>
       <header id="run-header">
         <h2 id="run-heading" tabindex="-1">Run overview</h2>
+        <p id="run-note" class="run-note" hidden></p>
         <dl id="run-meta" class="run-meta"></dl>
       </header>
       <div id="run-data"></div>
+      <div id="page-data"></div>
       <noscript>This dashboard requires JavaScript to display the run data.</noscript>
     </main>
   </div>

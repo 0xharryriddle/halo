@@ -141,6 +141,12 @@ def test_primary_receipts_bind_model_identity_without_directory_inference(tmp_pa
             "raw-base": {"effect_pp": 20, "ci95_pp": [1.25, 50]},
             "prompted-base": {"effect_pp": 10, "ci95_pp": [0.125, 25]},
         },
+        "arms": {
+            "raw-base": {"passes": 108, "scheduled": 270},
+            "prompted-base": {"passes": 135, "scheduled": 270},
+            "trained": {"passes": 162, "scheduled": 270},
+        },
+        "items": 90,
     }
     plan = root / "eval-plan.json"
     original = plan.read_bytes()
@@ -152,6 +158,41 @@ def test_primary_receipts_bind_model_identity_without_directory_inference(tmp_pa
     with (root / "eval_summary.json").open("ab") as stream:
         stream.write(b"\n")
     assert collect.collect_run(root)["primary"]["decision"] == "invalid"
+
+
+def _arm_records(root, report, family="gpt-oss"):
+    """Per-arm launch records whose trajectory hashes the report lists, as the Modal evaluator writes them."""
+    report["inputs"]["trajectories"] = [
+        {"arm": arm["name"], "seed": seed, "sha256": hashlib.sha256(f"{arm['name']}{seed}".encode()).hexdigest()}
+        for arm in report["arms"]
+        for seed in report["seeds"]
+    ]
+    (root / "primary_analysis.json").write_text(json.dumps(report), encoding="utf-8")
+    for arm in report["arms"]:
+        (root / arm["name"]).mkdir()
+        record = {
+            "schema": "tread-modal-eval-arm/1",
+            "family": family,
+            "split": "final",
+            "trajectories": {
+                str(t["seed"]): t["sha256"] for t in report["inputs"]["trajectories"] if t["arm"] == arm["name"]
+            },
+        }
+        (root / arm["name"] / "arm.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_arm_records_bound_to_the_report_name_the_track(tmp_path):
+    root = tmp_path / "TOY-arms"
+    report = _toy_matrix(root, "gpt-oss", "superior")
+    (root / "eval-plan.json").unlink()
+    _arm_records(root, report)
+    assert collect.collect_run(root)["primary"]["track"] == "ft-gpt-oss"
+    for arm, key, value in (("trained", "family", "qwen"), ("raw-base", "trajectories", {"0": "0" * 64})):
+        record = root / arm / "arm.json"
+        original = record.read_text(encoding="utf-8")
+        record.write_text(json.dumps({**json.loads(original), key: value}), encoding="utf-8")
+        assert collect.collect_run(root)["primary"] == {"decision": "invalid"}
+        record.write_text(original, encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -644,8 +685,8 @@ window.addEventListener('load', async () => {
     const panels = document.querySelectorAll('#run-data section.panel');
     seen.push({cleared, baseline: document.querySelector('.training-header .section-note')?.textContent,
       heading: document.getElementById('run-heading').textContent, primary: panels[0].innerText,
-      rows: [...panels[0].querySelectorAll('tbody tr')].map(r => [...r.cells].map(c => c.textContent)),
-      pooled: [...panels].find(p => p.querySelector('h3').innerText.includes('Descriptive'))?.innerText});
+      rows: [...(panels[0].querySelector('tbody')?.querySelectorAll('tr') ?? [])].map(r => [...r.cells].map(c => c.textContent)),
+      pooled: [...panels].find(p => p.querySelector('h3').innerText.includes('Descriptive'))?.textContent});
   }
   document.body.dataset.observed = JSON.stringify(seen);
 });
@@ -699,11 +740,14 @@ window.addEventListener('load', async () => {
             )
             assert all(other.name + "-checkpoint" not in headline for other in runs if other != runs[i])
             expected = [
-                ["trained − raw-base", "+20", "[+1.25, +50]"],
-                ["trained − prompted-base", "+10", "[+0.125, +25]"],
+                ["trained − raw-base", "+20.00", "[+1.25, +50.00]"],
+                ["trained − prompted-base", "+10.00", "[+0.13, +25.00]"],
             ]
             if cases[case] == "not_shown":
-                expected = [["trained − raw-base", "0", "[-8, +8]"], ["trained − prompted-base", "+10", "[0, +25]"]]
+                expected = [
+                    ["trained − raw-base", "0.00", "[−8.00, +8.00]"],
+                    ["trained − prompted-base", "+10.00", "[0.00, +25.00]"],
+                ]
             elif cases[case] == "incomplete":
                 expected[1][1:] = ["Not available", "Not available"]
             assert result["rows"] == expected
@@ -712,3 +756,39 @@ window.addEventListener('load', async () => {
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_config_page_carries_titles_and_the_decision_range(tmp_path):
+    log = tmp_path / "log.md"
+    log.write_text(
+        "| D-099 | 2026-12-06 | **Before the range.** [F] x |\n"
+        "| D-100 | 2026-12-07 | **First kept.** [F] details |\n"
+        "| D-101 | 2026-12-08 | **Last kept.** [M] details |\n"
+        "| D-102 | 2026-12-08 | **After the range.** [M] x |\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "dashboard.json"
+    config.write_text(
+        json.dumps(
+            {
+                "track": "ft-hf",
+                "runs": [{"path": str(FIXTURES / "full"), "title": "Shown title", "note": "Shown note"}],
+                "changelog": {"file": str(log), "first": 100, "last": 101},
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "snapshot.html"
+    subprocess.run(
+        [sys.executable, "-m", "tread_quant.dashboard", "--config", str(config), "--export", str(out)], check=True
+    )
+    data = re.search(
+        r'<script id="snapshot" type="application/json">(.*?)</script>', out.read_text(encoding="utf-8"), re.S
+    )
+    snapshot = json.loads(data[1])
+    assert [(r["title"], r["note"]) for r in snapshot["runs"]] == [("Shown title", "Shown note")]
+    assert snapshot["page"]["track"] == "ft-hf"
+    assert snapshot["page"]["changelog"] == [
+        {"id": "D-100", "date": "2026-12-07", "title": "First kept."},
+        {"id": "D-101", "date": "2026-12-08", "title": "Last kept."},
+    ]
