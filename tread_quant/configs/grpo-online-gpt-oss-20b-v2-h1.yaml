@@ -89,10 +89,10 @@ per_device_train_batch_size: 1
 gradient_accumulation_steps: 32  # 4 generation groups per step on one trainer GPU
 learning_rate: 3.0e-06  # Halo's GPT-OSS environmental LoRA value; unmeasured on Tread-Quant
 lr_scheduler_type: cosine
-warmup_steps: 10
-max_steps: 30  # Phase 2 shootout; the launcher's --max-steps overrides
+warmup_steps: 3  # 25-step Phase 2 run: 10 would spend 40% of it ramping
+max_steps: 25  # Phase 2 H1 (Approval Card #2); the launcher's --max-steps overrides
 seed: 42
-save_steps: 10
+save_steps: 8
 save_total_limit: 4
 logging_steps: 1
 report_to: none
