@@ -104,3 +104,20 @@ def test_the_w2_config_is_h1_plus_one_capped_full_view_term_outside_the_group_fi
     assert (term["source"], term["view"], term["max_events"]) == ("whitecircle", "full", 40000)
     assert 0.15 <= term["weight"] <= 0.20 and len(term["policies"]) == 3
     parser_for("grpo/environmental.py").parse_yaml_file(str(path))
+
+
+def test_the_h1b_config_is_h1_with_adapter_checkpoints_and_the_stated_changes():
+    h1 = _load_yaml(str(REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1.yaml"))
+    path = REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1b.yaml"
+    h1b = _load_yaml(str(path))
+    changed = {key: h1b.get(key) for key in h1.keys() | h1b.keys() if h1.get(key) != h1b.get(key)}
+    assert changed == {
+        "merge_expert_lora_on_save": False,
+        "learning_rate": 1.0e-05,
+        "save_steps": 6,
+        "max_train_row_tokens": 16384,
+        "early_stop_logratio_gap": 0.015,
+        "log_phase_times": True,
+        "output_dir": "checkpoints/grpo-online-gpt-oss-20b-v2-h1b",
+    }
+    parser_for("grpo/environmental.py").parse_yaml_file(str(path))
