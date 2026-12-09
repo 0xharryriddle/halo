@@ -56,6 +56,7 @@ from tread_quant.items import TRAIN
 from tread_quant.subset import require_families, select_families
 
 GPUS = ("B200", "H100", "H200")
+HALO_IMAGE = "public.ecr.aws/whitecircle/halo:{architecture}-1.3.0"
 TRAIN_SCRIPTS = {"sft": "sft.py", "offline-grpo": "grpo/offline.py"}
 SMOKE_KINDS = ("smoke-weights", "smoke-golden")
 SERVING_KINDS = ("eval", "rollout", "replay", "smoke-golden")
@@ -212,7 +213,7 @@ def build_spec(
     architecture = "blackwell" if gpu == "B200" else "hopper"
     job: dict = {
         "kind": kind,
-        "image": f"public.ecr.aws/whitecircle/halo:{architecture}-1.3.0",
+        "image": HALO_IMAGE.format(architecture=architecture),
         "commit": commit,
         "dirty": dirty,
         "gpu": None if exporting else f"{gpu}:{gpus}" if gpus > 1 else gpu,
