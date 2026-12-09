@@ -45,6 +45,8 @@ def test_preview_and_train_use_same_seed_pin_and_keyless_command(inputs, monkeyp
     path, args, out, _ = inputs
     monkeypatch.setenv("HF_TOKEN", "must-not-inherit")
     monkeypatch.setenv("AWS_PROFILE", "must-not-inherit")
+    monkeypatch.setenv("CUDA_HOME", "/usr/local/cuda")
+    monkeypatch.setenv("TRITON_PTXAS_PATH", "/usr/local/cuda/bin/ptxas")
     assert retrain.main(args) == 0
     plan = json.loads(capsys.readouterr().out)
     assert plan["seed"] == 731 and not out.exists()
@@ -54,6 +56,7 @@ def test_preview_and_train_use_same_seed_pin_and_keyless_command(inputs, monkeyp
         assert argv == plan["argv"] and cwd == ROOT
         assert "scripts/training/sft.py" in argv and "--report_to=none" in argv and "--push_to_hub=false" in argv
         assert not {"HF_TOKEN", "AWS_PROFILE"} & env.keys()
+        assert env["CUDA_HOME"] == "/usr/local/cuda" and env["TRITON_PTXAS_PATH"] == "/usr/local/cuda/bin/ptxas"
         assert env["HF_HUB_OFFLINE"] == env["HF_DATASETS_OFFLINE"] == env["TRANSFORMERS_OFFLINE"] == "1"
         assert env["HF_HUB_DISABLE_IMPLICIT_TOKEN"] == "1" and Path(env["HOME"]).is_relative_to(out)
         frozen = YAML(typ="safe").load(Path(argv[argv.index("scripts/training/sft.py") + 1]))
