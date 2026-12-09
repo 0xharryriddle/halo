@@ -5,13 +5,19 @@ library_name: peft
 tags: [tread-quant, halo-competition, ft-gpt-oss, quant-research, lora, negative-result]
 ---
 
-# Tread-Quant (gpt-oss-20b) — LoRA adapter, SFT only
+# Tread-Quant (gpt-oss-20b): SFT checkpoint, adverse held-out result
+
+![Tread-Quant gpt-oss-20b](figures/hero.png)
 
 Supervised fine-tune of `openai/gpt-oss-20b` (revision `6cee5e81ee83917806bbde320786a8fb61efebee`) with the Halo toolkit for the White Circle Halo Competition, track `ft-gpt-oss`. It writes `solution.py` for synthetic market-data research tasks graded by a confined executable oracle.
 
 **Headline: the preregistered held-out claim was not shown, and the result is adverse.** On the eval-out trap cohort (`90` items × 3 seeds) the trained model passed 9/270 episodes (3.3%), the raw base 28/270 (10.4%) and the prompted base 25/270 (9.3%). Trained − raw: −7.04 pp [−11.11, −2.96] (7 wins, 26 losses, trained vs raw, over item-seed pairs); trained − prompted: −5.93 pp [−9.63, −2.59]. Decision: `not_shown`.
 
-**Seed disclosure (D-112).** Each eval request used the run's constant sampling seed for every item and turn (`eval_matrix.py` `eval_extra_body`); within a seed, many items of a family open with an identical first assistant turn (303–473 of 918 episodes per arm on the final, comparing text and tool calls with arguments), so items are not independent samples and the paired interval understates seed uncertainty. Per seed, eval-out trap passes were trained 9/0/0 vs raw 9/5/14 and prompted 7/6/12 (of 90). See D-112. A same-precision BF16 base, run afterwards as a secondary control on the eval-out traps only (D-113), scored 26/270 (per seed 7 / 6 / 13), close to the MXFP4 raw base, so the precision change does not explain the result.
+![On families it had not seen, the trained model passed 3.3% of trap episodes; the raw base passed 10.4%.](figures/F1-heldout.png)
+
+*On families it had not seen, the trained model passed 3.3% of trap episodes; the raw base passed 10.4%.* Held-out eval-out traps (three families the model was not trained on), n = 270 episodes per arm (90 items x 3 seeds). Dots are pass rates; bars are Wilson 95% intervals that treat episodes as independent, so they understate uncertainty. The bracket is the preregistered stratified cluster percentile interval for trained minus raw base (−7.04 pp [−11.11, −2.96]; decision: not shown). The BF16 base row is the precision control. Sources: evidence/matrix/primary_analysis.json, evidence/bf16-control.json.
+
+**Seed disclosure (D-112).** Each eval request used the run's constant sampling seed for every item and turn (`eval_matrix.py` `eval_extra_body`). Within a seed, many items of a family open with an identical whole first assistant turn (303–473 of 918 episodes per arm, comparing text and tool calls with arguments), so items are not independent samples and the paired interval understates seed uncertainty. Per seed, eval-out trap passes were trained 9/0/0, raw 9/5/14 and prompted 7/6/12 (of 90). **Precision control (D-113).** A same-precision BF16 base, run afterwards on the eval-out traps only, passed 26/270 (per seed 7/6/13), close to the MXFP4 raw base, so the precision change of the trained export does not explain the result.
 
 Hub repo: [`0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b`](https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b): the folded BF16 checkpoint scored on the final at the repository root, with the LoRA adapter under `resume_adapter/`. Trained with Halo (https://github.com/whitecircle/halo); Halo code is under the Halo License (`LICENSE-HALO.md`).
 
@@ -22,12 +28,12 @@ Research use: studying what oracle-verified SFT does to backtest hygiene in a sm
 ## Training
 
 - Base: `openai/gpt-oss-20b` at the pinned revision above; Harmony chat template, reasoning on the analysis channel trained.
-- SFT only: LoRA r=32, α=64, LR 3e-05, 2 epochs (758 optimizer steps), `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`; LR, rank and α were read from that config and checked against the run's pinned recipe (sha256 `b6fc3139…`, the recipe locked in `oss-final/candidate-lock.json`) and the run's `trainer_state.json` (peak LR, final epoch). Candidate: the final-epoch export (Modal volume `tread-runs`: /oss-sft-v3b-export/model), adapter sha256 `f09f8c494bcd1f86…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
+- SFT only: LoRA r=32, α=64, LR 3e-05, 2 epochs (758 optimizer steps), `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`; LR, rank and α were read from that config and checked against the run's pinned recipe (sha256 `b6fc3139…`, the recipe locked in `evidence/candidate-lock.json`) and the run's `trainer_state.json` (peak LR, final epoch). Candidate: the final-epoch export (the folded checkpoint in this repository), adapter sha256 `f09f8c49…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
 - Reward/gate: oracle pass/fail only. White Circle is not used (D-091).
 
 ### Training data
 
-SFT bundle (`sft-gpt-oss`, 1602 rows = train 1514 + test 88), counted from `oss-final/decontam/sft-gpt-oss-bundle-rows.jsonl`:
+SFT bundle (`sft-gpt-oss`, 1602 rows = train 1514 + test 88), published as `sft/gpt-oss-v3b` in the dataset repository:
 
 | Source | Rows | License / terms |
 |---|---|---|
@@ -37,9 +43,9 @@ SFT bundle (`sft-gpt-oss`, 1602 rows = train 1514 + test 88), counted from `oss-
 
 OpenAI API outputs are excluded (D-033).
 
-## Evaluation (all numbers from `oss-final/` artifacts)
+## Evaluation (numbers from the published `evidence/` receipts)
 
-Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 seeds, final split: 16ae667a8dc0a994… split hash, preregistration bc61f2d0470730a2…. Primary file: `oss-final/matrix/primary_analysis.json`.
+Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 seeds, final split: 16ae667a… split hash, preregistration bc61f2d0…. Primary file: `evidence/matrix/primary_analysis.json`.
 
 ### 1. Held-out (primary, adverse)
 
@@ -50,7 +56,7 @@ Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 se
 | corporate-actions | 1 | 4 | 7 |
 | timestamp-alignment | 0 | 0 | 0 |
 
-Failure analysis (descriptive, `oss-final/diag/diag.md`): on these traps the trained model ran its solution in 250/270 episodes and passed the contract in 93, against 46 for the raw base; it read the data files in far fewer episodes (mean read/list calls 0.05 vs 2.43; 257 of 270 episodes read no file).
+Failure analysis (descriptive, `evidence/diag/diag.md`): on these traps the trained model ran its solution in 250/270 episodes and passed the contract in 93, against 46 for the raw base; it read the data files in far fewer episodes (mean read/list calls 0.05 vs 2.43; 257 of 270 episodes read no file).
 
 ### 2. In-distribution (the seven trained families; not generalisation)
 
@@ -61,28 +67,34 @@ Failure analysis (descriptive, `oss-final/diag/diag.md`): on these traps the tra
 | **Excluding detected overlap**: pooled | 358/888 | 154/888 | 125/888 |
 | **Excluding detected overlap**: clean twin | 185/444 | 83/444 | 59/444 |
 
-"Excluding detected overlap" removes 10 final items in 5 worlds whose text or reference overlaps the training bundle (D-102). It is post-hoc handling fixed before scoring and is **not** "uncontaminated": the check covered 216 of 790 trained research items at item level (the rest by row text only) and 320 Dec-5 train items could not be regenerated (`oss-final/secondary_excluding_detected_overlap.json`, `coverage`). Pooled trained − raw on that set: +22.97 pp [−3.37, +49.31] (interval method `weighted_hoeffding`); it includes the adverse held-out cohort. Trap and clean twin both passed in 165 of 459 world-seed pairs for the trained model.
+"Excluding detected overlap" removes 10 final items in 5 worlds whose text or reference overlaps the training bundle (D-102). It is post-hoc handling fixed before scoring and is **not** "uncontaminated": the check covered 216 of 790 trained research items at item level (the rest by row text only) and 320 Dec-5 train items could not be regenerated (`evidence/secondary_excluding_detected_overlap.json`, `coverage`). Pooled trained − raw on that set: +22.97 pp [−3.37, +49.31] (interval method `weighted_hoeffding`); it includes the adverse held-out cohort. Trap and clean twin both passed in 165 of 459 world-seed pairs for the trained model.
 
 ### 3. General-capability retention (`general:locked`, BF16 base): **blocked**
 
-Tools −18.75 pp [−31.25, −8.33], macro −3.65 pp [−7.29, 0.00]; breached caps: tools, macro; verdict `block`; 2 candidate protocol failures (`repair-129`, `ifeval-3081`). Source: `oss-final/general-locked/general_summary.json`.
+| Stratum | Items | Δ pp | 95% interval | Cap | Verdict |
+|---|---|---|---|---|---|
+| python | 48 | +0.00 pp | [−6.25, +6.25] | −5.00 pp | within cap |
+| instruction | 48 | +4.17 pp | [−4.17, +12.50] | −5.00 pp | within cap |
+| math_knowledge | 48 | +0.00 pp | [−39.21, +39.21] | −5.00 pp | within cap |
+| tools | 48 | −18.75 pp | [−31.25, −8.33] | −5.00 pp | **breached** |
+| macro | 192 | −3.65 pp | [−7.29, 0.00] | −3.00 pp | **breached** |
+
+Breached caps: tools, macro; verdict `block`; 2 candidate protocol failures (`repair-129`, `ifeval-3081`). Source: `evidence/general-locked/general_summary.json`.
 
 ### 4. External reference ladder
 
-| Model | Eval-out traps (primary cohort) | Eval-in, excluding detected overlap | Pooled, excluding detected overlap |
-|---|---|---|---|
-| trained (our final arm, 3 seeds pooled; primary basis) | 9/270 (3.3%, Wilson 1.8–6.2) | 325/348 (93.4%, Wilson 90.3–95.6) | 358/888 (40.3%, Wilson 37.1–43.6) |
-| trained (our final arm, seed 0) | 9/90 (10.0%, Wilson 5.4–17.9) | 108/116 (93.1%, Wilson 87.0–96.5) | 126/296 (42.6%, Wilson 37.1–48.3) |
-| raw-base (our final arm, 3 seeds pooled; primary basis) | 28/270 (10.4%, Wilson 7.3–14.6) | 84/348 (24.1%, Wilson 19.9–28.9) | 154/888 (17.3%, Wilson 15.0–20.0) |
-| raw-base (our final arm, seed 0) | 9/90 (10.0%, Wilson 5.4–17.9) | 19/116 (16.4%, Wilson 10.7–24.2) | 38/296 (12.8%, Wilson 9.5–17.1) |
-| prompted-base (our final arm, 3 seeds pooled; primary basis) | 25/270 (9.3%, Wilson 6.4–13.3) | 69/348 (19.8%, Wilson 16.0–24.3) | 125/888 (14.1%, Wilson 11.9–16.5) |
-| prompted-base (our final arm, seed 0) | 7/90 (7.8%, Wilson 3.8–15.2) | 28/116 (24.1%, Wilson 17.3–32.7) | 44/296 (14.9%, Wilson 11.3–19.4) |
-| openai/gpt-oss-120b (hosted, seed 0) | 23/90 (25.6%, Wilson 17.7–35.4) | 63/116 (54.3%, Wilson 45.3–63.1) | 108/296 (36.5%, Wilson 31.2–42.1) |
-| deepseek-ai/DeepSeek-V4.1-Flash-1017 (hosted, seed 0) | 16/90 (17.8%, Wilson 11.2–26.9) | 22/116 (19.0%, Wilson 12.9–27.0) | 48/296 (16.2%, Wilson 12.5–20.8) |
-| anthropic/claude-sonnet-5.5 (hosted, seed 0) | 79/90 (87.8%, Wilson 79.4–93.0) | — | 79/90 (87.8%, Wilson 79.4–93.0) |
-| openai/gpt-6.2-sol (hosted, seed 0) | 90/90 (100.0%, Wilson 95.9–100.0) | — | 90/90 (100.0%, Wilson 95.9–100.0) |
+| Model | Eval-out traps<br><sub>90 items; our arms 3 seeds pooled</sub> | Eval-in, excl. overlap | Pooled, excl. overlap | Setting |
+|---|---|---|---|---|
+| openai/gpt-6.2-sol | **100.0% (90/90)**<br><sub>Wilson 95.9–100.0</sub> | — | **100.0% (90/90)**¹<br><sub>Wilson 95.9–100.0</sub> | hosted, seed 0 |
+| anthropic/claude-sonnet-5.5 | <u>87.8% (79/90)</u><br><sub>Wilson 79.4–93.0</sub> | — | <u>87.8% (79/90)</u>¹<br><sub>Wilson 79.4–93.0</sub> | hosted, seed 0 |
+| openai/gpt-oss-120b | 25.6% (23/90)<br><sub>Wilson 17.7–35.4</sub> | **54.3% (63/116)**<br><sub>Wilson 45.3–63.1</sub> | 36.5% (108/296)<br><sub>Wilson 31.2–42.1</sub> | hosted, seed 0 |
+| deepseek-ai/DeepSeek-V4.1-Flash-1017 | 17.8% (16/90)<br><sub>Wilson 11.2–26.9</sub> | 19.0% (22/116)<br><sub>Wilson 12.9–27.0</sub> | 16.2% (48/296)<br><sub>Wilson 12.5–20.8</sub> | hosted, seed 0 |
+| gpt-oss-20b raw base | 10.4% (28/270)<br><sub>Wilson 7.3–14.6</sub> | <u>24.1% (84/348)</u><br><sub>Wilson 19.9–28.9</sub> | 17.3% (154/888)<br><sub>Wilson 15.0–20.0</sub> | MXFP4, 3 seeds |
+| gpt-oss-20b BF16 base (control) | 9.6% (26/270)<br><sub>Wilson 6.7–13.7</sub> | — | — | BF16, 3 seeds, eval-out traps only |
+| gpt-oss-20b prompted base | 9.3% (25/270)<br><sub>Wilson 6.4–13.3</sub> | 19.8% (69/348)<br><sub>Wilson 16.0–24.3</sub> | 14.1% (125/888)<br><sub>Wilson 11.9–16.5</sub> | MXFP4 + methodology prompt, 3 seeds |
+| ■ **gpt-oss-20b trained (SFT)** | 3.3% (9/270)<br><sub>Wilson 1.8–6.2</sub> | 93.4% (325/348)²<br><sub>Wilson 90.3–95.6</sub> | 40.3% (358/888)²<br><sub>Wilson 37.1–43.6</sub> | final-epoch LoRA export, 3 seeds |
 
-Secondary external reference, descriptive only, not used for selection. Hosted rows are seed 0 only; for our arms the 3-seed pooled row is the primary basis and the seed 0 row is shown next to it so that seed 0 never stands alone. Hosted endpoints use their own chat templates and tool-call parsing, so rows are not a controlled comparison. Source: the ladder summary (`summary.json`, sha256 `216fcea7…`).
+Notes: ¹ hosted rows ran only the 90 eval-out traps, so "pooled" equals eval-out for them. ² Trained on these families; shown but not ranked. Bold marks the best value in a column over all rows and underline the second; ■ marks this checkpoint. Hosted rows are seed 0 only with their own chat templates and tool-call parsing: not a controlled comparison. Sampling: temperature 1, top_p 1, at most 2560 tokens per turn. A pass is the oracle's 1. Source: `evidence/ladder/summary.json` (sha256 `216fcea7…`).
 
 ## Limitations
 
@@ -94,4 +106,4 @@ Secondary external reference, descriptive only, not used for selection. Hosted r
 
 ## Reproduce
 
-`competition/SUBMISSION.md`, `tread_quant/RUNBOOK.md`, decisions D-100 to D-103 and `tread/papers/case-log.md`. Result sheet: `tread/banners/out/ft-gpt-oss.html`.
+`competition/SUBMISSION.md`, `tread_quant/RUNBOOK.md`, decisions D-100 to D-103 and `tread/papers/case-log.md`. Writeup: <https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss>.

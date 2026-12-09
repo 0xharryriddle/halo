@@ -1,6 +1,6 @@
 import pytest
 
-from scripts.tread.packaging_facts import interval, ladder_row, pp, render, train_facts, volume_path
+from scripts.tread.packaging_facts import interval, ladder_table, pp, render, train_facts, volume_path
 
 CELL = {"pass": 23, "n": 90, "rate_pct": 25.6, "wilson95": [17.7, 35.4], "infra_invalid": 0}
 
@@ -11,34 +11,47 @@ def test_unknown_fact_fails_loudly_and_unfilled_placeholders_survive():
         render("{{fact:missing}}", {})
 
 
-def test_ladder_row_is_filled_only_from_a_summary_that_has_it():
+def test_ladder_table_ranks_all_rows_but_never_the_trained_in_distribution_cells():
+    def cell(k, n):
+        return {"pass": k, "n": n, "rate_pct": round(100 * k / n, 1), "wilson95": [0.0, 1.0]}
+
+    arm = {"seeds012_pooled_episodes": {"eval_out_trap": cell(9, 270), "eval_in_all_excl_overlap": cell(325, 348)}}
     ladder = {
         "models": {
             "nb": {
                 "model": "openai/gpt-oss-120b",
                 "scope_items": 90,
-                "cohorts": {"eval_out_trap": CELL, "pooled_all": CELL},
+                "cohorts": {
+                    "eval_out_trap": cell(23, 90),
+                    "eval_in_all_excl_overlap": cell(63, 116),
+                    "pooled_all": cell(23, 90),
+                },
             },
-            "ds": {"model": "x/partial", "scope_items": 306, "cohorts": {"pooled_all": {**CELL, "n": 71}}},
+            "ds": {
+                "model": "x/partial",
+                "scope_items": 306,
+                "cohorts": {"eval_out_trap": cell(1, 90), "pooled_all": cell(1, 71)},
+            },
         },
         "final_arms": {
+            "trained": arm,
             "raw-base": {
-                "seed0": {"eval_out_trap": CELL},
-                "seeds012_pooled_episodes": {"eval_out_trap": {**CELL, "pass": 28, "n": 270}},
-            }
+                "seeds012_pooled_episodes": {"eval_out_trap": cell(28, 270), "eval_in_all_excl_overlap": cell(84, 348)}
+            },
+            "prompted-base": {"seeds012_pooled_episodes": {"eval_out_trap": cell(25, 270)}},
         },
     }
-    row = render("{{LADDER:openai/gpt-oss-120b}}", {}, ladder)
-    assert row.startswith(
-        "| openai/gpt-oss-120b (hosted, seed 0) | 23/90 (25.6%, Wilson 17.7\u201335.4) | \u2014 | \u2014 |"
-    )
-    arm_rows = render("{{LADDER:arm:raw-base}}", {}, ladder).splitlines()
-    assert arm_rows[0].startswith("| raw-base (our final arm, 3 seeds pooled; primary basis) | 28/270")
-    assert arm_rows[1].startswith("| raw-base (our final arm, seed 0) | 23/90")
-    assert render("{{LADDER:other/model}}", {}, ladder) == "{{LADDER:other/model}}"
-    assert "incomplete: 71/306 items scored" in render("{{LADDER:x/partial}}", {}, ladder)
-    assert ladder_row("x", {"eval_out_trap": {**CELL, "n": 0}}).count("\u2014") == 3
-    assert ladder_row("x", {}).count("\u2014") == 3
+    facts = {"oss.seeds": "3", "oss.primary.items": "90", "oss.bf16.pass": "26", "oss.bf16.n": "270"}
+    rows = {line.split(" | ")[0]: line for line in ladder_table(ladder, facts).splitlines()[2:]}
+    trained = rows["| \u25a0 **gpt-oss-20b trained (SFT)**"]
+    assert "**93.4%" not in trained and "<u>93.4%" not in trained and "93.4% (325/348)\u00b2" in trained
+    assert (
+        "**54.3% (63/116)**" in rows["| openai/gpt-oss-120b"]
+    )  # best ranked eval-in once the trained cell is excluded
+    assert "<u>24.1% (84/348)</u>" in rows["| gpt-oss-20b raw base"]
+    assert "**25.6% (23/90)**" in rows["| openai/gpt-oss-120b"]
+    assert "incomplete, 71/306 items scored" in rows["| x/partial"]
+    assert rows["| gpt-oss-20b BF16 base (control)"].count("\u2014") == 2
 
 
 def test_signed_numbers_use_a_true_minus_and_never_print_negative_zero():
