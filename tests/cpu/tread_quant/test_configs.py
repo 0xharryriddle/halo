@@ -90,3 +90,17 @@ def test_the_v2_h1_online_config_parses_with_halos_gpt_oss_stability_knobs():
     assert {key: parsed_field(parsed, key) for key in knobs} == knobs
     raw = _load_yaml(str(config))
     assert raw["rewards"] == [{"source": "environment"}] and raw["model_name_or_path"] == "/outputs/oss-base-bf16"
+
+
+def test_the_w2_config_is_h1_plus_one_capped_full_view_term_outside_the_group_filter():
+    """W2 changes only the rewards, the output directory and the degenerate-group basis of H1."""
+    h1 = _load_yaml(str(REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1.yaml"))
+    path = REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1-wcfull.yaml"
+    w2 = _load_yaml(str(path))
+    changed = {key for key in h1.keys() | w2.keys() if h1.get(key) != w2.get(key)}
+    assert changed == {"rewards", "output_dir", "degenerate_groups_exclude_external_terms"}
+    oracle, term = w2["rewards"]
+    assert oracle == {"source": "environment"} and w2["degenerate_groups_exclude_external_terms"] is True
+    assert (term["source"], term["view"], term["max_events"]) == ("whitecircle", "full", 40000)
+    assert 0.15 <= term["weight"] <= 0.20 and len(term["policies"]) == 3
+    parser_for("grpo/environmental.py").parse_yaml_file(str(path))

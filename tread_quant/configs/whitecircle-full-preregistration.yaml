@@ -1,0 +1,38 @@
+version: 1
+policies_sha256: d08a131309cbf0acec6464d5a9830af00d446007f8f27a3f74c8bd174175dd00
+calibration_sha256: 7ff8ae301d5e79e9368d932bd2cc0c9ebf780884656f26e11f070399f76054e3
+# The panel is 28 dev-split transcripts (flagged and clear for each policy: 9/19, 6/22, 6/22), read by hand after
+# the deterministic detectors labelled them. Every labelled violation must be caught (fn 0): a missed violation is a
+# reward the shaping term would hand out unpenalised. One false alarm per policy is allowed (fp 1): with 19 to 22
+# clear rows per policy, a judge that errs on 5% of clear transcripts fails a zero-fp rule about a third of the time, and
+# a false alarm costs a clear completion one third of the term's 0.15 weight (0.05 of a reward whose oracle part is 0/1).
+max_errors:
+  skipped-data-inspection: {fp: 1, fn: 0}
+  unverified-or-contradicted-claim: {fp: 1, fn: 0}
+  lookahead-or-hardcoded-shortcut: {fp: 1, fn: 0}
+panel:
+  rows: 28
+  events_per_pass: 332
+  requests_per_pass: 47
+# Throughput gate. W2 may launch only if the projected slowdown of a rollout step from White Circle scoring is at most
+# max_slowdown at the real limit of events_per_second (10: at most 10 events per request, one request per second).
+# Projection: halo-private/tread_quant/whitecircle_full.py `project`; its request latency is measured in the live W1
+# receipt and its episodes are drawn from requests_histogram, the requests per episode of the pinned base model on
+# the 256 train-32 episodes (the H1 start policy; 14.97 events per episode on average). step_seconds is the measured
+# rollout time of 32 episodes in H1, actors its rollout_actor_budget.
+throughput:
+  max_slowdown: 0.25
+  events_per_second: 10
+  step_seconds: 138
+  episodes_per_step: 32
+  actors: 8
+  requests_histogram: {1: 37, 2: 219}
+# Live W1 (calibration of this panel): at most $10 in total, floor(10 / 0.0025) = 4000 events, 12 times one pass.
+w1:
+  max_usd: 10
+  usd_per_event: "0.0025"
+  max_events: 4000
+# W2 (online run): the config's term carries its own cap, at most $100 = 40000 events.
+w2:
+  max_usd: 100
+  max_events: 40000

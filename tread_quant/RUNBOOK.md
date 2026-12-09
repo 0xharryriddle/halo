@@ -279,6 +279,22 @@ For the first real online run, keep `logging_steps=1` and `logging_nan_inf_filte
 python -m tread_quant.gates rollout --track "$TRACK" --state "$EARLY_CHECKPOINT/trainer_state.json" --run-log "$ONLINE_RUN/log/run.log" --review "$ONLINE_REVIEW" --out "$ROLLOUT_DECISION"
 ```
 
+### White Circle view:full ablation (W1/W2)
+
+A separate set of three `view: full` policies ([policies](whitecircle/full/policies.json), a 28-row dev panel kept outside the repository and passed as `TREAD_WC_FULL_PANEL` (its sha256 is pinned in the preregistration), [preregistered limits](configs/whitecircle-full-preregistration.yaml)) replaces nothing above: the four `view: final` policies stay retired (D-091). The control runs offline without a key; one live calibration pass is 332 events. It is training-only reward shaping; judged evaluation never calls White Circle. Every metered command needs owner approval, a `--max-usd` cap and a new `--out`.
+
+```bash
+python -m tread_quant.whitecircle_full score --dry-run --out "$WC_FULL_CONTROL"
+python scripts/before_training/create_whitecircle_policies.py --environment-id "$WHITECIRCLE_ENVIRONMENT_ID" --region "$WHITECIRCLE_REGION" --policies tread_quant/whitecircle/full/policies.json --dry-run
+python scripts/before_training/create_whitecircle_policies.py --environment-id "$WHITECIRCLE_ENVIRONMENT_ID" --region "$WHITECIRCLE_REGION" --policies tread_quant/whitecircle/full/policies.json
+python -m tread_quant.whitecircle_full score --live --max-usd 2 --out "$WC_FULL_RECEIPT"
+python -m tread_quant.whitecircle_full audit --trajectories "$DEV_BASE_TRAJECTORY" --label base --receipt "$WC_FULL_RECEIPT" --limit 48 --max-usd 4 --out "$WC_FULL_AUDIT_BASE"
+python -m tread_quant.whitecircle_full audit --trajectories "$DEV_V3B_TRAJECTORY" --label v3b --receipt "$WC_FULL_RECEIPT" --limit 48 --max-usd 4 --out "$WC_FULL_AUDIT_V3B"
+python -m tread_quant.whitecircle_full estimate --trajectories "$TRAIN_PROBE_TRAJECTORY" --episodes-per-step 32 --steps 25 --step-seconds 138 --actors 8
+```
+
+W2 ([config](configs/grpo-online-gpt-oss-20b-v2-h1-wcfull.yaml)) launches only after a passing W1 receipt, a projected rollout slowdown of at most 25%, and the owner's approval; replace the policy names with the receipt's service IDs first. The term keeps White Circle scores out of the degenerate-group test (`degenerate_groups_exclude_external_terms: true`), so an all-fail oracle group is never trained on the shaping score alone.
+
 ## 4. Offline GRPO diagnostics and verifier-filtered SFT refresh
 
 For a separate offline comparison, use structured train trajectories from the exact frozen SFT producer. A pilot capture with the same producer and sampling contract can be reused. A rollout crossing a weight push or naming a later revision is not a sample from that checkpoint. If collection is needed, use the [train-only pilot's local serving contract](#train-only-headroom-pilot), the track's `$TRAIN_URL`, exact `$TRAIN_SERVED_MODEL` and scratch `$TRACK_ONLINE_YAML`. Replace Modal tools and grading with local bubblewrap as below, retain reasoning and write a fresh `$TRAIN_TRAJECTORY`. Stop on a failed sandbox canary, no samples or a missing manifest. This comparison does not replace the headroom decision.
