@@ -1,0 +1,99 @@
+# v2 H1: environmental GRPO straight from the pinned BF16 base (no SFT), on HF Jobs H200 (Hopper, no FA4).
+# Launch (preview without --execute):
+#   python -m scripts.tread.launch_hf_online_grpo --config tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1.yaml \
+#     --family gpt-oss --gpu h200 --attn-implementation eager --trainer-gpus 1 --servers 1 \
+#     --families holdout-selection missing-required-data no-edge return-algebra survivorship \
+#     --commit <sha> --origin https://github.com/0xharryriddle/halo-private.git --group <run> \
+#     --bucket 0xharryriddle/tread-online --namespace 0xharryriddle --sandbox-workspace <modal-ws> \
+#     --max-usd <cap> --pricing <pricing.json> --max-steps <n> --trainer-timeout <t> --server-timeout <t>
+# signal-timing and point-in-time-fundamentals stay out of training: they are the leave-family-out (LFO) check.
+# The model is the T65 BF16 conversion of openai/gpt-oss-20b@6cee5e81 staged in the bucket (never the MXFP4 release
+# for weight sync, never a third-party mirror); lineage.json beside it is verified before use.
+# Halo's gpt-oss recipe knobs (examples/grpo/environmental/gptoss/vllm/gptoss-20b-code-contests-lora-ep1.yaml) that
+# the v1 online config lacked: scale_rewards_std_floor, balance_token_mass, top_entropy_quantile.
+# Reward stays the binary 0/1 oracle (no shaping). Eval contract (8 turns, 2560/9216 tokens) is unchanged.
+
+model_name_or_path: /outputs/oss-base-bf16
+attn_implementation: eager  # sink-carrying on Hopper; the launcher can switch it to flex_attention
+reset_sinks: false
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+expert_parallel_size: 1
+fsdp_reshard_after_forward: false
+moe_balancing: none
+fp32_grad_reduce: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_up_proj, down_proj]
+merge_expert_lora_on_save: true
+
+environment_type: tread_quant
+max_turns: 8
+context_fields: [item_id]
+dataset: data/tread_quant/train.jsonl
+eval_strategy: "no"
+environment_kwargs:
+  manifest: data/tread_quant/train.manifest.jsonl
+  sandbox_backend: modal
+  grader_backend: sandbox  # fresh Modal session for each oracle replay, not the agent's session
+  sandbox_options:
+    cpu: 1.0  # initial value, unmeasured
+    memory_mb: 2048  # initial value, unmeasured
+  reasoning_effort: medium
+  carry_reasoning: current_turn
+
+rewards:
+  - source: environment
+
+rollout_backend: vllm
+rollout_server_configs:
+  - {url: "http://localhost:8000", group_port: 51216}
+  - {url: "http://localhost:8001", group_port: 51217}
+rollout_actor_budget: 8  # initial value, unmeasured
+rollout_connection_timeout: 180.0
+request_timeout: 600.0  # initial value, unmeasured
+max_retries: 1
+episode_timeout: 1800.0  # initial value, unmeasured
+rollout_stop_tokens: ["<|call|>"]
+rollout_max_tokens: 2560
+rollout_max_episode_tokens: 9216
+use_chunked_grpo_logprobs: true
+routing_replay: rollout
+enable_prefetch: true
+rollout_temperature: 1.0
+temperature: 1.0
+rollout_top_p: 1.0
+max_prompt_length: 4096  # initial value, unmeasured
+
+loss_type: dapo
+beta: 0.0  # KL-free; IS bands are the trust region. Fallback if general:dev tools drifts: 0.02
+isr_geo_band_min: 0.95
+isr_geo_band_max: 1.05
+isr_veto_min: 1.0e-4
+isr_opsm_delta: 0.05
+skip_update_masked_frac: 0.4
+truncation_alarm_rate: 0.8  # base truncates ~74% of eval episodes; warn only on a rise past that
+early_stop_on_skipped_updates: true
+num_generations: 8
+scale_rewards: batch
+scale_rewards_std_floor: 0.2
+balance_token_mass: true  # failures run longer than solves; keeps entropy from drifting
+top_entropy_quantile: 1.0  # train every token, tool-format tokens included
+drop_degenerate_groups: true
+mask_truncated_completions: false
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 32  # 4 generation groups per step on one trainer GPU
+learning_rate: 3.0e-06  # Halo's GPT-OSS environmental LoRA value; unmeasured on Tread-Quant
+lr_scheduler_type: cosine
+warmup_steps: 10
+max_steps: 30  # Phase 2 shootout; the launcher's --max-steps overrides
+seed: 42
+save_steps: 10
+save_total_limit: 4
+logging_steps: 1
+report_to: none
+output_dir: checkpoints/grpo-online-gpt-oss-20b-v2-h1

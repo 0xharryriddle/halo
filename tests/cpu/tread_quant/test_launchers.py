@@ -1387,3 +1387,72 @@ def test_direct_modal_launch_is_also_guarded(offline_launcher):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+@pytest.mark.parametrize(
+    "gpu,attn,image,flavors,resource,compute",
+    [
+        ("h200", "eager", "halo:hopper-1.3.0", ["h200", "h200"], "H200", "0.30"),
+        (
+            "rtx-pro-6000",
+            "flash_attention_4",
+            "halo:blackwell-1.3.0",
+            ["rtx-pro-6000", "rtx-pro-6000"],
+            "RTX PRO 6000",
+            "0.30",
+        ),
+    ],
+)
+def test_hf_gpt_oss_runs_one_trainer_and_one_server_on_the_chosen_gpu(
+    gpu, attn, image, flavors, resource, compute, offline_launcher, monkeypatch, capsys
+):
+    """The v2 topology: one trainer GPU beside one vLLM server, priced per GPU type, the attention kernel patched into
+    the runtime config the trainer reads."""
+    payload = _pricing("hf-online-grpo")
+    payload["rates"][0]["resource"] = resource
+    price = offline_launcher.with_name("pricing.json")
+    price.write_text(json.dumps(payload))
+    submitted = []
+    monkeypatch.setattr(hf.subprocess, "run", lambda argv, **kwargs: submitted.append(argv))
+    monkeypatch.setattr(hf, "os", SimpleNamespace(environ=dict.fromkeys((hf.GIT_SECRET, *hf.SANDBOX_SECRETS), "x")))
+    args = [*_hf_args(offline_launcher, "gpt-oss"), "--gpu", gpu, "--attn-implementation", attn]
+    _run_launcher(
+        monkeypatch,
+        hf,
+        args,
+        "--trainer-gpus",
+        "1",
+        "--servers",
+        "1",
+        "--execute",
+        "--max-usd",
+        "0.35",
+        "--pricing",
+        str(price),
+    )
+    receipt = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert sum(map(Decimal, receipt["allocations_usd"].values())) == Decimal(compute)
+    assert [eval_matrix.option(argv, "--flavor") for argv in submitted] == flavors
+    trainer = submitted[-1]
+    assert image in trainer[trainer.index("--") - 1]
+    patch = json.loads(next(arg.split("=", 1)[1] for arg in trainer if arg.startswith("TREAD_RL_PATCH=")))
+    assert patch == {"attn_implementation": attn}
+
+
+def test_hf_refuses_fa4_for_gpt_oss_on_hopper_unless_overridden(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "environment_type": "tread_quant",
+                "environment_kwargs": {"sandbox_backend": "modal"},
+                "model_name_or_path": "/outputs/oss-base-bf16",
+                "attn_implementation": "flash_attention_4",
+            }
+        )
+    )
+    kwargs = {"root": tmp_path, "family": "gpt-oss", "origin": ORIGIN, "commit": PIN, "group": "g", "bucket": "org/b"}
+    with pytest.raises(ValueError, match="has no FlashAttention-4"):
+        hf.build_jobs(config, **kwargs)
+    jobs = hf.build_jobs(config, attn_implementation="eager", trainer_gpus=1, servers=1, **kwargs)
+    assert [job["alias"] for job in jobs] == ["vllm-1", "trainer"]

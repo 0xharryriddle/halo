@@ -86,7 +86,11 @@ def dense_checkpoint(tmp_path, qwen_tokenizer, monkeypatch):
     seen = []
 
     def snapshot(repo, **kw):
-        assert repo == BASE and kw == {"revision": REVISION, "local_files_only": True}
+        assert repo == BASE and kw == {
+            "revision": REVISION,
+            "local_files_only": True,
+            "ignore_patterns": ["original/*", "metal/*"],
+        }
         return str(base)
 
     def merge(*, adapter_dir, output_dir, streaming, trust_remote_code):
@@ -94,6 +98,8 @@ def dense_checkpoint(tmp_path, qwen_tokenizer, monkeypatch):
         seen.append(adapter_dir)
         _write_full(Path(output_dir), qwen_tokenizer)
 
+    # Offline mode is read once at import (HF_HUB_OFFLINE); the export refuses to run online.
+    monkeypatch.setattr(export_checkpoint, "is_offline_mode", lambda: True)
     monkeypatch.setattr(export_checkpoint, "snapshot_download", snapshot)
     monkeypatch.setattr(export_checkpoint, "merge_peft_adapter", merge)
     return base, checkpoint, seen
@@ -182,6 +188,7 @@ def test_oss_export_uses_halo_folded_weights_and_checks_local_warm_start(tmp_pat
     for name in ("trainer_state.json", "resume_adapter.json"):
         (checkpoint / name).write_text("{}")
     _write_adapter(checkpoint / "resume_adapter", oss, REVISION, peft_type="HALO_MIXED_LORA")
+    monkeypatch.setattr(export_checkpoint, "is_offline_mode", lambda: True)
     monkeypatch.setattr(export_checkpoint, "snapshot_download", lambda *args, **kwargs: str(base))
     monkeypatch.setattr(export_checkpoint, "merge_peft_adapter", lambda **kw: pytest.fail(str(kw)))
     warm = tmp_path / "warm"
@@ -435,7 +442,7 @@ def test_rollout_capture_and_offline_group_cli_are_train_only(tmp_path, capsys):
 
 
 def test_gpt_oss_fa4_config_cannot_launch_on_hf_hopper():
-    with pytest.raises(ValueError, match="H200/Hopper, not FlashAttention-4"):
+    with pytest.raises(ValueError, match="H200 \\(Hopper\\) has no FlashAttention-4"):
         hf_launch.build_jobs(
             REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-lora.yaml",
             family="gpt-oss",
@@ -503,6 +510,8 @@ def _runbook_commands():
                 argv = shlex.split(line.replace("$'<|im_start|>assistant\\n'", "'<|im_start|>assistant\\n'"))
                 while re.match(r"^[A-Z_][A-Z0-9_]*=", argv[0]):
                     argv.pop(0)
+                if argv[-1] == "&":  # a background job, e.g. the spend proxy beside the eval it caps
+                    argv.pop()
                 yield line, argv
 
 
@@ -588,6 +597,8 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                 numeric = {
                     "TEACHER_ITEMS": "2",
                     "TEACHER_USD": "1",
+                    "SCREEN_USD": "1",
+                    "OSS_OFFLINE_STEPS": "2",
                     "INPUT_PRICE": "2",
                     "OUTPUT_PRICE": "3",
                     "OSS_REPLAY_ROWS": "2",

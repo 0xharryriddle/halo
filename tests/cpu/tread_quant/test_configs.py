@@ -66,3 +66,27 @@ def test_a_config_sets_no_key_to_its_default_without_intent(config):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_the_v2_h1_online_config_parses_with_halos_gpt_oss_stability_knobs():
+    """H1 starts from the pinned BF16 base on Hopper (sink-carrying eager) with the knobs of Halo's gpt-oss recipe."""
+    config = REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1.yaml"
+    parsed = parser_for("grpo/environmental.py").parse_yaml_file(str(config))
+    knobs = {
+        "attn_implementation": "eager",
+        "reset_sinks": False,
+        "scale_rewards": "batch",
+        "scale_rewards_std_floor": 0.2,
+        "balance_token_mass": True,
+        "top_entropy_quantile": 1.0,
+        "routing_replay": "rollout",
+        "drop_degenerate_groups": True,
+        "loss_type": "dapo",
+        "beta": 0.0,
+        "max_turns": 8,
+        "rollout_max_tokens": 2560,
+        "rollout_max_episode_tokens": 9216,
+    }
+    assert {key: parsed_field(parsed, key) for key in knobs} == knobs
+    raw = _load_yaml(str(config))
+    assert raw["rewards"] == [{"source": "environment"}] and raw["model_name_or_path"] == "/outputs/oss-base-bf16"
