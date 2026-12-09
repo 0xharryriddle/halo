@@ -136,7 +136,7 @@ finetune:
 partner:
   used: "modal: SFT, export, scoring and the oracle's grading sandboxes; nebius: gpt-oss-120b teacher rows and two reference-ladder rows; openrouter: two frontier reference-ladder rows (90 eval-out traps, seed 0)." # which partner platforms you used, and for what
   url: "https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss"  # where to look at what you built, for example a demo
-  video: ""
+  video: "https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss/resolve/main/release.mp4"
 
 # ------------------------------------------------------------------------------------------------------------
 # 7. Which submission is judged, and the rest                                                   (every track)
