@@ -119,7 +119,12 @@ def client_argv(name: str, data: str, manifest: str, base_url: str, out: Path, *
 
 
 def run_client(endpoint: str, datasets: dict[str, tuple[str, str]], out: Path, *, startup_seconds: int = 1500) -> dict:
-    token = os.environ.get("OPENAI_API_KEY") or subprocess.check_output(["hf", "auth", "token"], text=True).strip()
+    token = (
+        os.environ.get("OPENAI_API_KEY")
+        or subprocess.check_output(["hf", "auth", "token"], text=True, stderr=subprocess.DEVNULL)
+        .strip()
+        .splitlines()[0]
+    )
     base = endpoint.rstrip("/")
     deadline = time.monotonic() + startup_seconds
     while True:
@@ -133,10 +138,13 @@ def run_client(endpoint: str, datasets: dict[str, tuple[str, str]], out: Path, *
             time.sleep(15)
     out.mkdir(parents=True, exist_ok=True)
     (out / "eval-contract.yaml").write_text(json.dumps(build_eval_contract("gpt-oss")))
-    env = {**os.environ, "OPENAI_API_KEY": token, EXTRA_BODY_VARIABLE: eval_extra_body("gpt-oss")}
+    # The checkout first: an editable install of another checkout must not supply halo (and its CLI flags).
+    root = str(Path(__file__).resolve().parents[2])
+    path = os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH"))))
+    env = {**os.environ, "PYTHONPATH": path, "OPENAI_API_KEY": token, EXTRA_BODY_VARIABLE: eval_extra_body("gpt-oss")}
     files = {}
     for name, (data, manifest) in datasets.items():
-        subprocess.run(client_argv(name, data, manifest, base + "/v1", out), env=env, check=True)
+        subprocess.run(client_argv(name, data, manifest, base + "/v1", out), env=env, cwd=root, check=True)
         files[name] = str(out / f"{name}.jsonl")
     report = summarize(files)
     (out / "headroom.json").write_text(json.dumps(report, indent=1))
