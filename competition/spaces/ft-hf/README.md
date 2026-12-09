@@ -17,7 +17,9 @@ license: apache-2.0
 
 Team lead: @0xharryriddle
 
-![Tread-Quant Qwen3-4B: no held-out final was run; development data only](hero.png)
+<video src="release.mp4" poster="hero.png" controls playsinline width="100%"></video>
+
+*Status cut, 20 s, no music; captions in `release.srt`.*
 
 **Diagnostic entry, no final evaluation (D-100).** We fine-tuned `Qwen/Qwen3-4B-Instruct-2507` with LoRA on 2408 rows: 790 first-party reference trajectories that an executable oracle accepted, 178 accepted teacher rows from `gpt-oss-120b`, and 1440 licensed replay rows. The track stopped at v4 because retention on `general:dev` was blocked; the sealed final split was never opened for it. On the leave-family-out development proxy every Qwen arm, the base included, passed 0 trap episodes (D-111). We submit it to document the recipe, the data and the negative result, not as a scored model.
 

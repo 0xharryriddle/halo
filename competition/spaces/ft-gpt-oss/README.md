@@ -17,7 +17,9 @@ license: apache-2.0
 
 Team lead: @0xharryriddle
 
-![Tread-Quant gpt-oss-20b: held-out trap passes, trained 3 seeds pooled against raw and prompted base](hero.png)
+<video src="release.mp4" poster="hero.png" controls playsinline width="100%"></video>
+
+*Release film, 75 s, no music; captions in `release.srt`. Every number on screen is read from the published receipts.*
 
 We fine-tuned `openai/gpt-oss-20b` with LoRA on 1602 rows: 790 first-party reference trajectories that an executable oracle accepted, 173 accepted teacher rows from `gpt-oss-120b`, and 639 licensed replay rows (replay rows are not oracle-verified). On the preregistered held-out cohort the trained model passed 9/270 trap episodes; the raw base passed 28/270 and the methodology-prompted base 25/270. The preregistered decision is `not_shown`. General-capability retention on `general:locked` is blocked.
 
