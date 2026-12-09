@@ -1,5 +1,7 @@
 ---
-license: apache-2.0   # {{PENDING:effective license of the combined bundle after the teacher-rights review}}
+license: other
+license_name: mixed
+license_link: LICENSES.md
 task_categories: [text-generation]
 tags: [tread-quant, halo-competition, agentic, tool-use, quant-research]
 ---
@@ -8,7 +10,7 @@ tags: [tread-quant, halo-competition, agentic, tool-use, quant-research]
 
 Training corpora for the two Tread-Quant fine-tunes: agent trajectories that write and run `solution.py` in a sandbox for synthetic market-data research tasks, oracle-verified, plus licensed replay. Built by `tread_quant/traces.py` (`build`, `bundle`); task generators in `tread_quant/generate.py` and `tread_quant/families/`.
 
-Hub repo: {{PENDING:HF dataset id; not uploaded; needs owner approval and the Nebius rights decision}}.
+Hub repo: [`0xharryriddle/tread-quant-data`](https://huggingface.co/datasets/0xharryriddle/tread-quant-data). Licenses per component are in `LICENSES.md`; the full Halo License is in `LICENSE-HALO.md`.
 
 ## Composition (counted from the bundle rows)
 
@@ -22,7 +24,7 @@ Sources: `oss-final/decontam/sft-gpt-oss-bundle-rows.jsonl` and the `sft-qwen3-v
 | Origin | License / terms |
 |---|---|
 | First-party references | Released with the repository (`LicenseRef-Halo`) |
-| Teacher rows (`openai/gpt-oss-120b` via Nebius Token Factory, oracle-accepted, scrubbed) | Nebius Token Factory Supplemental Terms: customer owns Output; no use to develop a competing service (D-051). Admission needs the rights review of D-093; publication is {{PENDING:owner decision}} |
+| Teacher rows (`openai/gpt-oss-120b` via Nebius Token Factory, oracle-accepted, scrubbed) | Nebius Token Factory Supplemental Terms: customer owns Output; no use to develop a competing service (D-051). Admission needed the rights review of D-093; published with the owner's confirmation that the Nebius terms allow it (D-114) |
 | `OpenAssistant/oasst1` @ `fdf72ae0` | Apache-2.0 |
 | `NousResearch/hermes-function-calling-v1` @ `dae3e1d2` | Apache-2.0 |
 

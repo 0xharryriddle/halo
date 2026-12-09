@@ -32,8 +32,6 @@ partner_tracks:
 - "modal"
 - "nebius"
 - "openrouter"
-
-# One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
 title: "Verifier-gated SFT of gpt-oss-20b: in-distribution gains, adverse held-out result"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
@@ -57,11 +55,11 @@ base_commit: "3a2f14edf675a35eb8330a781918df6909521524"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # T66: unmodified base_commit lacks the Tread scorer; no approved alternative command/ref yet.
+  command: 'bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker'  # Run for the base and the checkpoint with SEED 0, 1, 2 (RUNBOOK, offline one-model scoring).
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes:          # how long the command takes on that hardware
+  hardware: "H100"  # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes:          # not measured: the offline Docker form of run.command was not rehearsed (T66 open); the Modal route took 77 min for 3 seeds of the slowest final arm
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -172,7 +170,8 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
+agents:             # coding agents used
+- {name: "omp (oh-my-pi) coding agent", model: "anthropic/claude-opus-5-5 (orchestrator); anthropic/claude-sonnet-5-5 (subagents)"}
 notes: "Adverse held-out result reported first (D-103); overlap handling in D-102; ladder rows are secondary." # free form: anything else the judges should know
 limitations: "Held-out result adverse and retention blocked (general:locked tools and macro caps); final overlap check partial, 'excluding detected overlap' is not 'uncontaminated'; run.command withheld (T66)." # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
