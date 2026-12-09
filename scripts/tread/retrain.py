@@ -24,6 +24,9 @@ from scripts.tread.modal_app import TRAIN_SCRIPTS, build_spec  # noqa: E402
 from scripts.tread.score_model import build_environment  # noqa: E402
 from tread_quant.traces import TRACKS  # noqa: E402
 
+# CUDA toolchain locations the Halo images set for Triton kernel builds; paths and flags only, never credentials.
+TOOLCHAIN_ENV = frozenset({"CUDA_HOME", "LIBRARY_PATH", "CUDA_MODULE_LOADING"})
+
 
 def _modal_source(receipt: Path, digest: str | None) -> tuple[Path, dict, int]:
     job = json.loads(receipt.read_bytes())
@@ -196,6 +199,10 @@ def main(argv: list[str] | None = None) -> int:
         config.update(output_dir=str(out / "training"), report_to="none", push_to_hub=False)
         yaml.dump(config, recipe)
         env = build_environment(os.environ, out)
+        # The trainer compiles Triton kernels: keep the image's CUDA toolchain locations (no credentials among them).
+        env.update(
+            {key: value for key, value in os.environ.items() if key in TOOLCHAIN_ENV or key.startswith("TRITON_")}
+        )
         env.update(
             HOME=str(out / "home"),
             TMPDIR=str(out / "tmp"),
