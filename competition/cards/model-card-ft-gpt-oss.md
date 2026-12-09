@@ -28,7 +28,7 @@ Research use: studying what oracle-verified SFT does to backtest hygiene in a sm
 ## Training
 
 - Base: `openai/gpt-oss-20b` at the pinned revision above; Harmony chat template, reasoning on the analysis channel trained.
-- SFT only: LoRA r=32, α=64, LR 3e-05, 2 epochs (758 optimizer steps), `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`; LR, rank and α were read from that config and checked against the run's pinned recipe (sha256 `b6fc3139…`, the recipe locked in `evidence/candidate-lock.json`) and the run's `trainer_state.json` (peak LR, final epoch). Candidate: the final-epoch export (the folded checkpoint in this repository), adapter sha256 `f09f8c49…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
+- SFT only: LoRA r=32, α=64, LR 3e-05, 2 epochs (758 optimizer steps), `tread_quant/configs/release/sft-gpt-oss-20b-v3b.yaml` (the run's pinned recipe with the dataset path pointing at the published bundle; the build checks that nothing else differs); LR, rank and α were read from that recipe and checked against the run's pinned recipe (sha256 `b6fc3139…`, the recipe locked in `evidence/candidate-lock.json`) and the run's `trainer_state.json` (peak LR, final epoch). Candidate: the final-epoch export (the folded checkpoint in this repository), adapter sha256 `f09f8c49…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
 - Reward/gate: oracle pass/fail only. White Circle is not used (D-091).
 
 ### Training data
