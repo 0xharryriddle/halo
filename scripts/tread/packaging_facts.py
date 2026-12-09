@@ -69,6 +69,11 @@ def train_facts(key, config, pinned, state, sha=None):
         assert _sha(pinned) == sha, f"{pinned} is not the locked recipe"
     for field in ("learning_rate", "lora_r", "lora_alpha"):
         assert cfg[field] == run[field], f"{config} {field} differs from the pinned recipe"
+    if Path(config).parent.name == "release":
+        drop = {"dataset"}
+        assert {k: v for k, v in cfg.items() if k not in drop} == {k: v for k, v in run.items() if k not in drop}, (
+            f"{config} differs from the pinned recipe beyond the dataset path"
+        )
     peak = max(h["learning_rate"] for h in state["log_history"] if "learning_rate" in h)
     assert peak == run["learning_rate"] and state["epoch"] == run["num_train_epochs"]
     return {
@@ -242,7 +247,7 @@ def gpt_oss_facts(drive):
     facts["oss.lock.export"] = volume_path(lock["candidate"]["volume"], lock["candidate"]["export"])
     facts |= train_facts(
         "oss.train",
-        "sft-gpt-oss-20b-lora.yaml",
+        "release/sft-gpt-oss-20b-v3b.yaml",
         final / "lock-src/oss-sft-v3b-pinned.yaml",
         drive / "dash-src/oss-final/checkpoint-758/trainer_state.json",
         lock["recipe"]["sha256"],
@@ -311,7 +316,7 @@ def qwen_facts(drive):
     facts = {"qwen.verdict": decision["verdict"], "qwen.subject": volume_path("tread-runs", decision["subject"])}
     facts |= train_facts(
         "qwen.train",
-        "sft-qwen3-4b-lora.yaml",
+        "release/sft-qwen3-4b-v4.yaml",
         drive / "v5/lfo/ref/qwen-sft-v4-pinned.yaml",
         drive / "qwen-v4/sft-trainer_state.json",
     )

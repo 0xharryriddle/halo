@@ -27,7 +27,8 @@ Seed disclosure (D-112): each eval request used the run's constant sampling seed
 The manifest's training command is the SFT recipe; the candidate is the final-epoch export locked before the final (D-101). `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
 
 ```bash
-python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/sft-gpt-oss-20b-lora.yaml --out "${HALO_SCRATCH:?}/oss-retrain" --execute
+hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "sft/*" --local-dir data/tread_quant/hub
+python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/sft-gpt-oss-20b-v3b.yaml --out "${HALO_SCRATCH:?}/oss-retrain" --execute
 ```
 
 Scoring on the submitted checkout:

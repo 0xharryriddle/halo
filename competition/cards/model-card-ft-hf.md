@@ -22,7 +22,7 @@ Research use only. Do not use it to claim held-out research-integrity ability: i
 ## Training
 
 - Base: `Qwen/Qwen3-4B-Instruct-2507`; the checkpoint's own chat template; reasoning dropped from SFT targets.
-- SFT only: LoRA r=32, α=64, LR 3e-05, `tread_quant/configs/sft-qwen3-4b-lora.yaml`; candidate v4 (the folded checkpoint in this repository): 1 epoch (570 optimizer steps; the config file's default schedule is 2 epochs and the v4 run was pinned at 1), doubled plain and tool-abstention replay (D-100). LR, rank and α were read from the config and checked against the pinned v4 recipe (sha256 `07bf5a96…`) and the run's `trainer_state.json` (peak LR, epoch). No online GRPO ran for it.
+- SFT only: LoRA r=32, α=64, LR 3e-05, `tread_quant/configs/release/sft-qwen3-4b-v4.yaml` (the pinned v4 recipe with the dataset path pointing at the published bundle; the build checks that nothing else differs); candidate v4 (the folded checkpoint in this repository): 1 epoch (570 optimizer steps), doubled plain and tool-abstention replay (D-100). LR, rank and α were read from that recipe and checked against the pinned v4 recipe (sha256 `07bf5a96…`) and the run's `trainer_state.json` (peak LR, epoch). No online GRPO ran for it.
 - Reward/gate: oracle pass/fail only; White Circle is not used (D-091).
 
 ### Training data

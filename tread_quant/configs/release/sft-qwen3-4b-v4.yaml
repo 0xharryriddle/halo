@@ -1,0 +1,57 @@
+# Tread-Quant SFT: Qwen3-4B-Instruct-2507, LoRA (r=32 on every linear), on verified traces.
+# Data: `python -m tread_quant.traces build` (verified train episodes only), then `python -m tread_quant.traces bundle
+#   --rows traces/sft.jsonl <replay rows> --tokenizer <local Qwen tokenizer> --drop-reasoning
+#   --out data/tread_quant/sft-qwen3`. --drop-reasoning removes Harmony analysis and keeps visible tool commentary.
+# Render: the checkpoint's own template, which vLLM serves by default. `python -m tread_quant.traces render-check
+#   --model Qwen/Qwen3-4B-Instruct-2507 --marker "<|im_start|>assistant\n"` must report no problem: every call and the
+#   final answer train, and no prompt or tool output does.
+# Untested on a GPU. Launch: python scripts/training/sft.py tread_quant/configs/sft-qwen3-4b-lora.yaml
+
+# --- Model ---
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+model_revision: cdbee75f17c01a7cc42f958dc650907174af0554
+
+# --- Dataset ---
+dataset:
+- data/tread_quant/hub/sft/qwen-v4
+conversation_field: messages
+tools_field: tools
+assistant_message_template: "<|im_start|>assistant\n"
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+- gate_proj
+- up_proj
+- down_proj
+
+# --- Sequence length and packing ---
+# Unpacked (D-090): the packed fit made 11 optimizer steps of ~128k tokens and degenerated into tool-call loops.
+max_length: 16384
+packing: false
+
+# --- Training schedule ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4
+num_train_epochs: 1.0  # one save per epoch; the dev warm-start panel picks the epoch
+seed: 42
+learning_rate: 3.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 0.1
+
+# --- Output ---
+output_dir: checkpoints/tread-quant-sft-qwen3-4b-lora
+eval_strategy: steps
+eval_steps: 50
+save_strategy: epoch
+save_total_limit: 2
+save_only_model: true
+logging_steps: 1
+report_to: none

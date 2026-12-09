@@ -73,4 +73,12 @@ def test_train_facts_come_from_the_config_and_reject_a_run_that_differs(tmp_path
     pinned.write_text(config.read_text().replace("3.0e-05", "1.0e-04").replace("2.0", "1.0"))
     with pytest.raises(AssertionError):
         train_facts("q", config, pinned, state)
+    release = tmp_path / "release" / "recipe.yaml"
+    release.parent.mkdir()
+    pinned.write_text(config.read_text().replace("2.0", "1.0") + "dataset:\n- /outputs/data/x\n")
+    release.write_text(config.read_text().replace("2.0", "1.0") + "dataset:\n- data/tread_quant/hub/x\n")
+    assert train_facts("q", release, pinned, state)["q.epochs"] == "1"
+    release.write_text(config.read_text() + "dataset:\n- data/tread_quant/hub/x\n")  # 2 epochs: not the pinned run
+    with pytest.raises(AssertionError, match="beyond the dataset path"):
+        train_facts("q", release, pinned, state)
     assert volume_path("tread-runs", "/outputs/x/model") == "Modal volume `tread-runs`: /x/model"
