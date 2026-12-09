@@ -11,6 +11,8 @@ Supervised fine-tune of `openai/gpt-oss-20b` (revision `{{fact:oss.lock.base_rev
 
 **Headline: the preregistered held-out claim was not shown, and the result is adverse.** On the eval-out trap cohort (`{{fact:oss.primary.items}}` items × {{fact:oss.seeds}} seeds) the trained model passed {{fact:oss.primary.trained}} episodes ({{fact:oss.primary.trained.pct}}), the raw base {{fact:oss.primary.raw}} ({{fact:oss.primary.raw.pct}}) and the prompted base {{fact:oss.primary.prompted}} ({{fact:oss.primary.prompted.pct}}). Trained − raw: {{fact:oss.primary.vs_raw}} ({{fact:oss.primary.vs_raw.wl}}, trained vs raw, over item-seed pairs); trained − prompted: {{fact:oss.primary.vs_prompted}}. Decision: `{{fact:oss.decision}}`.
 
+**Seed disclosure (D-112).** Each eval request used the run's constant sampling seed for every item and turn (`eval_matrix.py` `eval_extra_body`); within a seed, first assistant turns are identical across items of a family, so items are not independent samples and the paired interval understates seed uncertainty. Per seed, eval-out trap passes were trained {{fact:oss.seed.trained}} vs raw {{fact:oss.seed.raw}} and prompted {{fact:oss.seed.prompted}} (of {{fact:oss.primary.items}}). See D-112.
+
 Hub repo: {{PENDING:HF repo id, created and made public only with owner approval}}. Hub upload is not done.
 
 ## Intended use and non-use
@@ -20,7 +22,7 @@ Research use: studying what oracle-verified SFT does to backtest hygiene in a sm
 ## Training
 
 - Base: `openai/gpt-oss-20b` at the pinned revision above; Harmony chat template, reasoning on the analysis channel trained.
-- SFT only: LoRA r=32, α=64, LR 1e-4, `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`. Candidate: the epoch-2 export `{{fact:oss.lock.export}}`, adapter sha256 `{{fact:oss.lock.adapter_sha}}…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
+- SFT only: LoRA r={{fact:oss.train.rank}}, α={{fact:oss.train.alpha}}, LR {{fact:oss.train.lr}}, {{fact:oss.train.epochs}} epochs ({{fact:oss.train.steps}} optimizer steps), `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`; LR, rank and α were read from that config and checked against the run's pinned recipe (sha256 `{{fact:oss.train.pinned_sha}}…`, the recipe locked in `oss-final/candidate-lock.json`) and the run's `trainer_state.json` (peak LR, final epoch). Candidate: the final-epoch export ({{fact:oss.lock.export}}), adapter sha256 `{{fact:oss.lock.adapter_sha}}…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
 - Reward/gate: oracle pass/fail only. White Circle is not used (D-091).
 
 ### Training data
@@ -77,7 +79,7 @@ Tools {{fact:oss.general.tools}}, macro {{fact:oss.general.macro}}; breached cap
 {{LADDER:anthropic/claude-sonnet-5.5}}
 {{LADDER:openai/gpt-6.2-sol}}
 
-Secondary external reference, descriptive only, not used for selection, one sampling seed; hosted endpoints use their own chat templates and tool-call parsing, so rows are not a controlled comparison. Source: `~/.cache/tq-ops/drive/ladder/summary.json`.
+Secondary external reference, descriptive only, not used for selection. Hosted rows are seed 0 only; for our arms the {{fact:oss.seeds}}-seed pooled row is the primary basis and the seed 0 row is shown next to it so that seed 0 never stands alone. Hosted endpoints use their own chat templates and tool-call parsing, so rows are not a controlled comparison. Source: the ladder summary (`summary.json`, sha256 `{{fact:ladder.sha}}…`).
 
 ## Limitations
 

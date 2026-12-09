@@ -11,6 +11,7 @@ Nothing here is typed in by hand: every value comes from a file under `--drive` 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import re
@@ -24,6 +25,7 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString as Q
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVE = Path.home() / ".cache/tq-ops/drive"
+RECEIPTS = Path.home() / ".cache/tq-ops/receipts"
 QWEN_BUNDLE = Path.home() / ".cache/tq-data/5efd2c48/sft-qwen3-v4"
 FAMILIES = ("purged-cross-validation", "corporate-actions", "timestamp-alignment")
 ARMS = {"raw": "raw-base", "prompted": "prompted-base", "trained": "trained"}
@@ -41,6 +43,42 @@ _PLACEHOLDER = re.compile(r"\{\{(fact|LADDER|PENDING):([^{}]+)\}\}")
 
 def _read(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def usd(value):
+    return f"${float(value):.2f}"
+
+
+def volume_path(volume, path):
+    """A Modal volume path without the container's `/outputs` mount point, named by its volume."""
+    return f"Modal volume `{volume}`: {path.removeprefix('/outputs')}"
+
+
+def train_facts(key, config, pinned, state, sha=None):
+    """LR, rank and alpha come from the track's config; the run's pinned recipe and trainer_state must agree with it."""
+    safe = YAML(typ="safe")
+    cfg = safe.load((ROOT / "tread_quant/configs" / config).read_text(encoding="utf-8"))
+    run = safe.load(Path(pinned).read_text(encoding="utf-8"))
+    state = _read(state)
+    if sha:
+        assert _sha(pinned) == sha, f"{pinned} is not the locked recipe"
+    for field in ("learning_rate", "lora_r", "lora_alpha"):
+        assert cfg[field] == run[field], f"{config} {field} differs from the pinned recipe"
+    peak = max(h["learning_rate"] for h in state["log_history"] if "learning_rate" in h)
+    assert peak == run["learning_rate"] and state["epoch"] == run["num_train_epochs"]
+    return {
+        f"{key}.lr": f"{cfg['learning_rate']:g}",
+        f"{key}.rank": str(cfg["lora_r"]),
+        f"{key}.alpha": str(cfg["lora_alpha"]),
+        f"{key}.epochs": f"{run['num_train_epochs']:g}",
+        f"{key}.config_epochs": f"{cfg['num_train_epochs']:g}",
+        f"{key}.steps": str(state["global_step"]),
+        f"{key}.pinned_sha": _sha(pinned)[:8],
+    }
 
 
 def pp(value):
@@ -152,7 +190,20 @@ def gpt_oss_facts(drive):
             facts[f"oss.funnel.{short}.{field}"] = str(cell[field])
         facts[f"oss.funnel.{short}.read_mean"] = f"{cell['read_or_list_calls_mean']:.2f}"
     lock = _read(final / "candidate-lock.json")
-    facts["oss.lock.export"] = lock["candidate"]["export"]
+    facts["oss.lock.export"] = volume_path(lock["candidate"]["volume"], lock["candidate"]["export"])
+    facts |= train_facts(
+        "oss.train",
+        "sft-gpt-oss-20b-lora.yaml",
+        final / "lock-src/oss-sft-v3b-pinned.yaml",
+        drive / "dash-src/oss-final/checkpoint-758/trainer_state.json",
+        lock["recipe"]["sha256"],
+    )
+    assert facts["oss.train.steps"] == str(lock["recipe"]["checkpoint_steps"]["count"])
+    seeds = _read(final / "seed-check.json")["arms"]
+    for short, name in ARMS.items():
+        facts[f"oss.seed.{short}"] = "/".join(
+            str(seeds[name][s]["eval_out_trap_pass_of_90"]) for s in sorted(seeds[name])
+        )
     facts["oss.lock.adapter_sha"] = lock["candidate"]["adapter_sha256"][:16]
     facts["oss.lock.base_revision"] = lock["candidate"]["base_revision"]
     decontam = _read(final / "decontam-report.json")
@@ -168,7 +219,13 @@ def gpt_oss_facts(drive):
 
 def qwen_facts(drive):
     decision = _read(drive / "qwen-v4/phase3-decision.json")
-    facts = {"qwen.verdict": decision["verdict"], "qwen.subject": decision["subject"]}
+    facts = {"qwen.verdict": decision["verdict"], "qwen.subject": volume_path("tread-runs", decision["subject"])}
+    facts |= train_facts(
+        "qwen.train",
+        "sft-qwen3-4b-lora.yaml",
+        drive / "v5/lfo/ref/qwen-sft-v4-pinned.yaml",
+        drive / "qwen-v4/sft-trainer_state.json",
+    )
     counts = decision["warm_start_dev_seed_pass_counts"]
     facts["qwen.dev.trained"] = counts["trained_v4"].split(" ")[0]
     facts["qwen.dev.raw"] = counts["raw_base_v3"].split(" ")[0]
@@ -181,6 +238,39 @@ def qwen_facts(drive):
     facts["qwen.general.n_critical"] = str(len(decision["retention"]["candidate_critical_failures"]))
     facts |= _composition(_arrow_rows(QWEN_BUNDLE), "qwen.bundle")
     facts["qwen.evidence_gap"] = decision["evidence_gap"].split(". ")[0].rstrip(".")
+    return facts
+
+
+def spend_facts(drive, ladder_path):
+    """Platform spend from the receipts: Modal per-app billing, the final matrix's per-app spend and the ladder summary."""
+    ladder = _read(ladder_path)
+    facts = {"ladder.sha": _sha(ladder_path)[:8]}
+    rows = [line.split("\t") for line in (RECEIPTS / "billing-by-app-2026-12-07.tsv").read_text().splitlines()]
+    rows = [r for r in rows if len(r) == 4 and r[3].replace(".", "", 1).isdigit()]
+    cost = {}
+    for _, name, _, value in rows:
+        cost[name] = cost.get(name, 0) + float(value)
+    facts["modal.bill.total"] = usd(sum(cost.values()))
+    facts["modal.bill.apps"] = str(len(rows))
+    facts["modal.bill.through"] = max(r[2] for r in rows)
+    named = {"eval": "tread-eval", "sandbox": "halo-sandbox", "replay": "tread-replay", "sft": "tread-sft"}
+    for short, name in named.items():
+        facts[f"modal.bill.{short}"] = usd(cost[name])
+    facts["modal.bill.rest"] = usd(sum(v for k, v in cost.items() if k not in named.values()))
+    final = {
+        line.split()[0]: line.split()[-1] for line in (drive / "oss-final/spend-by-app.txt").read_text().splitlines()
+    }
+    facts["modal.final.total"] = usd(final["total"])
+    facts["modal.final.metered"] = usd(final["metered"])
+    facts["modal.ladder.delta"] = usd(sum(float(r["metered_delta_usd"]) for r in ladder["modal"]))
+    proxy = {m["model"]: m["spend"]["est_usd_proxy"] for m in ladder["models"].values()}
+    facts["nebius.ladder.gpt_oss_120b"] = usd(proxy["openai/gpt-oss-120b"])
+    facts["nebius.ladder.deepseek"] = usd(proxy["deepseek-ai/DeepSeek-V4.1-Flash-1017"])
+    facts["or.proxy.sol"] = usd(proxy["openai/gpt-6.2-sol"])
+    facts["or.proxy.sonnet"] = usd(proxy["anthropic/claude-sonnet-5.5"])
+    total, before = ladder["openrouter_key_usage_total_usd"], ladder["openrouter_key_usage_before_final_rows_usd"]
+    facts["or.key.total"], facts["or.key.before"] = f"${total:.3f}", f"${before:.3f}"
+    facts["or.key.delta"] = usd(total - before)
     return facts
 
 
@@ -209,7 +299,14 @@ def submission_draft(track, facts):
     )
     yaml.width = 4096
     doc = yaml.load(_yaml_base(track))
-    doc["partner_tracks"] = [Q("modal"), Q("nebius")]
+    oss = track == "ft-gpt-oss"
+    doc["partner_tracks"] = [Q(p) for p in ("modal", "nebius", "openrouter")] if oss else [Q("modal"), Q("nebius")]
+    doc["partner"]["used"] = (
+        "modal: SFT, export, scoring and the oracle's grading sandboxes; nebius: gpt-oss-120b teacher rows and two reference-ladder rows; "
+        "openrouter: two frontier reference-ladder rows (90 eval-out traps, seed 0)."
+        if oss
+        else "modal: SFT, export, development scoring and the oracle's grading sandboxes; nebius: gpt-oss-120b teacher rows."
+    )
     doc["extra"]["model"] = Q("openai/gpt-oss-20b" if track == "ft-gpt-oss" else "Qwen/Qwen3-4B-Instruct-2507")
     doc["finetune"]["generated_with"] = [Q("nebius: openai/gpt-oss-120b")]
     doc["limitations"] = (
@@ -286,7 +383,14 @@ def render(text, facts, ladder=None):
             return facts[key]
         if kind == "LADDER" and ladder:
             if key.startswith("arm:") and key[4:] in ladder["final_arms"]:
-                return ladder_row(f"{key[4:]} (our final arm, seed 0)", ladder["final_arms"][key[4:]]["seed0"])
+                arm = ladder["final_arms"][key[4:]]
+                return "\n".join(
+                    ladder_row(f"{key[4:]} (our final arm, {label})", arm[basis])
+                    for label, basis in (
+                        ("3 seeds pooled; primary basis", "seeds012_pooled_episodes"),
+                        ("seed 0", "seed0"),
+                    )
+                )
             row = next((m for m in ladder["models"].values() if m["model"] == key), None)
             if row:
                 scored = (row["cohorts"].get("pooled_all") or {}).get("n", 0)
@@ -306,6 +410,8 @@ def main():
     parser.add_argument("--facts", action="store_true", help="print the fact table and exit")
     args = parser.parse_args()
     facts = load_facts(args.drive)
+    if args.ladder:
+        facts |= spend_facts(args.drive, args.ladder)
     if args.facts:
         print(json.dumps(facts, indent=1, ensure_ascii=False))  # noqa: T201
         return

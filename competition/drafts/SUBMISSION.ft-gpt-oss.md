@@ -8,7 +8,7 @@
 - Model: openai/gpt-oss-20b
 - Category (optimization tracks): not applicable
 - Reference row (optimization tracks): not applicable
-- Best-use tracks: modal, nebius ({{PENDING:openrouter only if its credits are used by the ladder rows and disclosed; white-circle is not declared, D-091}})
+- Best-use tracks: modal, nebius, openrouter (approved in D-104; white-circle is not declared, D-091)
 - Team lead: @0xharryriddle
 - Branch of the public fork that holds the final code: work
 
@@ -20,9 +20,11 @@ Tread-Quant post-trains on research-code trajectories checked by a confined exec
 
 The preregistered superiority claim is **not shown**: on the eval-out trap cohort the trained model passed 9/270 (3.3%) against 28/270 (10.4%) for the raw base and 25/270 (9.3%) for the prompted base (trained − raw −7.04 pp [−11.11, −2.96]). On the seven trained families the model improved (352/378 vs 85/378 over all items; 325/348 excluding detected overlap), which is in-distribution, not generalisation. General retention on `general:locked` is blocked (tools −18.75 pp [−31.25, −8.33], macro −3.65 pp [−7.29, 0.00]). Source: `primary_analysis.json` of the final matrix and decisions D-100 to D-103.
 
+Seed disclosure (D-112): each eval request used the run's constant sampling seed for every item and turn (`eval_matrix.py` `eval_extra_body`); within a seed, first assistant turns are identical across items of a family, so items are not independent samples and the paired interval understates seed uncertainty. Per seed, eval-out trap passes were trained 9/0/0 vs raw 9/5/14 and prompted 7/6/12 (of 90). See D-112.
+
 ## How to reproduce
 
-The manifest's training command is the SFT recipe; the candidate is the epoch-2 export locked before the final (D-101). `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
+The manifest's training command is the SFT recipe; the candidate is the final-epoch export locked before the final (D-101). `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
 
 ```bash
 python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/sft-gpt-oss-20b-lora.yaml --out "${HALO_SCRATCH:?}/oss-retrain" --execute

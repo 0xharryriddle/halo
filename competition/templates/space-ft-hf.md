@@ -32,7 +32,10 @@ Commands in `competition/SUBMISSION.md`. {{PENDING:public repository link}}
 Base model; `oasst1` and `hermes-function-calling-v1` (Apache-2.0); Nebius-hosted `gpt-oss-120b` teacher rows (Nebius terms).
 
 ## Platforms used
-{{PENDING:what ran where, how much and why, from the spend ledgers}}
+Only platforms declared in `partner_tracks` (`modal`, `nebius`) are counted. White Circle is not used (D-091). OpenRouter was not used for this track.
+
+- **Modal** (what ran: SFT, export, development scoring and the confined oracle's grading sandboxes; why: GPU jobs and the sandbox-based oracle run there). The workspace's per-app billing report covers both tracks and is not split by track (apps from the first receipt through the {{fact:modal.bill.through}} UTC hour): {{fact:modal.bill.total}} across {{fact:modal.bill.apps}} apps: evaluation {{fact:modal.bill.eval}}, grading sandboxes {{fact:modal.bill.sandbox}}, replay {{fact:modal.bill.replay}}, SFT {{fact:modal.bill.sft}}, everything else {{fact:modal.bill.rest}}.
+- **Nebius Token Factory** (what ran: the `openai/gpt-oss-120b` teacher whose accepted rows, {{fact:qwen.bundle.teacher}} in the Qwen bundle, are in the SFT data (D-093); why: an open teacher for verified trajectories). Teacher-collection spend: not itemised; the owner-reported Token Factory balance on 2026-12-09 was $81.47 remaining of the base $100 Token Factory grant (whether the conditional $25 was added is not recorded), covering teacher collection and the ladder rows together.
 
 ## Limitations
 No final evaluation; retention blocked; dev gains are not generalisation evidence.
