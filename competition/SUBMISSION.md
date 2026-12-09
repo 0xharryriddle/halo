@@ -1,50 +1,41 @@
 # Submission
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
+**Diagnostic entry, no final evaluation (D-100).** This track stopped at v4 before a final run; on the leave-family-out development panel every Qwen arm, the base included, scored 0 of 84 trap episodes (D-111). It is submitted to document the recipe, the data and the negative result, not as a scored model.
+
+<!-- DRAFT in competition/drafts/. Goes on the ft-hf branch. One page at most. -->
 
 ## Track
 
 - Track: ft-hf
 - Model: Qwen/Qwen3-4B-Instruct-2507
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
+- Category (optimization tracks): not applicable
+- Reference row (optimization tracks): not applicable
+- Best-use tracks: modal, nebius (white-circle is not declared, D-091)
 - Team lead: @0xharryriddle
 - Branch of the public fork that holds the final code: ft-hf
 
 ## What changed and why
 
-Tread-Quant trains on research-code trajectories checked against a local executable grader. `tread_quant/generate.py` builds the research tasks; `tread_quant/traces.py` filters the trajectories and bundles the supervised corpus with replay data.
+Same task set, oracle and SFT pipeline as the gpt-oss track, applied to Qwen3-4B-Instruct-2507 with LoRA SFT on oracle-verified trajectories plus licensed replay.
 
 ## Result
 
-No training result or selected checkpoint is recorded.
+**No final evaluation was run for this track (D-100).** No held-out claim is made. Development only: warm-start dev panel trained 96/96 vs raw 0/96 and prompted 0/96; general-capability retention on `general:dev` was blocked (macro −13.54 pp [−21.88, −5.21], tools −16.67 pp [−33.33, −4.17]). Source: `qwen-v4/phase3-decision.json` (local, not the binding gate output).
 
 ## How to reproduce
-
-The manifest's training command is prepared for the supervised warm start, not a claim that it won. Stage its frozen corpus and pinned base in the Halo training image. `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
 
 ```bash
 python -m scripts.tread.retrain --track ft-hf --recipe tread_quant/configs/sft-qwen3-4b-lora.yaml --out "${HALO_SCRATCH:?}/qwen-retrain" --execute
 ```
 
-On the submitted checkout, set `MODEL` to the staged official base or selected standalone model, `FINAL_DATA` to the frozen final bundle, `SEED` to the sampling seed and `SCORE_OUT` to a new scratch directory. Stage the engine and evaluator images before disconnecting.
-
-```bash
-bash scripts/tread/score_model.sh --track ft-hf --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
-```
-
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+Halo, `OpenAssistant/oasst1` and `NousResearch/hermes-function-calling-v1` (Apache-2.0), hosted `openai/gpt-oss-120b` teacher outputs via Nebius Token Factory (Nebius terms).
 
 ## Limits
 
-`run.command` is withheld: the unmodified base commit has neither this scoring script nor the Tread environment. Scoring both models from submitted code does not establish that the same command runs on both code refs. No organizer-approved alternative or clean-node rehearsal is recorded.
+No final evaluation; retention blocked; dev data only; same T66 `run.command` limit as the other track.
 
 ## Acknowledgment
-
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
 - Rules read and accepted by: @0xharryriddle, 2026-12-02

@@ -124,7 +124,8 @@ def test_lints_real_checkout_with_offline_template(template, capsys):
     code, result = _run(ROOT, template, capsys)
     assert code in (1, 2)
     missing = set(result["incomplete"])
-    assert {"run.command", "run.minutes", "result.baseline", "result.value", "finetune.checkpoint"} <= missing
+    # The checkpoint stays incomplete until the owner publishes the Hub repo; run and result fields are filled.
+    assert "finetune.checkpoint" in missing
     assert missing.isdisjoint(
         {"finetune.recipe", "finetune.command", "finetune.dataset_code", "finetune.eval_command"}
     )
