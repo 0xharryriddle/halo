@@ -363,7 +363,10 @@ def build_jobs(
         **({"TREAD_RL_PATCH": json.dumps(patch, separators=(",", ":"))} if patch else {}),
         "DIST_NCCL_TIMEOUT_MINUTES": "60",
         "HF_HOME": "/outputs/hf",
-        "HF_DATASETS_CACHE": "/outputs/hf/datasets",
+        # Local disk, not the bucket mount: worker processes write and mmap the cache files there. Few workers: with
+        # 17, a worker died in the prompt filter on an H200 node (v2 P1A, Dec 9).
+        "HF_DATASETS_CACHE": "/tmp/hf-datasets",
+        "HALO_DATASET_NUM_PROC": "4",
         "HALO_DATA_ROOT": "/outputs",
         "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
         "PYTHONDONTWRITEBYTECODE": "1",
