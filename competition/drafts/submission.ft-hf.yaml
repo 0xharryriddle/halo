@@ -104,8 +104,8 @@ optimization:
 finetune:
   checkpoint: "https://huggingface.co/0xharryriddle/tread-quant-qwen3-4b-sft-v4"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: "tread_quant/configs/sft-qwen3-4b-lora.yaml"  # Prepared warm start; update with the selected fit before release.
-  command: 'python -m scripts.tread.retrain --track ft-hf --recipe tread_quant/configs/sft-qwen3-4b-lora.yaml --out "${HALO_SCRATCH:?}/qwen-retrain" --execute'
+  recipe: "tread_quant/configs/release/sft-qwen3-4b-v4.yaml"  # The v4 candidate's pinned recipe (1 epoch); data from the dataset repo sft/qwen-v4.
+  command: 'python -m scripts.tread.retrain --track ft-hf --recipe tread_quant/configs/release/sft-qwen3-4b-v4.yaml --out "${HALO_SCRATCH:?}/qwen-retrain" --execute'
   dataset: "https://huggingface.co/datasets/0xharryriddle/tread-quant-data"  # sft/qwen-v4; where your FULL training dataset is, on HuggingFace
   dataset_code: "tread_quant/traces.py"  # Builds and bundles the supervised training corpus.
   generated_with:       # models that generated the data, each as "<service>: <model>"
