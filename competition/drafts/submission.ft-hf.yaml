@@ -123,7 +123,7 @@ finetune:
 partner:
   used: "modal: SFT, export, development scoring and the oracle's grading sandboxes; nebius: gpt-oss-120b teacher rows." # which partner platforms you used, and for what
   url: "https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-hf"  # where to look at what you built, for example a demo
-  video: ""
+  video: "https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-hf/resolve/main/release.mp4"
 
 # ------------------------------------------------------------------------------------------------------------
 # 7. Which submission is judged, and the rest                                                   (every track)
