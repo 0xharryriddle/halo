@@ -20,8 +20,11 @@ from collections import defaultdict
 from pathlib import Path
 
 from scripts.tread.eval_matrix import (
+    _PROMPTED_EVAL,
     EVAL_SCRIPT,
     EXTRA_BODY_VARIABLE,
+    METHODOLOGY_FILE,
+    METHODOLOGY_SHA256,
     SERVED_MODEL,
     build_eval_contract,
     build_vllm_command,
@@ -130,11 +133,22 @@ def general_argv(panel: str, base_url: str, out: Path, *, max_workers: int = 32)
 
 
 def client_argv(
-    name: str, data: str, manifest: str, base_url: str, out: Path, *, samples: int = SAMPLES, max_workers: int = 32
+    name: str,
+    data: str,
+    manifest: str,
+    base_url: str,
+    out: Path,
+    *,
+    samples: int = SAMPLES,
+    prompted: bool = False,
+    max_workers: int = 32,
 ) -> list:
+    """``prompted`` appends the frozen methodology prompt to the system prompt, as the matrix's prompted-base arm."""
     kwargs = eval_env_kwargs("gpt-oss", Path(manifest), "modal")
+    wrapper = ["-c", _PROMPTED_EVAL, str(METHODOLOGY_FILE), METHODOLOGY_SHA256] if prompted else []
     return [
         sys.executable,
+        *wrapper,
         EVAL_SCRIPT,
         *("--env_type", "tread_quant", "--dataset", data, "--split", name.split("-")[0]),
         *("--id_field", "item_id", "--context_fields", "item_id", "--env_kwargs", json.dumps(kwargs)),
@@ -151,6 +165,7 @@ def run_client(
     out: Path,
     *,
     samples: dict[str, int] | None = None,
+    prompted: set[str] = frozenset(),
     general: list[str] = (),
     startup_seconds: int = 1500,
 ) -> dict:
@@ -181,7 +196,8 @@ def run_client(
     for panel in general:
         subprocess.run(general_argv(panel, base + "/v1", out), env=env, cwd=root, check=True)
     for name, (data, manifest) in datasets.items():
-        argv = client_argv(name, data, manifest, base + "/v1", out, samples=(samples or {}).get(name, SAMPLES))
+        n = (samples or {}).get(name, SAMPLES)
+        argv = client_argv(name, data, manifest, base + "/v1", out, samples=n, prompted=name in prompted)
         subprocess.run(argv, env=env, cwd=root, check=True)
         files[name] = str(out / f"{name}.jsonl")
     report = summarize(files)
@@ -234,12 +250,18 @@ def main() -> None:
     client.add_argument("--dataset", action="append", required=True, metavar="NAME=DATA:MANIFEST")
     client.add_argument("--out", type=Path, required=True)
     client.add_argument("--samples", action="append", default=[], metavar="NAME=N", help="Samples for one dataset")
+    client.add_argument("--prompted", action="append", default=[], metavar="NAME", help="Prompted-base arm")
     client.add_argument("--general", action="append", default=[], choices=("dev",), help="Also run a general panel")
     args = parser.parse_args()
     if args.mode == "client":
         samples = {name: int(n) for name, _, n in (entry.partition("=") for entry in args.samples)}
         report = run_client(
-            args.endpoint, _datasets(parser, args.dataset), args.out, samples=samples, general=args.general
+            args.endpoint,
+            _datasets(parser, args.dataset),
+            args.out,
+            samples=samples,
+            prompted=set(args.prompted),
+            general=args.general,
         )
         print(json.dumps(report, indent=1))
         return

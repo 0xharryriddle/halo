@@ -5,7 +5,7 @@ import os
 import subprocess
 
 from scripts.tread import launch_hf_headroom as probe
-from scripts.tread.eval_matrix import option
+from scripts.tread.eval_matrix import METHODOLOGY_SHA256, option
 from scripts.tread.launch_hf_online_grpo import _CHECKOUT, git_secrets
 
 PIN = "a" * 40
@@ -69,3 +69,10 @@ def test_bundle_origin_checks_out_the_pin_without_a_git_credential(tmp_path):
     env = {k: v for k, v in os.environ.items() if k != "TREAD_GIT_TOKEN"}
     out = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True).stdout
     assert out.strip() == sha
+
+
+def test_prompted_arm_runs_eval_env_under_the_frozen_methodology_wrapper(tmp_path):
+    argv = probe.client_argv("dev-warm", "d", "m", "u", tmp_path, samples=3, prompted=True)
+    assert argv[1] == "-c" and argv[3:5] == ["tread_quant/prompts/methodology.txt", METHODOLOGY_SHA256]
+    assert argv[5].endswith("eval_env.py") and option(argv, "--num_samples") == "3"
+    assert probe.client_argv("dev-warm", "d", "m", "u", tmp_path)[1].endswith("eval_env.py")
