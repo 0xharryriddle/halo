@@ -28,11 +28,11 @@ from scripts.tread.eval_matrix import (
 )
 from scripts.tread.launch_hf_online_grpo import (
     _CHECKOUT,
-    GIT_SECRET,
     GPUS,
     ROLLOUT_IMAGE,
     SANDBOX_SECRETS,
     _billed_seconds,
+    git_secrets,
 )
 from scripts.tread.launch_spend import (
     Allocation,
@@ -170,7 +170,7 @@ def build_jobs(
 
     net = {"NCCL_IB_DISABLE": "1", "HF_HOME": "/tmp/hf"}
     return [
-        job("vllm-1", GPUS[gpu][0], ROLLOUT_IMAGE, server_timeout, checkout + server, net, (GIT_SECRET,)),
+        job("vllm-1", GPUS[gpu][0], ROLLOUT_IMAGE, server_timeout, checkout + server, net, git_secrets(origin)),
         job(
             "client",
             CLIENT_FLAVOR,
@@ -178,7 +178,7 @@ def build_jobs(
             client_timeout,
             checkout + client,
             {"TREAD_HEADROOM_SPEC": json.dumps(spec, separators=(",", ":")), "PYTHONDONTWRITEBYTECODE": "1"},
-            (GIT_SECRET, *SANDBOX_SECRETS),
+            (*git_secrets(origin), *SANDBOX_SECRETS),
         ),
     ]
 

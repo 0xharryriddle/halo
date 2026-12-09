@@ -49,6 +49,14 @@ GPUS = {
 HOPPER_ATTN = ("eager", "flex_attention")
 PORT = 8000
 GIT_SECRET = "TREAD_GIT_TOKEN"
+# A git bundle of the pinned commit in the job's bucket replaces the GitHub fetch, so no git credential enters the job.
+BUNDLE_ORIGIN = re.compile(r"/outputs/src/[0-9a-f]{40}\.bundle")
+
+
+def git_secrets(origin: str) -> tuple[str, ...]:
+    return () if BUNDLE_ORIGIN.fullmatch(origin) else (GIT_SECRET,)
+
+
 SANDBOX_SECRETS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 HARMONY_TEMPLATE = "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
 WHITECIRCLE_SECRET = "WHITECIRCLE_API_KEY"
@@ -59,7 +67,7 @@ set +x
 set -euo pipefail
 unset GIT_TRACE GIT_TRACE_PACKET GIT_TRACE_CURL GIT_CURL_VERBOSE GIT_TRACE2 GIT_TRACE2_EVENT GIT_TRACE2_PERF
 export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-: "${TREAD_GIT_TOKEN:?HF Jobs secret TREAD_GIT_TOKEN is required}"
+case {origin} in /outputs/src/*.bundle) ;; *) : "${TREAD_GIT_TOKEN:?HF Jobs secret TREAD_GIT_TOKEN is required}" ;; esac
 checkout=$(mktemp -d /tmp/tread-halo.XXXXXXXX)
 git init --quiet "$checkout"
 cd "$checkout"
@@ -241,8 +249,13 @@ def build_jobs(
 ) -> list[dict]:
     require_commit(commit)
     require_run_name(group)
-    if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git", origin):
-        raise ValueError("origin must be a credential-free https://github.com/OWNER/REPO.git URL")
+    if not (
+        re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git", origin)
+        or BUNDLE_ORIGIN.fullmatch(origin)
+    ):
+        raise ValueError(
+            "origin must be a credential-free https://github.com/OWNER/REPO.git URL or /outputs/src/<sha>.bundle"
+        )
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", bucket):
         raise ValueError("bucket must be OWNER/BUCKET")
     if family not in FAMILIES:
@@ -281,7 +294,7 @@ def build_jobs(
         raise ValueError("chat_template must point to a file in the pinned checkout")
     checkout = _CHECKOUT.replace("{origin}", shlex.quote(origin)).replace("{commit}", commit)
     net_env = {"NCCL_IB_DISABLE": "1", "NCCL_NET": "Socket"}
-    shared_secrets = (GIT_SECRET, "HF_TOKEN") if with_hf_secret else (GIT_SECRET,)
+    shared_secrets = (*git_secrets(origin), "HF_TOKEN") if with_hf_secret else git_secrets(origin)
     gpus = trainer_gpus or (2 if family == "gpt-oss" else 1)
     n_servers = servers or gpus
     if gpus < 1 or n_servers < 1:
@@ -459,7 +472,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, type=Path, help="YAML file in the pinned checkout")
     parser.add_argument("--commit", required=True, help="Full SHA already available on the private origin")
-    parser.add_argument("--origin", required=True, help="Private GitHub origin URL without credentials")
+    parser.add_argument(
+        "--origin",
+        required=True,
+        help="Private GitHub origin URL without credentials, or /outputs/src/<sha>.bundle in the bucket",
+    )
     parser.add_argument("--family", required=True, choices=FAMILIES, help="Model family; picks the server recipe")
     parser.add_argument(
         "--group", required=True, help="Unique network group and output name; do not reuse across runs"
