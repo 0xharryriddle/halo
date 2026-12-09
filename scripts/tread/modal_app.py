@@ -589,11 +589,12 @@ def _run_general(job: dict, endpoint: str, output: Path) -> None:
     argv = [
         *("python", EVAL_SCRIPT, "--env_type", "tread_general", "--dataset", general_dataset(panel), "--split", panel),
         *("--id_field", "item_id", "--context_fields", "item_id", "--env_kwargs", json.dumps(env_kwargs)),
-        *("--num_examples", "0", "--num_samples", "1", "--max_turns", str(MAX_TURNS), *settings),
+        *("--num_examples", "0", "--num_samples", "1", "--seed", str(DEFAULT_SEED), "--max_turns", str(MAX_TURNS)),
+        *settings,
         *("--max_workers", str(job["max_workers"]), "--base_url", endpoint + "/v1", "--model", job["model"]),
         *("--save_trajectories", str(trajectory)),
     ]
-    env = {**os.environ, EXTRA_BODY_VARIABLE: eval_extra_body(job["family"], DEFAULT_SEED)}
+    env = {**os.environ, EXTRA_BODY_VARIABLE: eval_extra_body(job["family"])}
     subprocess.run(argv, env=env, check=True)
     write_receipt(
         output / "arm.json",

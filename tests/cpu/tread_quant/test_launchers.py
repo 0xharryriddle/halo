@@ -58,7 +58,8 @@ def test_matrix_uses_same_items_and_seeds_with_a_prompt_on_one_arm(tmp_path):
     assert len(plan["servers"]) == 3
     for server in plan["servers"]:
         assert server["argv"][:2] == ["vllm", "serve"]
-        assert [json.loads(run["env"]["HALO_EVAL_EXTRA_BODY"])["seed"] for run in server["runs"]] == [0, 1, 2]
+        assert [eval_matrix.option(run["argv"], "--seed") for run in server["runs"]] == ["0", "1", "2"]
+        assert not any("seed" in json.loads(run["env"]["HALO_EVAL_EXTRA_BODY"]) for run in server["runs"])
         for run in server["runs"]:
             argv = run["argv"]
             assert argv[0] == sys.executable
@@ -253,7 +254,7 @@ def test_modal_general_retention_serves_one_named_arm_over_the_dev_panel_only(tm
         "10",
     )
     assert [float(option(f"--{k}")) for k in ("temperature", "top_p", "max_tokens")] == [0, 1, 8192]
-    assert json.loads(env["HALO_EVAL_EXTRA_BODY"]) == {"seed": 1729}
+    assert json.loads(env["HALO_EVAL_EXTRA_BODY"]) == {} and option("--seed") == "1729"
     assert not any("locked" in arg for arg in argv)
     arm = json.loads((output / "arm.json").read_text())
     assert arm["schema"] == modal_app.GENERAL_ARM_SCHEMA != modal_app.ARM_SCHEMA
@@ -1333,7 +1334,7 @@ def test_modal_rollout_serves_the_checkpoint_under_its_own_name_and_reads_train_
     for seed, (argv, env) in enumerate(commands):
         option = lambda name: argv[argv.index(name) + 1]  # noqa: E731
         assert (option("--split"), option("--model"), option("--num_samples")) == ("train", str(export), "1")
-        assert json.loads(env["HALO_EVAL_EXTRA_BODY"])["seed"] == seed
+        assert option("--seed") == str(seed) and "seed" not in json.loads(env["HALO_EVAL_EXTRA_BODY"])
         assert "--keep_reasoning" in argv and "--prompt" not in argv
         assert option("--save_trajectories").endswith(f"seed-{seed}.jsonl")
         contract = yaml.safe_load((output / "eval-contract.yaml").read_text())

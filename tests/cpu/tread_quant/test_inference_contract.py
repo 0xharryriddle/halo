@@ -3,6 +3,7 @@
 import asyncio
 import json
 from datetime import datetime
+from itertools import count
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from halo.entrypoints.eval_contract import TrainingContract
 from halo.environments.rollouts.eval_runner import (
     EVAL_STATS_KEY,
     resolve_eval_extra_body,
+    resolve_request_seed,
     run_episode,
     serialize_trajectory,
 )
@@ -94,6 +96,7 @@ def wire(request, tmp_path, monkeypatch):
                     client,
                     rollout=rollout,
                     extra_body=resolve_eval_extra_body(env, rollout),
+                    seeds=(resolve_request_seed(int(argv[argv.index("--seed") + 1]), 0, 0, n) for n in count()),
                 )
         finally:
             env.close()
@@ -164,7 +167,7 @@ def test_family_sampler_and_seeds_reach_the_http_body(wire, sampler, effort, tem
     for seed in (0, 1, 2):
         (body,), _ = asyncio.run(play([FINAL], seed))
         assert tuple(body[key] for key in ("temperature", "top_p", "top_k", "max_tokens")) == sampler
-        assert body["seed"] == seed and body.get("reasoning_effort") == effort
+        assert body["seed"] == resolve_request_seed(seed, 0, 0, 0) and body.get("reasoning_effort") == effort
         assert body.get("chat_template_kwargs") == template_kwargs and body.get("stop_token_ids") == stops
         assert body["min_p"] == 0.0 and body["repetition_penalty"] == 1.0
         assert body["tools"] == tool_schemas()

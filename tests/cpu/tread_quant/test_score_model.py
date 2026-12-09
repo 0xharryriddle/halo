@@ -386,7 +386,7 @@ def test_local_bundle_and_worker_score_one_json_line(tmp_path, monkeypatch, caps
         options = dict(zip(argv[2::2], argv[3::2], strict=True))
         assert options["--split"] == "final" and options["--num_samples"] == "1"
         assert options["--api_key"] == "EMPTY"
-        assert json.loads(env["HALO_EVAL_EXTRA_BODY"]) == {"seed": 17}
+        assert json.loads(env["HALO_EVAL_EXTRA_BODY"]) == {} and options["--seed"] == "17"
         assert json.loads(options["--env_kwargs"])["manifest"] == str(manifest)
         assert Path(options["--training_config"]).is_file()
         rows = [
