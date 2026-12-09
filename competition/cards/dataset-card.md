@@ -19,7 +19,7 @@ Hub repo: [`0xharryriddle/tread-quant-data`](https://huggingface.co/datasets/0xh
 | `sft-gpt-oss` (candidate bundle of the gpt-oss final) | 1602 | 790 | 173 | 639 | 0 |
 | `sft-qwen3-v4` | 2408 | 790 | 178 | 720 | 720 |
 
-Sources: `oss-final/decontam/sft-gpt-oss-bundle-rows.jsonl` and the `sft-qwen3-v4` Arrow bundle (attribution and source fields).
+Sources: the `attribution` and `source` fields of the `sft/gpt-oss-v3b` and `sft/qwen-v4` bundles in this repository.
 
 | Origin | License / terms |
 |---|---|

@@ -17,6 +17,7 @@ import json
 import re
 import subprocess
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 import pyarrow as pa
@@ -141,6 +142,59 @@ def _arrow_rows(directory):
         yield from table.select(["attribution", "source"]).to_pylist()
 
 
+def wilson(k, n, z=1.96):
+    """Wilson score interval in percent, one decimal, as the ladder summary prints it."""
+    p = k / n
+    scale = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / scale
+    half = z * (p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5 / scale
+    return round(100 * (centre - half), 1), round(100 * (centre + half), 1)
+
+
+def _general_facts(summary, prefix):
+    """Paired retention deltas per stratum, the caps, and one Regressions-table row per stratum."""
+    caps = summary["caps"]
+    facts = {
+        f"{prefix}.cap.stratum": pp(-caps["max_stratum_loss_pp"]),
+        f"{prefix}.cap.macro": pp(-caps["max_macro_loss_pp"]),
+        f"{prefix}.breached": ", ".join(caps["breached"]),
+        f"{prefix}.verdict": caps["verdict"],
+    }
+    for row in summary["paired"]:
+        stratum, delta = row["stratum"], pp(row["diff_pp"])
+        span = interval((row["ci_lo_pp"], row["ci_hi_pp"]))
+        cap = caps["max_macro_loss_pp" if stratum == "macro" else "max_stratum_loss_pp"]
+        verdict = "**breached**" if stratum in caps["breached"] else "within cap"
+        facts[f"{prefix}.{stratum}"] = f"{delta} {span}"
+        facts[f"{prefix}.{stratum}.pp"] = delta
+        facts[f"{prefix}.row.{stratum}"] = (
+            f"| {stratum} | {row['n_items']} | {delta} | {span} | {pp(-cap)} | {verdict} |"
+        )
+    return facts
+
+
+def _end_facts(primary, prefix):
+    """Episode end reasons per arm: per-seed final answers, pooled turn-cap and output-budget counts."""
+    seeds = {}
+    for run in primary["inputs"]["trajectories"]:
+        seeds.setdefault(run["arm"], {})[run["seed"]] = run["end_reasons"]
+    facts = {}
+    for short, name in ARMS.items():
+        runs = [seeds[name][s] for s in sorted(seeds[name])]
+        total = sum(sum(r.values()) for r in runs)
+        for reason, label in (
+            ("final_answer", "final_answer"),
+            ("turn_cap", "turn_cap"),
+            ("output_budget_exhausted", "output_budget"),
+        ):
+            facts[f"{prefix}.{short}.{label}"] = "/".join(str(r[reason]) for r in runs)
+            facts[f"{prefix}.{short}.{label}.total"] = str(sum(r[reason] for r in runs))
+        facts[f"{prefix}.{short}.final_answer.pct"] = pct(sum(r["final_answer"] for r in runs), total)
+        facts[f"{prefix}.{short}.episodes"] = str(total)
+        facts[f"{prefix}.per_seed"] = str(sum(runs[0].values()))
+    return facts
+
+
 def gpt_oss_facts(drive):
     final = drive / "oss-final"
     facts = {}
@@ -148,8 +202,8 @@ def gpt_oss_facts(drive):
     assert primary["schema"] == "tread-primary-analysis/1" and primary["split"] == "final"
     facts["oss.decision"] = primary["decision"]
     facts["oss.seeds"] = str(len(primary["seeds"]))
-    facts["oss.prereg_sha"] = primary["preregistration_sha256"][:16]
-    facts["oss.final_split_sha"] = primary["final_split_sha256"][:16]
+    facts["oss.prereg_sha"] = primary["preregistration_sha256"][:8]
+    facts["oss.final_split_sha"] = primary["final_split_sha256"][:8]
     facts["oss.primary.items"] = str(primary["primary"]["scheduled_items"])
     _arms(primary["primary"], facts, "oss.primary")
     for name, key in (("raw-base", "vs_raw"), ("prompted-base", "vs_prompted")):
@@ -173,12 +227,7 @@ def gpt_oss_facts(drive):
         _arms(excluded["secondary"][cohort], facts, f"oss.x.{cohort}")
     _contrast(excluded["secondary"]["pooled"]["contrasts"]["raw-base"], facts, "oss.x.pooled.vs_raw")
     general = _read(final / "general-locked/general_summary.json")
-    paired = {row["stratum"]: row for row in general["paired"]}
-    for stratum in ("tools", "macro"):
-        row = paired[stratum]
-        facts[f"oss.general.{stratum}"] = f"{pp(row['diff_pp'])} {interval((row['ci_lo_pp'], row['ci_hi_pp']))}"
-    facts["oss.general.breached"] = ", ".join(general["caps"]["breached"])
-    facts["oss.general.verdict"] = general["caps"]["verdict"]
+    facts |= _general_facts(general, "oss.general")
     details = _read(final / "general-locked/general_details.json")
     failures = [c for c in details["critical"] if c.get("arm") == "candidate"]
     facts["oss.general.critical"] = ", ".join(f"`{c['item_id']}`" for c in failures)
@@ -199,12 +248,19 @@ def gpt_oss_facts(drive):
         lock["recipe"]["sha256"],
     )
     assert facts["oss.train.steps"] == str(lock["recipe"]["checkpoint_steps"]["count"])
-    seeds = _read(final / "seed-check.json")["arms"]
+    seed_check = _read(final / "seed-check.json")
+    seeds = seed_check["arms"]
     for short, name in ARMS.items():
         facts[f"oss.seed.{short}"] = "/".join(
             str(seeds[name][s]["eval_out_trap_pass_of_90"]) for s in sorted(seeds[name])
         )
-    facts["oss.lock.adapter_sha"] = lock["candidate"]["adapter_sha256"][:16]
+    first_turn = seed_check["canonical_first_turn"]["results"]
+    for short, name in ARMS.items():
+        facts[f"oss.seed.first_turn.{short}"] = str(first_turn[f"final/{name}"]["in_largest_identical_group"])
+    shares = [first_turn[f"final/{name}"]["in_largest_identical_group"] for name in ARMS.values()]
+    facts["oss.seed.first_turn.range"] = f"{min(shares)}\u2013{max(shares)}"
+    facts["oss.seed.first_turn.n"] = str(first_turn["final/trained"]["episodes"])
+    facts["oss.lock.adapter_sha"] = lock["candidate"]["adapter_sha256"][:8]
     facts["oss.lock.base_revision"] = lock["candidate"]["base_revision"]
     decontam = _read(final / "decontam-report.json")
     train_text = _read(final / "decontam-report.json")["inputs"]["train"]
@@ -214,6 +270,39 @@ def gpt_oss_facts(drive):
     rows = (json.loads(line) for line in (final / "decontam/sft-gpt-oss-bundle-rows.jsonl").read_text().splitlines())
     facts |= _composition(rows, "oss.bundle")
     assert facts["oss.bundle.rows"] == facts["oss.bundle.rows_declared"]
+    facts |= _end_facts(primary, "oss.end")
+    safe = YAML(typ="safe")
+    contract = {
+        name: safe.load((final / "matrix" / name / "eval-contract.yaml").read_text(encoding="utf-8"))
+        for name in ARMS.values()
+    }
+    assert contract["raw-base"] == contract["prompted-base"] == contract["trained"], "arms differ in eval contract"
+    for key, name in (
+        ("temperature", "rollout_temperature"),
+        ("top_p", "rollout_top_p"),
+        ("top_k", "rollout_top_k"),
+        ("max_tokens", "rollout_max_tokens"),
+        ("max_episode_tokens", "rollout_max_episode_tokens"),
+    ):
+        facts[f"oss.eval.{key}"] = f"{contract['trained'][name]:g}"
+    facts["oss.eval.draws"] = f"{primary['interval']['draws']:,}"
+    blocks = [primary["primary"]["by_family"][f] for f in FAMILIES]
+    assert len({(b["scheduled_items"], b["arms"]["trained"]["scheduled"]) for b in blocks}) == 1
+    facts["oss.family.items"] = str(blocks[0]["scheduled_items"])
+    facts["oss.family.n"] = str(blocks[0]["arms"]["trained"]["scheduled"])
+    control = _read(final / "bf16-control.json")["arms"]
+    bf16 = control["bf16-base"]
+    assert control["trained"]["pooled"] == int(facts["oss.primary.trained.passes"])
+    assert control["raw-base"]["pooled"] == int(facts["oss.primary.raw.passes"])
+    n = sum(bf16["n_per_seed"])
+    facts["oss.bf16.pass"], facts["oss.bf16.n"] = str(bf16["pooled"]), str(n)
+    facts["oss.bf16.count"] = f"{bf16['pooled']}/{n}"
+    facts["oss.bf16.pct"] = pct(bf16["pooled"], n)
+    facts["oss.bf16.per_seed"] = "/".join(str(v) for v in bf16["per_seed_pass_of_90"])
+    coverage = re.search(r"covered (\d+)/(\d+) .*?(\d+) Dec-5", excluded["coverage"])
+    assert coverage[2] == facts["oss.bundle.first_party"], "overlap coverage is not about this bundle"
+    facts["oss.x.cov.checked"], facts["oss.x.cov.total"], facts["oss.x.cov.unregenerated"] = coverage.groups()
+    facts["oss.x.worlds"] = str(_read(final / "contaminated-worlds.json")["n_worlds"])
     return facts
 
 
@@ -230,11 +319,11 @@ def qwen_facts(drive):
     facts["qwen.dev.trained"] = counts["trained_v4"].split(" ")[0]
     facts["qwen.dev.raw"] = counts["raw_base_v3"].split(" ")[0]
     facts["qwen.dev.prompted"] = counts["prompted_base_v3"].split(" ")[0]
-    paired = decision["retention"]["paired_pp"]
-    for stratum in ("tools", "math", "macro"):
-        row = paired[stratum]
-        facts[f"qwen.general.{stratum}"] = f"{pp(row['diff_pp'])} {interval((row['ci_lo_pp'], row['ci_hi_pp']))}"
-    facts["qwen.general.breached"] = ", ".join(decision["retention"]["caps"]["breached"])
+    general = _read(drive / "qwen-v4/gates/general_summary.json")
+    assert general["set"] == "dev" and general["caps"] == decision["retention"]["caps"]
+    for stratum, row in decision["retention"]["paired_pp"].items():
+        assert row["diff_pp"] == round(next(r for r in general["paired"] if r["stratum"] == stratum)["diff_pp"], 2)
+    facts |= _general_facts(general, "qwen.general")
     facts["qwen.general.n_critical"] = str(len(decision["retention"]["candidate_critical_failures"]))
     facts |= _composition(_arrow_rows(QWEN_BUNDLE), "qwen.bundle")
     facts["qwen.evidence_gap"] = decision["evidence_gap"].split(". ")[0].rstrip(".")
@@ -271,6 +360,7 @@ def spend_facts(drive, ladder_path):
     total, before = ladder["openrouter_key_usage_total_usd"], ladder["openrouter_key_usage_before_final_rows_usd"]
     facts["or.key.total"], facts["or.key.before"] = f"${total:.3f}", f"${before:.3f}"
     facts["or.key.delta"] = usd(total - before)
+    facts |= ladder_facts(ladder)
     return facts
 
 
@@ -363,41 +453,172 @@ def submission_draft(track, facts):
     return out.getvalue()
 
 
-def ladder_row(label, cells):
-    def cell(key):
-        c = cells.get(key)
-        if not c or not c["n"]:
-            return "\u2014"
-        return f"{c['pass']}/{c['n']} ({c['rate_pct']}%, Wilson {c['wilson95'][0]}\u2013{c['wilson95'][1]})"
+COLUMNS = ("eval_out_trap", "eval_in_all_excl_overlap", "pooled_all_excl_overlap")
+OURS = (
+    ("trained", "gpt-oss-20b trained (SFT)", "final-epoch LoRA export"),
+    ("raw-base", "gpt-oss-20b raw base", "MXFP4"),
+    ("prompted-base", "gpt-oss-20b prompted base", "MXFP4 + methodology prompt"),
+)
 
-    return f"| {label} | {cell('eval_out_trap')} | {cell('eval_in_all_excl_overlap')} | {cell('pooled_all_excl_overlap')} |"
+
+def ladder_facts(ladder):
+    return {
+        f"ladder.{key}.trap": f"{m['cohorts']['eval_out_trap']['pass']}/{m['cohorts']['eval_out_trap']['n']}"
+        for key, m in ladder["models"].items()
+    }
+
+
+def _cell(c):
+    return (c["pass"], c["n"], c["rate_pct"], *c["wilson95"]) if c and c["n"] else None
+
+
+def ladder_table(ladder, facts):
+    """The reference ladder as one table. Bold = best in column over all rows, underline = second best. Cells marked
+    \u00b2 (the trained row on the families it trained on) are shown but not ranked, so in-distribution never reads as a win."""
+    seeds = f"{facts['oss.seeds']} seeds"
+    items = int(facts["oss.primary.items"])
+    rows = []  # (group, label, setting, cells, marks, trained)
+    for m in ladder["models"].values():
+        scored = m["cohorts"]["pooled_all"]["n"]
+        setting = "hosted, seed 0" + (
+            f"; incomplete, {scored}/{m['scope_items']} items scored" if scored < m["scope_items"] else ""
+        )
+        marks = ("", "", "\u00b9" if m["scope_items"] == items else "")
+        rows.append((0, m["model"], setting, [_cell(m["cohorts"].get(c)) for c in COLUMNS], marks, False))
+    for key, label, setting in OURS:
+        pooled = ladder["final_arms"][key]["seeds012_pooled_episodes"]
+        marks = ("", "\u00b2", "\u00b2") if key == "trained" else ("", "", "")
+        cells = [_cell(pooled.get(c)) for c in COLUMNS]
+        rows.append((1, label, f"{setting}, {seeds}", cells, marks, key == "trained"))
+    k, n = int(facts["oss.bf16.pass"]), int(facts["oss.bf16.n"])
+    control = (k, n, round(100 * k / n, 1), *wilson(k, n))
+    rows.append(
+        (
+            1,
+            "gpt-oss-20b BF16 base (control)",
+            f"BF16, {seeds}, eval-out traps only",
+            [control, None, None],
+            ("", "", ""),
+            False,
+        )
+    )
+    rows.sort(key=lambda r: (r[0], -(Fraction(r[3][0][0], r[3][0][1]))))
+
+    def value(row, i):
+        cell = row[3][i]
+        return None if cell is None or row[4][i] == "\u00b2" else Fraction(cell[0], cell[1])
+
+    top = [sorted({v for r in rows if (v := value(r, i)) is not None}, reverse=True)[:2] for i in range(3)]
+
+    def show(row, i):
+        cell = row[3][i]
+        if cell is None:
+            return "\u2014"
+        text, v = f"{cell[2]:.1f}% ({cell[0]}/{cell[1]})", value(row, i)
+        if v is not None and v == top[i][0]:
+            text = f"**{text}**"
+        elif v is not None and len(top[i]) > 1 and v == top[i][1]:
+            text = f"<u>{text}</u>"
+        return f"{text}{row[4][i]}<br><sub>Wilson {cell[3]}\u2013{cell[4]}</sub>"
+
+    head = [
+        "| Model | Eval-out traps<br><sub>" + f"{items} items; our arms {seeds} pooled</sub>"
+        " | Eval-in, excl. overlap | Pooled, excl. overlap | Setting |",
+        "|---|---|---|---|---|",
+    ]
+    body = [
+        f"| {'\u25a0 **' + r[1] + '**' if r[5] else r[1]} | {show(r, 0)} | {show(r, 1)} | {show(r, 2)} | {r[2]} |"
+        for r in rows
+    ]
+    return "\n".join(head + body)
+
+
+def _figures_dir():
+    return next((p / "tread/figures/out" for p in ROOT.parents if (p / "tread/figures/out").is_dir()), None)
+
+
+def figure_facts(track, facts):
+    """Caption title and body per figure: from tread/figures/out/<track>/captions.json when it exists, otherwise
+    takeaway sentences built from the same facts."""
+    f = facts
+    if track == "ft-gpt-oss":
+        captions = {
+            "F1": (
+                f"On families it had not seen, the trained model passed {f['oss.primary.trained.pct']} of trap episodes; "
+                f"the raw base passed {f['oss.primary.raw.pct']} and the prompted base {f['oss.primary.prompted.pct']}.",
+                f"Held-out trap passes, k/n episodes ({f['oss.primary.items']} items \u00d7 {f['oss.seeds']} seeds), Wilson 95% "
+                f"intervals. Trained minus raw base: {f['oss.primary.vs_raw']}. The BF16 base ({f['oss.bf16.count']}) is a "
+                "secondary control (D-113). Sources: evidence/matrix/primary_analysis.json, evidence/bf16-control.json.",
+            ),
+            "F2": (
+                f"The same model passes {f['oss.x.eval_in.trained.pct']} of episodes from families it trained on and "
+                f"{f['oss.primary.trained.pct']} of episodes from families it did not.",
+                f"In-distribution episodes excluding detected overlap ({f['oss.x.items']} items; trained on these families) "
+                "against held-out trap episodes. Sources: evidence/secondary_excluding_detected_overlap.json, "
+                "evidence/matrix/primary_analysis.json.",
+            ),
+            "F3": (
+                f"Per-seed trap passes of {f['oss.primary.items']} are {f['oss.seed.trained']} for the trained model: "
+                f"{f['oss.primary.trained.pct']} is not a stable estimate.",
+                f"Passes per seed for each arm. Items within a seed share the sampling seed (D-112): "
+                f"{f['oss.seed.first_turn.trained']} of {f['oss.seed.first_turn.n']} trained episodes and "
+                f"{f['oss.seed.first_turn.raw']} raw episodes sit in a group of identical whole first turns. "
+                "Sources: evidence/bf16-control.json, evidence/seed-check.json.",
+            ),
+            "F4": (
+                f"The oracle can be passed: gpt-6.2-sol passes {f['ladder.or-gpt62sol.trap']} and claude-sonnet-5.5 "
+                f"{f['ladder.or-sonnet55.trap']} of the same eval-out traps.",
+                "Hosted rows: seed 0 only, own chat template, not a controlled comparison. Our rows pool "
+                f"{f['oss.seeds']} seeds. Source: evidence/ladder/summary.json.",
+            ),
+            "F5": (
+                f"Retention is blocked: tools {f['oss.general.tools.pp']} and macro {f['oss.general.macro.pp']} "
+                f"against caps of {f['oss.general.cap.stratum']} and {f['oss.general.cap.macro']}.",
+                "Paired change in pass rate, trained minus BF16 base, with 95% intervals on general:locked. "
+                "Source: evidence/general-locked/general_summary.json.",
+            ),
+            "F7": (
+                f"The trained model ends {f['oss.end.trained.final_answer.pct']} of episodes with a final answer, "
+                f"but on eval-out traps {f['oss.funnel.trained.no_read_or_list_at_all']} of {f['oss.funnel.trained.n']} "
+                "episodes read no data file.",
+                "Episode end reasons per arm over all items and seeds. Source: evidence/matrix/primary_analysis.json "
+                "(end reasons); read counts from the failure-funnel analysis, which is not in the published evidence.",
+            ),
+        }
+    else:
+        captions = {
+            "F6": (
+                f"On the development panel only: trained {f['qwen.dev.trained']}, raw base {f['qwen.dev.raw']}; "
+                "no held-out final was run.",
+                "Development data, not held-out. The base arms were reused from an earlier run at a different commit "
+                "(evidence gap, see Evaluation settings).",
+            ),
+            "F5": (
+                f"Retention is blocked: macro {f['qwen.general.macro.pp']}, tools {f['qwen.general.tools.pp']}, "
+                f"math {f['qwen.general.math.pp']}.",
+                "Paired change in pass rate, trained minus base, with 95% intervals on general:dev, not general:locked. "
+                "Source: evidence/qwen-v4/phase3-decision.json.",
+            ),
+        }
+    path = _figures_dir() and _figures_dir() / track / "captions.json"
+    if path and path.exists():
+        captions |= {key: (c["title"], c["body"]) for key, c in _read(path).items()}
+    return {
+        f"fig.{key}.{part}": text
+        for key, pair in captions.items()
+        for part, text in zip(("title", "body"), pair, strict=True)
+    }
 
 
 def render(text, facts, ladder=None):
-    """Fill `{{fact:KEY}}`; an unknown key raises. `{{LADDER:<hub model id>|arm:<name>}}` is filled only from a
-    ladder summary that has the row; PENDING always stays."""
+    """Fill `{{fact:KEY}}`; an unknown key raises. `{{LADDER:table}}` is built from the ladder summary; PENDING always stays."""
 
     def fill(match):
         kind, key = match[1], match[2].strip()
         if kind == "fact":
             return facts[key]
-        if kind == "LADDER" and ladder:
-            if key.startswith("arm:") and key[4:] in ladder["final_arms"]:
-                arm = ladder["final_arms"][key[4:]]
-                return "\n".join(
-                    ladder_row(f"{key[4:]} (our final arm, {label})", arm[basis])
-                    for label, basis in (
-                        ("3 seeds pooled; primary basis", "seeds012_pooled_episodes"),
-                        ("seed 0", "seed0"),
-                    )
-                )
-            row = next((m for m in ladder["models"].values() if m["model"] == key), None)
-            if row:
-                scored = (row["cohorts"].get("pooled_all") or {}).get("n", 0)
-                note = (
-                    f", incomplete: {scored}/{row['scope_items']} items scored" if scored < row["scope_items"] else ""
-                )
-                return ladder_row(f"{key} (hosted, seed 0{note})", row["cohorts"])
+        if kind == "LADDER" and ladder and key == "table":
+            return ladder_table(ladder, facts)
         return match[0]
 
     return _PLACEHOLDER.sub(fill, text)
@@ -421,7 +642,8 @@ def main():
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(submission_draft(track, facts), encoding="utf-8")
     for source, target in OUTPUTS.items():
-        text = render((ROOT / source).read_text(encoding="utf-8"), facts, ladder)
+        track = "ft-hf" if "ft-hf" in source else "ft-gpt-oss"
+        text = render((ROOT / source).read_text(encoding="utf-8"), facts | figure_facts(track, facts), ladder)
         out = ROOT / target
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")

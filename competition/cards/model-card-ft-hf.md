@@ -5,7 +5,9 @@ library_name: peft
 tags: [tread-quant, halo-competition, ft-hf, quant-research, lora, development-only]
 ---
 
-# Tread-Quant (Qwen3-4B-Instruct-2507) — LoRA adapter, SFT only, development results
+# Tread-Quant (Qwen3-4B-Instruct-2507): SFT checkpoint, development results only
+
+![Tread-Quant Qwen3-4B](figures/hero.png)
 
 Supervised fine-tune of `Qwen/Qwen3-4B-Instruct-2507` with the Halo toolkit for the White Circle Halo Competition, track `ft-hf`.
 
@@ -20,7 +22,7 @@ Research use only. Do not use it to claim held-out research-integrity ability: i
 ## Training
 
 - Base: `Qwen/Qwen3-4B-Instruct-2507`; the checkpoint's own chat template; reasoning dropped from SFT targets.
-- SFT only: LoRA r=32, α=64, LR 3e-05, `tread_quant/configs/sft-qwen3-4b-lora.yaml`; candidate v4 (Modal volume `tread-runs`: /qwen-sft-v4-export/model): 1 epoch (570 optimizer steps; the config file's default schedule is 2 epochs and the v4 run was pinned at 1), doubled plain and tool-abstention replay (D-100). LR, rank and α were read from the config and checked against the pinned v4 recipe (sha256 `07bf5a96…`) and the run's `trainer_state.json` (peak LR, epoch). No online GRPO ran for it.
+- SFT only: LoRA r=32, α=64, LR 3e-05, `tread_quant/configs/sft-qwen3-4b-lora.yaml`; candidate v4 (the folded checkpoint in this repository): 1 epoch (570 optimizer steps; the config file's default schedule is 2 epochs and the v4 run was pinned at 1), doubled plain and tool-abstention replay (D-100). LR, rank and α were read from the config and checked against the pinned v4 recipe (sha256 `07bf5a96…`) and the run's `trainer_state.json` (peak LR, epoch). No online GRPO ran for it.
 - Reward/gate: oracle pass/fail only; White Circle is not used (D-091).
 
 ### Training data
@@ -36,7 +38,7 @@ SFT bundle `sft-qwen3-v4` (local copy), 2408 rows (train + test), counted from t
 
 ## Evaluation (development data only)
 
-Source: `qwen-v4/phase3-decision.json` (local, not the binding gate output: tread_quant.gates pair-summary/warm-start NOT run: the v4 trained arm ran at commit edcd5733 while the reused v3 raw/prompted base arms ran at 35381856, and the pair-summary requires identical Modal execution contexts (gate_panels.py:208)).
+Source: `evidence/qwen-v4/phase3-decision.json` (local, not the binding gate output: tread_quant.gates pair-summary/warm-start NOT run: the v4 trained arm ran at commit edcd5733 while the reused v3 raw/prompted base arms ran at 35381856, and the pair-summary requires identical Modal execution contexts (gate_panels.py:208)).
 
 | Dev warm-start panel (3 seeds) | Passes |
 |---|---|

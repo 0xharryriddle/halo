@@ -20,7 +20,7 @@ Same task set, oracle and SFT pipeline as the gpt-oss track, applied to Qwen3-4B
 
 ## Result
 
-**No final evaluation was run for this track (D-100).** No held-out claim is made. Development only: warm-start dev panel trained {{fact:qwen.dev.trained}} vs raw {{fact:qwen.dev.raw}} and prompted {{fact:qwen.dev.prompted}}; general-capability retention on `general:dev` was blocked (macro {{fact:qwen.general.macro}}, tools {{fact:qwen.general.tools}}). Source: `qwen-v4/phase3-decision.json` (local, not the binding gate output).
+**No final evaluation was run for this track (D-100).** No held-out claim is made. Development only: warm-start dev panel trained {{fact:qwen.dev.trained}} vs raw {{fact:qwen.dev.raw}} and prompted {{fact:qwen.dev.prompted}}; general-capability retention on `general:dev` was blocked (macro {{fact:qwen.general.macro}}, tools {{fact:qwen.general.tools}}). Source: `evidence/qwen-v4/phase3-decision.json` (local, not the binding gate output).
 
 ## How to reproduce
 
