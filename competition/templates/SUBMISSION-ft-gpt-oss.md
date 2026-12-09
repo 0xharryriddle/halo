@@ -1,7 +1,5 @@
 # Submission
 
-<!-- DRAFT in competition/drafts/. The owner copies it over competition/SUBMISSION.md. One page at most; state no number the manifest does not hold. -->
-
 ## Track
 
 - Track: ft-gpt-oss
@@ -43,7 +41,7 @@ Halo, `OpenAssistant/oasst1` (Apache-2.0), hosted `openai/gpt-oss-120b` teacher 
 
 ## Limits
 
-Held-out result adverse; retention blocked; the final's overlap check against the training bundle was partial (D-102) and "excluding detected overlap" is not "uncontaminated". `run.command` is withheld: the unmodified base commit has neither this scoring script nor the Tread environment (T66); no organizer-approved alternative or clean-node rehearsal is recorded.
+Held-out result adverse; retention blocked; the final's overlap check against the training bundle was partial (D-102) and "excluding detected overlap" is not "uncontaminated". `run.command` is the offline Docker scoring command shown above; it has not been rehearsed on a clean node, so `run.minutes` is empty (T66). The unmodified base commit has neither this scoring script nor the Tread environment, so the command runs on the submitted commit only; no organizer-approved alternative is recorded.
 
 ## Acknowledgment
 

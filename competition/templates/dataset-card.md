@@ -16,8 +16,8 @@ Hub repo: [`0xharryriddle/tread-quant-data`](https://huggingface.co/datasets/0xh
 
 | Bundle | Rows | First-party | gpt-oss-120b teacher (Nebius) | Replay oasst1 | Replay hermes |
 |---|---|---|---|---|---|
-| `sft-gpt-oss` (candidate bundle of the gpt-oss final) | {{fact:oss.bundle.rows}} | {{fact:oss.bundle.first_party}} | {{fact:oss.bundle.teacher}} | {{fact:oss.bundle.replay.oasst1}} | {{fact:oss.bundle.replay.hermes}} |
-| `sft-qwen3-v4` | {{fact:qwen.bundle.rows}} | {{fact:qwen.bundle.first_party}} | {{fact:qwen.bundle.teacher}} | {{fact:qwen.bundle.replay.oasst1}} | {{fact:qwen.bundle.replay.hermes}} |
+| `sft-gpt-oss` (candidate bundle of the gpt-oss final) | {{fact:oss.bundle.rows}} (train {{fact:oss.bundle.train}} + test {{fact:oss.bundle.test}}) | {{fact:oss.bundle.first_party}} | {{fact:oss.bundle.teacher}} | {{fact:oss.bundle.replay.oasst1}} | {{fact:oss.bundle.replay.hermes}} |
+| `sft-qwen3-v4` | {{fact:qwen.bundle.rows}} (train {{fact:qwen.bundle.train}} + test {{fact:qwen.bundle.test}}) | {{fact:qwen.bundle.first_party}} | {{fact:qwen.bundle.teacher}} | {{fact:qwen.bundle.replay.oasst1}} | {{fact:qwen.bundle.replay.hermes}} |
 
 Sources: the `attribution` and `source` fields of the `sft/gpt-oss-v3b` and `sft/qwen-v4` bundles in this repository.
 

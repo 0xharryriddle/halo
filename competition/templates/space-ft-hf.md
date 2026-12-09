@@ -9,8 +9,6 @@ pinned: false
 license: apache-2.0
 ---
 
-<!-- Not published. index.html is the result sheet from tread/banners/render_banner.py; hero.png and figures/ come from tread/banners and tread/figures. -->
-
 # Tread-Quant on Qwen3-4B-Instruct-2507: a development result; no held-out final was run
 
 *Oracle-verified SFT passes {{fact:qwen.dev.trained}} attempts on the development panel (base {{fact:qwen.dev.raw}}), blocks on retention (macro {{fact:qwen.general.macro.pp}}), and was stopped at v4 before any sealed evaluation (D-100).*
@@ -21,7 +19,7 @@ Team lead: @0xharryriddle
 
 *Status cut, 20 s, no music; captions in `release.srt`.*
 
-**Diagnostic entry, no final evaluation (D-100).** We fine-tuned `Qwen/Qwen3-4B-Instruct-2507` with LoRA on {{fact:qwen.bundle.rows}} rows: {{fact:qwen.bundle.first_party}} first-party reference trajectories that an executable oracle accepted, {{fact:qwen.bundle.teacher}} accepted teacher rows from `gpt-oss-120b`, and {{fact:qwen.bundle.replay}} licensed replay rows. The track stopped at v4 because retention on `general:dev` was blocked; the sealed final split was never opened for it. On the leave-family-out development proxy every Qwen arm, the base included, passed 0 trap episodes (D-111). We submit it to document the recipe, the data and the negative result, not as a scored model.
+**Diagnostic entry, no final evaluation (D-100).** We fine-tuned `Qwen/Qwen3-4B-Instruct-2507` with LoRA on a {{fact:qwen.bundle.rows}}-row bundle ({{fact:qwen.bundle.train}} train + {{fact:qwen.bundle.test}} test rows; the fit used the train split) that holds {{fact:qwen.bundle.first_party}} first-party reference trajectories that an executable oracle accepted, {{fact:qwen.bundle.teacher}} accepted teacher rows from `gpt-oss-120b`, and {{fact:qwen.bundle.replay}} licensed replay rows. The track stopped at v4 because retention on `general:dev` was blocked; the sealed final split was never opened for it. On the leave-family-out development proxy every Qwen arm, the base included, passed 0 trap episodes (D-111). We submit it to document the recipe, the data and the negative result, not as a scored model.
 
 ## Result in three lines
 
@@ -54,6 +52,8 @@ The development panel was used to choose the candidate, so it cannot measure gen
 {{fact:qwen.general.row.math_knowledge}}
 {{fact:qwen.general.row.tools}}
 {{fact:qwen.general.row.macro}}
+
+Intervals marked "Hoeffding fallback" are the conservative bound used when no item differs between the arms; a row marked with a few discordant items rests on a bootstrap over very few items.
 
 Candidate minus base on `general:dev`, not `general:locked`.
 

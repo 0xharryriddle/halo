@@ -58,6 +58,8 @@ Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 se
 
 Failure analysis (descriptive, `evidence/diag/funnels.md`): on these traps the trained model ran its solution in 250/270 episodes and passed the contract in 93, against 46 for the raw base; it read the data files in far fewer episodes (mean read/list calls 0.05 vs 2.43; 257 of 270 episodes read no file).
 
+Look-ahead witnesses (all 918 final episodes per arm, counted from the per-episode oracle verdicts of the final matrix, `matrix/<arm>/seed-N.jsonl`): the dashboard's leak rate counts witnessed look-ahead only among numeric-pass episodes, and is 0/403 for the trained model, 0/163 for the raw base and 0/130 for the prompted base. Counted unconditionally over every episode whose script the oracle reran, it witnessed look-ahead in 6 of 647 trained episodes (0.93%), 1 of 221 raw-base (0.45%) and 1 of 182 prompted-base (0.55%) episodes.
+
 ### 2. In-distribution (the seven trained families; not generalisation)
 
 | Measure | Trained | Raw base | Prompted base |
@@ -67,17 +69,19 @@ Failure analysis (descriptive, `evidence/diag/funnels.md`): on these traps the t
 | **Excluding detected overlap**: pooled | 358/888 | 154/888 | 125/888 |
 | **Excluding detected overlap**: clean twin | 185/444 | 83/444 | 59/444 |
 
-"Excluding detected overlap" removes 10 final items in 5 worlds whose text or reference overlaps the training bundle (D-102). It is post-hoc handling fixed before scoring and is **not** "uncontaminated": the check covered 216 of 790 trained research items at item level (the rest by row text only) and 320 Dec-5 train items could not be regenerated (`evidence/secondary_excluding_detected_overlap.json`, `coverage`). Pooled trained − raw on that set: +22.97 pp [−3.37, +49.31] (interval method `weighted_hoeffding`); it includes the adverse held-out cohort. Trap and clean twin both passed in 165 of 459 world-seed pairs for the trained model.
+"Excluding detected overlap" removes 10 final items in 5 worlds whose text or reference overlaps the training bundle (D-102). It is post-hoc handling fixed before scoring and is **not** "uncontaminated": the check covered 216 of 790 trained research items at item level (the rest by row text only) and 320 Dec-5 train items could not be regenerated (`evidence/secondary_excluding_detected_overlap.json`, `coverage`). Pooled trained − raw on that set: +22.97 pp [−3.37, +49.31] (interval method `weighted_hoeffding`, the conservative Hoeffding fallback, so the interval is wide); it includes the adverse held-out cohort. Trap and clean twin both passed in 165 of 459 world-seed pairs for the trained model.
 
 ### 3. General-capability retention (`general:locked`, BF16 base): **blocked**
 
 | Stratum | Items | Δ pp | 95% interval | Cap | Verdict |
 |---|---|---|---|---|---|
-| python | 48 | +0.00 pp | [−6.25, +6.25] | −5.00 pp | within cap |
-| instruction | 48 | +4.17 pp | [−4.17, +12.50] | −5.00 pp | within cap |
-| math_knowledge | 48 | +0.00 pp | [−39.21, +39.21] | −5.00 pp | within cap |
+| python | 48 | +0.00 pp | [−6.25, +6.25] (bootstrap on only 2 discordant items) | −5.00 pp | within cap |
+| instruction | 48 | +4.17 pp | [−4.17, +12.50] (bootstrap on only 4 discordant items) | −5.00 pp | within cap |
+| math_knowledge | 48 | +0.00 pp | [−39.21, +39.21] (Hoeffding fallback: no item differs, so the percentile bootstrap degenerates) | −5.00 pp | within cap |
 | tools | 48 | −18.75 pp | [−31.25, −8.33] | −5.00 pp | **breached** |
 | macro | 192 | −3.65 pp | [−7.29, 0.00] | −3.00 pp | **breached** |
+
+Intervals marked "Hoeffding fallback" are the conservative Hoeffding bound that `tread_quant/general/summary.py` uses when no item differs between the arms (the percentile bootstrap degenerates): that stratum shows no measured change, and its width is not evidence of safety. Rows marked with a few discordant items rest on a bootstrap over very few items.
 
 Breached caps: tools, macro; verdict `block`; 2 candidate protocol failures (`repair-129`, `ifeval-3081`). Source: `evidence/general-locked/general_summary.json`.
 

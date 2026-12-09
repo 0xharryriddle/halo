@@ -497,7 +497,7 @@ function evaluation(run) {
     section.append(cells);
   }
   if (data.funnel?.length && cohorts) section.append(el("p", `Diagnostic funnel \u00b7 pooled incl. trained families${run.overlap ? ` and detected overlap (${run.overlap.decision})` : ""}; not a primary result`, "section-note"));
-  if (data.funnel?.length) table(section, "Diagnostic funnel per arm, all seeds: episodes by how they ended, then the oracle tiers of valid completed ones. Length cutoff overlaps the others; leak rate is witnessed look-ahead over numeric pass",
+  if (data.funnel?.length) table(section, "Diagnostic funnel per arm, all seeds: episodes by how they ended, then the oracle tiers of valid completed ones. Length cutoff overlaps the others; leak rate is witnessed look-ahead over numeric pass only, so it is conditional: look-ahead witnessed in an episode that fails a numeric probe is not counted (the model card gives the unconditional count)",
     ["Arm", ["Total", 1], ["Invalid", 1], ["Output budget", 1], ["Max turns", 1], ["Unparsed tool call", 1], ["Valid completed", 1], ["Length cutoff", 1],
       ["Contract pass", 1], ["Numeric pass", 1], ["Research correct", 1], ["Leak rate", 1]],
     data.funnel.map(f => [f.arm, f.total, f.infra_invalid, f.output_budget, f.max_turns, f.unparsed_tool_call, f.valid_completed, f.length_cutoff,

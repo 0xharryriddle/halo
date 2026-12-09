@@ -16,8 +16,8 @@ Hub repo: [`0xharryriddle/tread-quant-data`](https://huggingface.co/datasets/0xh
 
 | Bundle | Rows | First-party | gpt-oss-120b teacher (Nebius) | Replay oasst1 | Replay hermes |
 |---|---|---|---|---|---|
-| `sft-gpt-oss` (candidate bundle of the gpt-oss final) | 1602 | 790 | 173 | 639 | 0 |
-| `sft-qwen3-v4` | 2408 | 790 | 178 | 720 | 720 |
+| `sft-gpt-oss` (candidate bundle of the gpt-oss final) | 1602 (train 1514 + test 88) | 790 | 173 | 639 | 0 |
+| `sft-qwen3-v4` | 2408 (train 2278 + test 130) | 790 | 178 | 720 | 720 |
 
 Sources: the `attribution` and `source` fields of the `sft/gpt-oss-v3b` and `sft/qwen-v4` bundles in this repository.
 

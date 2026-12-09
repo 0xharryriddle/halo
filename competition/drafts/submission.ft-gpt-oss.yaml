@@ -32,6 +32,8 @@ partner_tracks:
 - "modal"
 - "nebius"
 - "openrouter"
+
+# One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
 title: "Verifier-gated SFT of gpt-oss-20b: in-distribution gains, adverse held-out result"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
@@ -80,23 +82,23 @@ result:
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points:           # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:           # percent of episodes; the denominator is in each label
+  - label: "eval-out purged-cross-validation (baseline 24/90, value 8/90 episodes)"
+    baseline: 26.67
+    value: 8.89
+  - label: "eval-out corporate-actions (baseline 4/90, value 1/90 episodes)"
+    baseline: 4.44
+    value: 1.11
+  - label: "eval-out timestamp-alignment (baseline 0/90, value 0/90 episodes)"
+    baseline: 0.0
+    value: 0.0
+  - label: "eval-in, excluding detected overlap, in-distribution (baseline 84/348, value 325/348 episodes)"
+    baseline: 24.14
+    value: 93.39
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
 # ------------------------------------------------------------------------------------------------------------
-  - label: eval-out purged-cross-validation
-    baseline: 24
-    value: 8
-  - label: eval-out corporate-actions
-    baseline: 4
-    value: 1
-  - label: eval-out timestamp-alignment
-    baseline: 0
-    value: 0
-  - label: eval-in, excluding detected overlap (in-distribution)
-    baseline: 84
-    value: 325
 optimization:
   # One of: data-processing | tokenization | sft-step-time | async-rl | weight-sync | other
   # A reference row gives it (README, "Measuring an optimization").
@@ -176,7 +178,7 @@ artifacts:          #
 agents:             # coding agents used
 - {name: "omp (oh-my-pi) coding agent", model: "anthropic/claude-opus-5-5 (orchestrator); anthropic/claude-sonnet-5-5 (subagents)"}
 notes: "Adverse held-out result reported first (D-103); overlap handling in D-102; ladder rows are secondary." # free form: anything else the judges should know
-limitations: "Held-out result adverse and retention blocked (general:locked tools and macro caps); final overlap check partial, 'excluding detected overlap' is not 'uncontaminated'; run.command withheld (T66)." # free form: where it does not help, what it costs, what you did not test
+limitations: "Held-out result adverse and retention blocked (general:locked tools and macro caps); final overlap check partial, 'excluding detected overlap' is not 'uncontaminated'; run.command is the offline Docker scoring command, not rehearsed on a clean node (run.minutes empty, T66), and it does not run on the unmodified base commit." # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

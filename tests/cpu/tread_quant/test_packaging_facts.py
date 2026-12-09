@@ -1,6 +1,15 @@
 import pytest
 
-from scripts.tread.packaging_facts import interval, ladder_table, pp, render, train_facts, volume_path
+from scripts.tread.packaging_facts import (
+    _general_facts,
+    _point,
+    interval,
+    ladder_table,
+    pp,
+    render,
+    train_facts,
+    volume_path,
+)
 
 CELL = {"pass": 23, "n": 90, "rate_pct": 25.6, "wilson95": [17.7, 35.4], "infra_invalid": 0}
 
@@ -82,3 +91,26 @@ def test_train_facts_come_from_the_config_and_reject_a_run_that_differs(tmp_path
     with pytest.raises(AssertionError, match="beyond the dataset path"):
         train_facts("q", release, pinned, state)
     assert volume_path("tread-runs", "/outputs/x/model") == "Modal volume `tread-runs`: /x/model"
+
+
+def test_points_are_percent_of_episodes_with_their_denominator_in_the_label():
+    assert _point("eval-out x", "24", "8", "90") == {
+        "label": "eval-out x (baseline 24/90, value 8/90 episodes)",
+        "baseline": 26.67,
+        "value": 8.89,
+    }
+
+
+def test_general_rows_name_intervals_that_rest_on_no_or_few_discordant_items():
+    caps = {"max_stratum_loss_pp": 5.0, "max_macro_loss_pp": 3.0, "breached": [], "verdict": "pass"}
+    paired = [
+        {"stratum": "math_knowledge", "n_items": 48, "diff_pp": 0.0, "ci_lo_pp": -39.2, "ci_hi_pp": 39.2},
+        {"stratum": "python", "n_items": 48, "diff_pp": 0.0, "ci_lo_pp": -6.25, "ci_hi_pp": 6.25},
+        {"stratum": "tools", "n_items": 48, "diff_pp": -18.75, "ci_lo_pp": -31.25, "ci_hi_pp": -8.33},
+    ]
+    counts = {"math_knowledge": (0, 0), "python": (1, 1), "tools": (0, 9)}
+    details = {"paired": [{"stratum": k, "wins": w, "losses": n} for k, (w, n) in counts.items()]}
+    facts = _general_facts({"caps": caps, "paired": paired}, details, "g")
+    assert "Hoeffding fallback" in facts["g.row.math_knowledge"]
+    assert "only 2 discordant items" in facts["g.row.python"]
+    assert facts["g.row.tools"].endswith("[\u221231.25, \u22128.33] | \u22125.00 pp | within cap |")

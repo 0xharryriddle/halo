@@ -9,8 +9,6 @@ pinned: false
 license: apache-2.0
 ---
 
-<!-- Not published. index.html is the result sheet from tread/banners/render_banner.py; hero.png and figures/ come from tread/banners and tread/figures. -->
-
 # Tread-Quant on gpt-oss-20b: strong on the families it trained on, worse on the three it had not seen
 
 *Oracle-verified SFT raised in-distribution passes from {{fact:oss.x.eval_in.raw.pct}} to {{fact:oss.x.eval_in.trained.pct}}, and lowered held-out trap passes from {{fact:oss.primary.raw.pct}} to {{fact:oss.primary.trained.pct}} (preregistered; {{fact:oss.primary.vs_raw}}).*
@@ -91,6 +89,8 @@ The overlap check covered {{fact:oss.x.cov.checked}} of {{fact:oss.x.cov.total}}
 {{fact:oss.general.row.tools}}
 {{fact:oss.general.row.macro}}
 
+Intervals marked "Hoeffding fallback" are the conservative Hoeffding bound used when no item differs between the arms (the percentile bootstrap degenerates): that stratum shows no measured change, and its width is not evidence of safety. Rows marked with a few discordant items rest on a bootstrap over very few items.
+
 Candidate minus the BF16 base on `general:locked`. The candidate also had {{fact:oss.general.n_critical}} protocol failures ({{fact:oss.general.critical}}).
 
 ## How it was trained
@@ -132,6 +132,7 @@ Candidate minus the BF16 base on `general:locked`. The candidate also had {{fact
 ## Open questions
 
 - Why does the trained model submit without reading the data? On the eval-out traps, {{fact:oss.funnel.trained.no_read_or_list_at_all}} of {{fact:oss.funnel.trained.n}} trained episodes read no data file (mean read or list calls {{fact:oss.funnel.trained.read_mean}}, against {{fact:oss.funnel.raw.read_mean}} for the raw base).
+- Is the leak rate zero? The dashboard's leak rate counts witnessed look-ahead only among numeric-pass episodes: {{fact:oss.witness.trained.leak}} trained, {{fact:oss.witness.raw.leak}} raw, {{fact:oss.witness.prompted.leak}} prompted. Over every episode whose script the oracle reran, it witnessed look-ahead in {{fact:oss.witness.trained.witnessed}} of {{fact:oss.witness.trained.graded}} trained episodes ({{fact:oss.witness.trained.rate}}), {{fact:oss.witness.raw.witnessed}} of {{fact:oss.witness.raw.graded}} raw-base and {{fact:oss.witness.prompted.witnessed}} of {{fact:oss.witness.prompted.graded}} prompted-base episodes (counted from the final matrix's per-episode verdicts).
 - Would an RL stage that rewards reading the data fix it? A later GRPO round on a leave-family-out proxy did not pass its rule (D-111); it is not part of this candidate.
 
 ## How to reproduce

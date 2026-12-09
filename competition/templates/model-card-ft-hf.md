@@ -27,7 +27,7 @@ Research use only. Do not use it to claim held-out research-integrity ability: i
 
 ### Training data
 
-SFT bundle `sft-qwen3-v4` (local copy), {{fact:qwen.bundle.rows}} rows (train + test), counted from the bundle's attribution fields:
+SFT bundle `sft-qwen3-v4` (local copy), {{fact:qwen.bundle.rows}} rows = train {{fact:qwen.bundle.train}} + test {{fact:qwen.bundle.test}}, counted from the bundle's attribution fields. The fit used the train split: one epoch at batch 1 × 4 accumulation steps is {{fact:qwen.train.steps}} optimizer steps.
 
 | Source | Rows | License / terms |
 |---|---|---|
@@ -40,7 +40,7 @@ SFT bundle `sft-qwen3-v4` (local copy), {{fact:qwen.bundle.rows}} rows (train + 
 
 Source: `evidence/qwen-v4/phase3-decision.json` (local, not the binding gate output: {{fact:qwen.evidence_gap}}).
 
-| Dev warm-start panel (3 seeds) | Passes |
+| Dev warm-start panel (1 locked seed, seed 1; 48 pairs = 96 episodes per arm) | Passes |
 |---|---|
 | Trained v4 | {{fact:qwen.dev.trained}} |
 | Raw base | {{fact:qwen.dev.raw}} |
@@ -61,4 +61,4 @@ General-capability retention on `general:dev` (not `general:locked`): **blocked*
 
 ## Reproduce
 
-`tread_quant/RUNBOOK.md`, D-089, D-090, D-100. Result sheet: `tread/banners/out/ft-hf.html`.
+`tread_quant/RUNBOOK.md`, D-089, D-090, D-100.

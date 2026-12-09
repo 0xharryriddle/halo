@@ -2,8 +2,6 @@
 
 **Diagnostic entry, no final evaluation (D-100).** This track stopped at v4 before a final run; on the leave-family-out development panel every Qwen arm, the base included, scored 0 of 84 trap episodes (D-111). It is submitted to document the recipe, the data and the negative result, not as a scored model.
 
-<!-- DRAFT in competition/drafts/. Goes on the ft-hf branch. One page at most. -->
-
 ## Track
 
 - Track: ft-hf
@@ -35,7 +33,7 @@ Halo, `OpenAssistant/oasst1` and `NousResearch/hermes-function-calling-v1` (Apac
 
 ## Limits
 
-No final evaluation; retention blocked; dev data only; same T66 `run.command` limit as the other track.
+No final evaluation; retention blocked; dev data only. `run.command` is the offline Docker scoring command; it has not been rehearsed on a clean node, so `run.minutes` is empty (T66).
 
 ## Acknowledgment
 

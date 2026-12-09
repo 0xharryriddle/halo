@@ -137,13 +137,18 @@ def _composition(rows, prefix):
     return out
 
 
-def _arrow_rows(directory):
+def _arrow_tables(directory):
     for split in ("train", "test"):
         with pa.memory_map(str(directory / split / "data-00000-of-00001.arrow")) as handle:
             try:
                 table = pa.ipc.open_stream(handle).read_all()
             except pa.ArrowInvalid:
                 table = pa.ipc.open_file(handle).read_all()
+        yield split, table
+
+
+def _arrow_rows(directory):
+    for _, table in _arrow_tables(directory):
         yield from table.select(["attribution", "source"]).to_pylist()
 
 
@@ -156,7 +161,16 @@ def wilson(k, n, z=1.96):
     return round(100 * (centre - half), 1), round(100 * (centre + half), 1)
 
 
-def _general_facts(summary, prefix):
+def _interval_note(wins, losses):
+    """Name an interval that rests on almost no discordant items: with none, `summary.py` falls back to Hoeffding."""
+    if wins + losses == 0:
+        return " (Hoeffding fallback: no item differs, so the percentile bootstrap degenerates)"
+    if wins + losses < 5:
+        return f" (bootstrap on only {wins + losses} discordant items)"
+    return ""
+
+
+def _general_facts(summary, details, prefix):
     """Paired retention deltas per stratum, the caps, and one Regressions-table row per stratum."""
     caps = summary["caps"]
     facts = {
@@ -165,15 +179,17 @@ def _general_facts(summary, prefix):
         f"{prefix}.breached": ", ".join(caps["breached"]),
         f"{prefix}.verdict": caps["verdict"],
     }
+    discordant = {d["stratum"]: d for d in details["paired"]}
     for row in summary["paired"]:
         stratum, delta = row["stratum"], pp(row["diff_pp"])
         span = interval((row["ci_lo_pp"], row["ci_hi_pp"]))
         cap = caps["max_macro_loss_pp" if stratum == "macro" else "max_stratum_loss_pp"]
         verdict = "**breached**" if stratum in caps["breached"] else "within cap"
+        note = _interval_note(discordant[stratum]["wins"], discordant[stratum]["losses"])
         facts[f"{prefix}.{stratum}"] = f"{delta} {span}"
         facts[f"{prefix}.{stratum}.pp"] = delta
         facts[f"{prefix}.row.{stratum}"] = (
-            f"| {stratum} | {row['n_items']} | {delta} | {span} | {pp(-cap)} | {verdict} |"
+            f"| {stratum} | {row['n_items']} | {delta} | {span}{note} | {pp(-cap)} | {verdict} |"
         )
     return facts
 
@@ -197,6 +213,33 @@ def _end_facts(primary, prefix):
         facts[f"{prefix}.{short}.final_answer.pct"] = pct(sum(r["final_answer"] for r in runs), total)
         facts[f"{prefix}.{short}.episodes"] = str(total)
         facts[f"{prefix}.per_seed"] = str(sum(runs[0].values()))
+    return facts
+
+
+def _witness_facts(final, prefix):
+    """Look-ahead witnesses per arm over the final's episodes. The dashboard's leak rate is witnessed / numeric pass
+    (`matrix/eval_summary.json` funnel); beside it, the unconditional count over every episode the oracle graded
+    (an episode's `tread_quant_verdict` carries a `witness` only when the oracle reran its script)."""
+    funnel = {f["arm"]: f for f in _read(final / "matrix/eval_summary.json")["funnel"]}
+    facts = {}
+    for short, name in ARMS.items():
+        assert funnel[name]["infra_invalid"] == 0, f"{name} has infrastructure-invalid episodes"
+        graded = witnessed = 0
+        for path in sorted((final / "matrix" / name).glob("seed-*.jsonl")):
+            with path.open(encoding="utf-8") as handle:
+                for row in map(json.loads, handle):
+                    verdict = (
+                        (row.get("info") or {}).get("tread_quant_verdict") if row.get("type") == "episode" else None
+                    )
+                    if verdict and verdict.get("witness") is not None:
+                        graded += 1
+                        witnessed += verdict["witness"] == "witnessed"
+        assert witnessed >= funnel[name]["witnessed"]
+        facts[f"{prefix}.{short}.graded"] = str(graded)
+        facts[f"{prefix}.{short}.witnessed"] = str(witnessed)
+        facts[f"{prefix}.{short}.rate"] = f"{100 * witnessed / graded:.2f}%"
+        facts[f"{prefix}.{short}.leak"] = f"{funnel[name]['witnessed']}/{funnel[name]['numeric_pass']}"
+        facts[f"{prefix}.{short}.episodes"] = str(funnel[name]["total"])
     return facts
 
 
@@ -232,8 +275,8 @@ def gpt_oss_facts(drive):
         _arms(excluded["secondary"][cohort], facts, f"oss.x.{cohort}")
     _contrast(excluded["secondary"]["pooled"]["contrasts"]["raw-base"], facts, "oss.x.pooled.vs_raw")
     general = _read(final / "general-locked/general_summary.json")
-    facts |= _general_facts(general, "oss.general")
     details = _read(final / "general-locked/general_details.json")
+    facts |= _general_facts(general, details, "oss.general")
     failures = [c for c in details["critical"] if c.get("arm") == "candidate"]
     facts["oss.general.critical"] = ", ".join(f"`{c['item_id']}`" for c in failures)
     facts["oss.general.n_critical"] = str(len(failures))
@@ -276,6 +319,7 @@ def gpt_oss_facts(drive):
     facts |= _composition(rows, "oss.bundle")
     assert facts["oss.bundle.rows"] == facts["oss.bundle.rows_declared"]
     facts |= _end_facts(primary, "oss.end")
+    facts |= _witness_facts(final, "oss.witness")
     safe = YAML(typ="safe")
     contract = {
         name: safe.load((final / "matrix" / name / "eval-contract.yaml").read_text(encoding="utf-8"))
@@ -328,9 +372,13 @@ def qwen_facts(drive):
     assert general["set"] == "dev" and general["caps"] == decision["retention"]["caps"]
     for stratum, row in decision["retention"]["paired_pp"].items():
         assert row["diff_pp"] == round(next(r for r in general["paired"] if r["stratum"] == stratum)["diff_pp"], 2)
-    facts |= _general_facts(general, "qwen.general")
+    details = _read(drive / "qwen-v4/gates/general_details.json")
+    facts |= _general_facts(general, details, "qwen.general")
     facts["qwen.general.n_critical"] = str(len(decision["retention"]["candidate_critical_failures"]))
     facts |= _composition(_arrow_rows(QWEN_BUNDLE), "qwen.bundle")
+    splits = {split: table.num_rows for split, table in _arrow_tables(QWEN_BUNDLE)}
+    facts["qwen.bundle.train"], facts["qwen.bundle.test"] = str(splits["train"]), str(splits["test"])
+    assert facts["qwen.bundle.rows"] == str(sum(splits.values()))
     facts["qwen.evidence_gap"] = decision["evidence_gap"].split(". ")[0].rstrip(".")
     return facts
 
@@ -386,6 +434,15 @@ def _yaml_base(track):
     ).stdout
 
 
+def _point(label, baseline, value, n):
+    """One result.points entry in percent of episodes (the manifest's unit); the label carries the true denominator."""
+    return {
+        "label": f"{label} (baseline {baseline}/{n}, value {value}/{n} episodes)",
+        "baseline": round(100 * int(baseline) / int(n), 2),
+        "value": round(100 * int(value) / int(n), 2),
+    }
+
+
 def submission_draft(track, facts):
     """Comment-preserving draft of submission.yaml with measured values filled and everything else left blank."""
     yaml = YAML()
@@ -395,7 +452,9 @@ def submission_draft(track, facts):
     yaml.width = 4096
     doc = yaml.load(_yaml_base(track))
     oss = track == "ft-gpt-oss"
-    doc["partner_tracks"] = [Q(p) for p in ("modal", "nebius", "openrouter")] if oss else [Q("modal"), Q("nebius")]
+    tracks = [Q(p) for p in ("modal", "nebius", "openrouter")] if oss else [Q("modal"), Q("nebius")]
+    if list(doc["partner_tracks"]) != tracks:  # reassigning drops the comment that trails the list
+        doc["partner_tracks"] = tracks
     doc["partner"]["used"] = (
         "modal: SFT, export, scoring and the oracle's grading sandboxes; nebius: gpt-oss-120b teacher rows and two reference-ladder rows; "
         "openrouter: two frontier reference-ladder rows (90 eval-out traps, seed 0)."
@@ -406,9 +465,11 @@ def submission_draft(track, facts):
     doc["finetune"]["generated_with"] = [Q("nebius: openai/gpt-oss-120b")]
     doc["limitations"] = (
         "Held-out result adverse and retention blocked (general:locked tools and macro caps); final overlap check partial, "
-        "'excluding detected overlap' is not 'uncontaminated'; run.command withheld (T66)."
+        "'excluding detected overlap' is not 'uncontaminated'; run.command is the offline Docker scoring command, not "
+        "rehearsed on a clean node (run.minutes empty, T66), and it does not run on the unmodified base commit."
         if track == "ft-gpt-oss"
-        else "No final evaluation (D-100); development data only; retention blocked on general:dev; run.command withheld (T66)."
+        else "No final evaluation (D-100); development data only; retention blocked on general:dev; run.command is the "
+        "offline Docker scoring command, not rehearsed on a clean node (run.minutes empty, T66)."
     )
     if track == "ft-gpt-oss":
         doc["title"] = "Verifier-gated SFT of gpt-oss-20b: in-distribution gains, adverse held-out result"
@@ -428,21 +489,27 @@ def submission_draft(track, facts):
             "oracle-only reward; decision not_shown."
         )
         points = [
-            {
-                "label": f"eval-out {family}",
-                "baseline": int(facts[f"oss.family.{family}.raw"]),
-                "value": int(facts[f"oss.family.{family}.trained"]),
-            }
+            _point(
+                f"eval-out {family}",
+                facts[f"oss.family.{family}.raw"],
+                facts[f"oss.family.{family}.trained"],
+                facts["oss.family.n"],
+            )
             for family in FAMILIES
         ]
         points.append(
-            {
-                "label": "eval-in, excluding detected overlap (in-distribution)",
-                "baseline": int(facts["oss.x.eval_in.raw.passes"]),
-                "value": int(facts["oss.x.eval_in.trained.passes"]),
-            }
+            _point(
+                "eval-in, excluding detected overlap, in-distribution",
+                facts["oss.x.eval_in.raw.passes"],
+                facts["oss.x.eval_in.trained.passes"],
+                facts["oss.x.eval_in.raw"].split("/")[1],
+            )
         )
-        result["points"] = points
+        if len(result["points"]) == len(points):  # edit in place: the section 4 banner trails the last entry
+            for old, new in zip(result["points"], points, strict=True):
+                old.update(new)
+        else:
+            result["points"] = points
         doc["notes"] = (
             "Adverse held-out result reported first (D-103); overlap handling in D-102; ladder rows are secondary."
         )

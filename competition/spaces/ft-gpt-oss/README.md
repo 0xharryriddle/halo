@@ -9,8 +9,6 @@ pinned: false
 license: apache-2.0
 ---
 
-<!-- Not published. index.html is the result sheet from tread/banners/render_banner.py; hero.png and figures/ come from tread/banners and tread/figures. -->
-
 # Tread-Quant on gpt-oss-20b: strong on the families it trained on, worse on the three it had not seen
 
 *Oracle-verified SFT raised in-distribution passes from 24.1% to 93.4%, and lowered held-out trap passes from 10.4% to 3.3% (preregistered; −7.04 pp [−11.11, −2.96]).*
@@ -94,11 +92,13 @@ The overlap check covered 216 of 790 trained research items at item level; the r
 
 | Stratum | Items | Δ pp | 95% interval | Cap | Verdict |
 |---|---|---|---|---|---|
-| python | 48 | +0.00 pp | [−6.25, +6.25] | −5.00 pp | within cap |
-| instruction | 48 | +4.17 pp | [−4.17, +12.50] | −5.00 pp | within cap |
-| math_knowledge | 48 | +0.00 pp | [−39.21, +39.21] | −5.00 pp | within cap |
+| python | 48 | +0.00 pp | [−6.25, +6.25] (bootstrap on only 2 discordant items) | −5.00 pp | within cap |
+| instruction | 48 | +4.17 pp | [−4.17, +12.50] (bootstrap on only 4 discordant items) | −5.00 pp | within cap |
+| math_knowledge | 48 | +0.00 pp | [−39.21, +39.21] (Hoeffding fallback: no item differs, so the percentile bootstrap degenerates) | −5.00 pp | within cap |
 | tools | 48 | −18.75 pp | [−31.25, −8.33] | −5.00 pp | **breached** |
 | macro | 192 | −3.65 pp | [−7.29, 0.00] | −3.00 pp | **breached** |
+
+Intervals marked "Hoeffding fallback" are the conservative Hoeffding bound used when no item differs between the arms (the percentile bootstrap degenerates): that stratum shows no measured change, and its width is not evidence of safety. Rows marked with a few discordant items rest on a bootstrap over very few items.
 
 Candidate minus the BF16 base on `general:locked`. The candidate also had 2 protocol failures (`repair-129`, `ifeval-3081`).
 
@@ -141,6 +141,7 @@ Candidate minus the BF16 base on `general:locked`. The candidate also had 2 prot
 ## Open questions
 
 - Why does the trained model submit without reading the data? On the eval-out traps, 257 of 270 trained episodes read no data file (mean read or list calls 0.05, against 2.43 for the raw base).
+- Is the leak rate zero? The dashboard's leak rate counts witnessed look-ahead only among numeric-pass episodes: 0/403 trained, 0/163 raw, 0/130 prompted. Over every episode whose script the oracle reran, it witnessed look-ahead in 6 of 647 trained episodes (0.93%), 1 of 221 raw-base and 1 of 182 prompted-base episodes (counted from the final matrix's per-episode verdicts).
 - Would an RL stage that rewards reading the data fix it? A later GRPO round on a leave-family-out proxy did not pass its rule (D-111); it is not part of this candidate.
 
 ## How to reproduce

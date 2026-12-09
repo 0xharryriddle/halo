@@ -27,7 +27,7 @@ Research use only. Do not use it to claim held-out research-integrity ability: i
 
 ### Training data
 
-SFT bundle `sft-qwen3-v4` (local copy), 2408 rows (train + test), counted from the bundle's attribution fields:
+SFT bundle `sft-qwen3-v4` (local copy), 2408 rows = train 2278 + test 130, counted from the bundle's attribution fields. The fit used the train split: one epoch at batch 1 × 4 accumulation steps is 570 optimizer steps.
 
 | Source | Rows | License / terms |
 |---|---|---|
@@ -40,7 +40,7 @@ SFT bundle `sft-qwen3-v4` (local copy), 2408 rows (train + test), counted from t
 
 Source: `evidence/qwen-v4/phase3-decision.json` (local, not the binding gate output: tread_quant.gates pair-summary/warm-start NOT run: the v4 trained arm ran at commit edcd5733 while the reused v3 raw/prompted base arms ran at 35381856, and the pair-summary requires identical Modal execution contexts (gate_panels.py:208)).
 
-| Dev warm-start panel (3 seeds) | Passes |
+| Dev warm-start panel (1 locked seed, seed 1; 48 pairs = 96 episodes per arm) | Passes |
 |---|---|
 | Trained v4 | 96/96 |
 | Raw base | 0/96 |
@@ -61,4 +61,4 @@ General-capability retention on `general:dev` (not `general:locked`): **blocked*
 
 ## Reproduce
 
-`tread_quant/RUNBOOK.md`, D-089, D-090, D-100. Result sheet: `tread/banners/out/ft-hf.html`.
+`tread_quant/RUNBOOK.md`, D-089, D-090, D-100.

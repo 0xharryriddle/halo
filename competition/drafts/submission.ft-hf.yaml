@@ -31,6 +31,8 @@ track: "ft-hf"
 partner_tracks:
 - "modal"
 - "nebius"
+
+# One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
 title: "Verifier-gated SFT of Qwen3-4B-Instruct-2507: development only"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
@@ -163,7 +165,7 @@ artifacts:          #
 agents:             # coding agents used
 - {name: "omp (oh-my-pi) coding agent", model: "anthropic/claude-opus-5-5 (orchestrator); anthropic/claude-sonnet-5-5 (subagents)"}
 notes: "Dev warm-start panel only; see model card." # free form: anything else the judges should know
-limitations: "No final evaluation (D-100); development data only; retention blocked on general:dev; run.command withheld (T66)." # free form: where it does not help, what it costs, what you did not test
+limitations: "No final evaluation (D-100); development data only; retention blocked on general:dev; run.command is the offline Docker scoring command, not rehearsed on a clean node (run.minutes empty, T66)." # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

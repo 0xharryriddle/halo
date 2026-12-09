@@ -58,6 +58,8 @@ Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 se
 
 Failure analysis (descriptive, `evidence/diag/funnels.md`): on these traps the trained model ran its solution in {{fact:oss.funnel.trained.ran_solution}}/{{fact:oss.funnel.trained.n}} episodes and passed the contract in {{fact:oss.funnel.trained.contract_ok}}, against {{fact:oss.funnel.raw.contract_ok}} for the raw base; it read the data files in far fewer episodes (mean read/list calls {{fact:oss.funnel.trained.read_mean}} vs {{fact:oss.funnel.raw.read_mean}}; {{fact:oss.funnel.trained.no_read_or_list_at_all}} of {{fact:oss.funnel.trained.n}} episodes read no file).
 
+Look-ahead witnesses (all {{fact:oss.witness.trained.episodes}} final episodes per arm, counted from the per-episode oracle verdicts of the final matrix, `matrix/<arm>/seed-N.jsonl`): the dashboard's leak rate counts witnessed look-ahead only among numeric-pass episodes, and is {{fact:oss.witness.trained.leak}} for the trained model, {{fact:oss.witness.raw.leak}} for the raw base and {{fact:oss.witness.prompted.leak}} for the prompted base. Counted unconditionally over every episode whose script the oracle reran, it witnessed look-ahead in {{fact:oss.witness.trained.witnessed}} of {{fact:oss.witness.trained.graded}} trained episodes ({{fact:oss.witness.trained.rate}}), {{fact:oss.witness.raw.witnessed}} of {{fact:oss.witness.raw.graded}} raw-base ({{fact:oss.witness.raw.rate}}) and {{fact:oss.witness.prompted.witnessed}} of {{fact:oss.witness.prompted.graded}} prompted-base ({{fact:oss.witness.prompted.rate}}) episodes.
+
 ### 2. In-distribution (the seven trained families; not generalisation)
 
 | Measure | Trained | Raw base | Prompted base |
@@ -67,7 +69,7 @@ Failure analysis (descriptive, `evidence/diag/funnels.md`): on these traps the t
 | **Excluding detected overlap**: pooled | {{fact:oss.x.pooled.trained}} | {{fact:oss.x.pooled.raw}} | {{fact:oss.x.pooled.prompted}} |
 | **Excluding detected overlap**: clean twin | {{fact:oss.x.clean_twin.trained}} | {{fact:oss.x.clean_twin.raw}} | {{fact:oss.x.clean_twin.prompted}} |
 
-"Excluding detected overlap" removes {{fact:oss.x.excluded_items}} final items in {{fact:oss.x.worlds}} worlds whose text or reference overlaps the training bundle (D-102). It is post-hoc handling fixed before scoring and is **not** "uncontaminated": the check covered {{fact:oss.x.cov.checked}} of {{fact:oss.x.cov.total}} trained research items at item level (the rest by row text only) and {{fact:oss.x.cov.unregenerated}} Dec-5 train items could not be regenerated (`evidence/secondary_excluding_detected_overlap.json`, `coverage`). Pooled trained − raw on that set: {{fact:oss.x.pooled.vs_raw}} (interval method `{{fact:oss.x.pooled.vs_raw.method}}`); it includes the adverse held-out cohort. Trap and clean twin both passed in {{fact:oss.all.trained_both}} of {{fact:oss.all.pairs}} world-seed pairs for the trained model.
+"Excluding detected overlap" removes {{fact:oss.x.excluded_items}} final items in {{fact:oss.x.worlds}} worlds whose text or reference overlaps the training bundle (D-102). It is post-hoc handling fixed before scoring and is **not** "uncontaminated": the check covered {{fact:oss.x.cov.checked}} of {{fact:oss.x.cov.total}} trained research items at item level (the rest by row text only) and {{fact:oss.x.cov.unregenerated}} Dec-5 train items could not be regenerated (`evidence/secondary_excluding_detected_overlap.json`, `coverage`). Pooled trained − raw on that set: {{fact:oss.x.pooled.vs_raw}} (interval method `{{fact:oss.x.pooled.vs_raw.method}}`, the conservative Hoeffding fallback, so the interval is wide); it includes the adverse held-out cohort. Trap and clean twin both passed in {{fact:oss.all.trained_both}} of {{fact:oss.all.pairs}} world-seed pairs for the trained model.
 
 ### 3. General-capability retention (`general:locked`, BF16 base): **blocked**
 
@@ -78,6 +80,8 @@ Failure analysis (descriptive, `evidence/diag/funnels.md`): on these traps the t
 {{fact:oss.general.row.math_knowledge}}
 {{fact:oss.general.row.tools}}
 {{fact:oss.general.row.macro}}
+
+Intervals marked "Hoeffding fallback" are the conservative Hoeffding bound that `tread_quant/general/summary.py` uses when no item differs between the arms (the percentile bootstrap degenerates): that stratum shows no measured change, and its width is not evidence of safety. Rows marked with a few discordant items rest on a bootstrap over very few items.
 
 Breached caps: {{fact:oss.general.breached}}; verdict `{{fact:oss.general.verdict}}`; {{fact:oss.general.n_critical}} candidate protocol failures ({{fact:oss.general.critical}}). Source: `evidence/general-locked/general_summary.json`.
 
