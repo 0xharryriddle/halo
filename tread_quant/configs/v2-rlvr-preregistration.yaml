@@ -2,7 +2,7 @@
 # v1 (oss-sft-v3b-export) stays the reported baseline/ablation on final (D-103); final is never rescored,
 # reselected or used to choose a v2 recipe, family or checkpoint. Retrospective diagnosis of v1 is allowed.
 version: 1
-status: draft  # becomes binding when the owner approves Phase 2 and its decision is logged
+status: binding  # owner approved Phase 2 (Approval Card #2, 2026-12-09; stage-8 report §7); amendments below
 evaluation_contract:
   # Unchanged from v1 (budget-preregistration.yaml): same turns, tool calls and token budgets for every arm.
   max_turns: 8
@@ -54,3 +54,16 @@ binding_evaluation:
   retention: general:locked, all 192 items; PASS = <= 3 pp macro drop, <= 5 pp per stratum, no candidate critical or protocol failure
   decontamination: every v2 SFT row and every RL prompt and rollout row against fresh (world, lineage and text) before any fresh arm is scored; stop on any overlap
   reselection: none; a failing candidate is reported as failing
+amendments:
+  - date: 2026-12-09
+    when: after Probe 1B, before any H1 step metric or checkpoint score was read (H1 launched 14:08 UTC)
+    approved_by: owner, Approval Card #2
+    changes:
+      rl_training_families: >-
+        H1 drops missing-required-data (train pass@8 0.00 on 7 items x 8 samples: no gradient). The decision used
+        train items only.
+      h1_schedule: 25 steps, warmup_steps 3, checkpoints every 8 steps
+    governing_rule: >-
+      recipe_selection.go_rule above is unchanged and decides GO. Card #2 also stated "best checkpoint >= 5 pp over
+      base on dev or LFO and general:dev within 3 pp". That threshold is weaker than go_rule; it is recorded as an
+      exploratory continue signal and never as GO. If the two disagree, go_rule governs, and the report states both.
