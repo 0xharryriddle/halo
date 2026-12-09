@@ -6,7 +6,7 @@
       "path": "~/.cache/tq-ops/drive/dash-src/oss-final",
       "title": "Final matrix · SFT v3b (locked candidate)",
       "note": "Preregistered held-out evaluation of the candidate locked by D-101. The result is adverse and reported as such; superiority is not shown (D-103).",
-      "precision_note": "Served weights as recorded in each arm's launch record and vLLM engine log. The trained arm is a BF16 export; the base arms serve the official checkpoint (MXFP4 MoE weights). No same-precision BF16 base arm was run on the final split; a BF16 base ran only on the general retention sets (dev and locked; D-103)."
+      "precision_note": "Served weights as recorded in each arm's launch record and vLLM engine log. The trained arm is a BF16 export; the base arms serve the official checkpoint (MXFP4 MoE weights). The preregistered primary has these three arms only (D-103). After the final, a same-precision BF16 base was run as a secondary control on the 90 eval-out traps only (D-113): 26/270 passes, per seed 7 / 6 / 13, against 28/270 for the MXFP4 raw base and 9/270 trained (drive/oss-final/bf16-control.json); it does not change the primary analysis."
     },
     {
       "path": "~/.cache/tq-ops/drive/dash-src/oss-v4",

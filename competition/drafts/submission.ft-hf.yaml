@@ -31,8 +31,6 @@ track: "ft-hf"
 partner_tracks:
 - "modal"
 - "nebius"
-
-# One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
 title: "Verifier-gated SFT of Qwen3-4B-Instruct-2507: development only"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
@@ -56,10 +54,10 @@ base_commit: "3a2f14edf675a35eb8330a781918df6909521524"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # T66: unmodified base_commit lacks the Tread scorer; no approved alternative command/ref yet.
+  command: 'bash scripts/tread/score_model.sh --track ft-hf --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker'  # Documented scorer; no final was run on this track (D-100).
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  hardware: "H100"  # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
   minutes:          # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
@@ -159,7 +157,8 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
+agents:             # coding agents used
+- {name: "omp (oh-my-pi) coding agent", model: "anthropic/claude-opus-5-5 (orchestrator); anthropic/claude-sonnet-5-5 (subagents)"}
 notes: "Dev warm-start panel only; see model card." # free form: anything else the judges should know
 limitations: "No final evaluation (D-100); development data only; retention blocked on general:dev; run.command withheld (T66)." # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same

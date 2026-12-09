@@ -1,5 +1,5 @@
 ---
-license: apache-2.0   # {{PENDING:confirm after the teacher-rights review}}
+license: apache-2.0   # weights and adapter; Halo code under the Halo License (LICENSE-HALO.md)
 base_model: Qwen/Qwen3-4B-Instruct-2507
 library_name: peft
 tags: [tread-quant, halo-competition, ft-hf, quant-research, lora, development-only]
@@ -11,7 +11,7 @@ Supervised fine-tune of `Qwen/Qwen3-4B-Instruct-2507` with the Halo toolkit for 
 
 **There is no final evaluation for this track (D-100).** The remaining budget went to the gpt-oss hero track, so no held-out claim is made. Only development results exist, and general-capability retention was blocked.
 
-Hub repo: {{PENDING:HF repo id, created and made public only with owner approval}}. Hub upload is not done.
+Hub repo: [`0xharryriddle/tread-quant-qwen3-4b-sft-v4`](https://huggingface.co/0xharryriddle/tread-quant-qwen3-4b-sft-v4): the folded BF16 export of the v4 diagnostic candidate (no final evaluation, D-100) at the repository root, with the LoRA adapter under `resume_adapter/`. Trained with Halo (https://github.com/whitecircle/halo); Halo code is under the Halo License (`LICENSE-HALO.md`).
 
 ## Intended use and non-use
 
@@ -30,7 +30,7 @@ SFT bundle `sft-qwen3-v4` (local copy), {{fact:qwen.bundle.rows}} rows (train + 
 | Source | Rows | License / terms |
 |---|---|---|
 | First-party reference trajectories | {{fact:qwen.bundle.first_party}} | Released with the repository |
-| `openai/gpt-oss-120b` accepted teacher rows via Nebius Token Factory | {{fact:qwen.bundle.teacher}} | Nebius Token Factory Supplemental Terms (D-051); rights review before publication: {{PENDING:owner decision}} |
+| `openai/gpt-oss-120b` accepted teacher rows via Nebius Token Factory | {{fact:qwen.bundle.teacher}} | Nebius Token Factory Supplemental Terms (D-051); published with the owner's confirmation that the Nebius terms allow it (D-114) |
 | Replay: `OpenAssistant/oasst1` @ `fdf72ae0` | {{fact:qwen.bundle.replay.oasst1}} | Apache-2.0 (`tread_quant/replay_sources.json`) |
 | Replay: `NousResearch/hermes-function-calling-v1` @ `dae3e1d2` | {{fact:qwen.bundle.replay.hermes}} | Apache-2.0 (`tread_quant/replay_sources.json`) |
 

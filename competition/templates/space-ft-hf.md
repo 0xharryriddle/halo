@@ -26,7 +26,7 @@ Executable-oracle post-training on synthetic market-data research tasks with lea
 Verified traces (first-party references, hosted teacher rows, licensed replay) → LoRA SFT, stopped at v4 (D-100). Details: `tread_quant/RUNBOOK.md`.
 
 ## How to reproduce
-Commands in `competition/SUBMISSION.md`. {{PENDING:public repository link}}
+Commands in `competition/SUBMISSION.md`. Code: <https://github.com/0xharryriddle/halo/tree/ft-hf>.
 
 ## Third-party materials
 Base model; `oasst1` and `hermes-function-calling-v1` (Apache-2.0); Nebius-hosted `gpt-oss-120b` teacher rows (Nebius terms).
