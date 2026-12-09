@@ -1,0 +1,56 @@
+# v2 RLVR preregistration (DRAFT, written 2026-12-09 before any v2 probe, fit or score exists).
+# v1 (oss-sft-v3b-export) stays the reported baseline/ablation on final (D-103); final is never rescored,
+# reselected or used to choose a v2 recipe, family or checkpoint. Retrospective diagnosis of v1 is allowed.
+version: 1
+status: draft  # becomes binding when the owner approves Phase 2 and its decision is logged
+evaluation_contract:
+  # Unchanged from v1 (budget-preregistration.yaml): same turns, tool calls and token budgets for every arm.
+  max_turns: 8
+  max_tool_calls_per_turn: 1
+  rollout_max_tokens: 2560
+  rollout_max_episode_tokens: 9216
+  reasoning_effort: medium
+  seeding: per-request  # --seed derives one seed per row, sample and request (Halo #335 port); no seed in HALO_EVAL_EXTRA_BODY
+probes:
+  headroom:  # Probe 1B, before any v2 training
+    model: pinned T65 BF16 conversion of openai/gpt-oss-20b@6cee5e81ee83917806bbde320786a8fb61efebee
+    train_items: 32 rows sampled with seed 20261209 from the five RL training families (train split)
+    lfo_items: the 28 trap items of the v5 LFO panels (warm-start + exploration, signal-timing and point-in-time-fundamentals)
+    samples: 8
+    gate_1b:
+      h1_primary: pass@8 >= 0.40 on the train items and mixed share >= 0.50
+      shootout: 0.20 <= pass@8 < 0.40 (run H1 and H2)
+      investigate_or_pivot: pass@8 < 0.15 on train and LFO after harness bugs are ruled out
+recipe_selection:
+  # Dev only: dev panels, LFO holdout families and general:dev. No final, no fresh.
+  rl_training_families: [holdout-selection, missing-required-data, no-edge, return-algebra, survivorship]
+  lfo_holdout_families: [signal-timing, point-in-time-fundamentals]  # never trained on during selection
+  arms: [raw-base, base-bf16, prompted-base, h1-grpo, h2-sft-grpo]
+  h1: online environmental GRPO from the BF16 base, binary oracle reward, tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1.yaml
+  h2: light SFT (<= 1 epoch, lr <= 1e-5, no v1 template scripts, >= 50% multi-turn tool and abstention replay) then the H1 recipe
+  h2_entry_gate: general:dev PASS and inspect-before-write >= the base's rate before any RL on the H2 fit
+  go_rule: >-
+    The better of H1/H2 beats the stronger of raw-base and prompted-base by >= 10 pp on dev-warm-start trap
+    research_correct (paired 95% lower bound above 0), improves the LFO holdout traps at the point estimate,
+    and passes general:dev (<= 5 pp per stratum, <= 3 pp macro, no candidate critical or protocol failure).
+  pivot_rule: if no arm meets go_rule by 2026-12-10 22:00 CET, gpt-oss stops and the remaining HF credit moves to ft-hf.
+  checkpoint_selection: dev-warm-start and LFO only; the selected checkpoint is written to candidate-lock-v2.json before fresh opens
+behaviour_metrics:  # reported, not selection criteria
+  - inspect_before_write  # a data-touching call (list_files, read_file, or bash/python naming data) before the first write_file or run_solution
+  - reads_per_episode
+  - turn_cap_share
+  - output_budget_share
+  - accuracy_given_final_answer
+  - witnessed_leaks
+binding_evaluation:
+  split: fresh
+  salt: chosen privately by the owner; never printed, committed or shown to agents
+  composition: tread_quant/configs/final-split.yaml targets
+  arms: [raw-base, base-bf16, prompted-base, v2-trained]
+  seeds: [0, 1, 2]
+  primary: eval-out trap research_correct, v2-trained against raw-base and prompted-base, item weighted,
+    interval and fallback rules of primary-preregistration.yaml
+  report_separately: [fresh-world generalisation (eval-in families), unseen-family transfer (eval-out families)]
+  retention: general:locked, all 192 items; PASS = <= 3 pp macro drop, <= 5 pp per stratum, no candidate critical or protocol failure
+  decontamination: every v2 SFT row and every RL prompt and rollout row against fresh (world, lineage and text) before any fresh arm is scored; stop on any overlap
+  reselection: none; a failing candidate is reported as failing
