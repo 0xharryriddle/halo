@@ -56,7 +56,7 @@ Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 se
 | corporate-actions | 1 | 4 | 7 |
 | timestamp-alignment | 0 | 0 | 0 |
 
-Failure analysis (descriptive, `evidence/diag/diag.md`): on these traps the trained model ran its solution in 250/270 episodes and passed the contract in 93, against 46 for the raw base; it read the data files in far fewer episodes (mean read/list calls 0.05 vs 2.43; 257 of 270 episodes read no file).
+Failure analysis (descriptive, `evidence/diag/funnels.md`): on these traps the trained model ran its solution in 250/270 episodes and passed the contract in 93, against 46 for the raw base; it read the data files in far fewer episodes (mean read/list calls 0.05 vs 2.43; 257 of 270 episodes read no file).
 
 ### 2. In-distribution (the seven trained families; not generalisation)
 

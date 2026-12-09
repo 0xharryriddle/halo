@@ -125,7 +125,7 @@ Candidate minus the BF16 base on `general:locked`. The candidate also had 2 prot
 
 ![The trained model ends 73.3% of episodes with a final answer; the raw base ends 33.2% and runs into the turn cap or the output budget in the rest.](figures/F7-end-reasons.png)
 
-*The trained model ends 73.3% of episodes with a final answer; the raw base ends 33.2% and runs into the turn cap or the output budget in the rest.* End reason of every episode on all 306 final items, one bar per arm and seed; counts are printed in the segments. Final answer: trained (sft) 673/918, raw base 305/918, prompted base 265/918 episodes across 3 seeds. A final answer does not show the data was read (see evidence/diag/diag.md). Source: evidence/matrix/primary_analysis.json.
+*The trained model ends 73.3% of episodes with a final answer; the raw base ends 33.2% and runs into the turn cap or the output budget in the rest.* End reason of every episode on all 306 final items, one bar per arm and seed; counts are printed in the segments. Final answer: trained (sft) 673/918, raw base 305/918, prompted base 265/918 episodes across 3 seeds. A final answer does not show the data was read (see evidence/diag/funnels.md). Source: evidence/matrix/primary_analysis.json.
 
 ## Limitations
 
@@ -143,7 +143,7 @@ Candidate minus the BF16 base on `general:locked`. The candidate also had 2 prot
 
 ## How to reproduce
 
-Commands in `competition/SUBMISSION.md`. Code: <https://github.com/0xharryriddle/halo/tree/work>. Checkpoint: <https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b>. Data, evaluation prompts, receipts and agent trajectories: <https://huggingface.co/datasets/0xharryriddle/tread-quant-data>.
+Commands in `competition/SUBMISSION.md`. Code: <https://github.com/0xharryriddle/halo/tree/work>. Checkpoint: <https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b>. Data, evaluation prompts, receipts: <https://huggingface.co/datasets/0xharryriddle/tread-quant-data>.
 
 ## Third-party materials
 

@@ -56,7 +56,7 @@ Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 se
 | corporate-actions | {{fact:oss.family.corporate-actions.trained}} | {{fact:oss.family.corporate-actions.raw}} | {{fact:oss.family.corporate-actions.prompted}} |
 | timestamp-alignment | {{fact:oss.family.timestamp-alignment.trained}} | {{fact:oss.family.timestamp-alignment.raw}} | {{fact:oss.family.timestamp-alignment.prompted}} |
 
-Failure analysis (descriptive, `evidence/diag/diag.md`): on these traps the trained model ran its solution in {{fact:oss.funnel.trained.ran_solution}}/{{fact:oss.funnel.trained.n}} episodes and passed the contract in {{fact:oss.funnel.trained.contract_ok}}, against {{fact:oss.funnel.raw.contract_ok}} for the raw base; it read the data files in far fewer episodes (mean read/list calls {{fact:oss.funnel.trained.read_mean}} vs {{fact:oss.funnel.raw.read_mean}}; {{fact:oss.funnel.trained.no_read_or_list_at_all}} of {{fact:oss.funnel.trained.n}} episodes read no file).
+Failure analysis (descriptive, `evidence/diag/funnels.md`): on these traps the trained model ran its solution in {{fact:oss.funnel.trained.ran_solution}}/{{fact:oss.funnel.trained.n}} episodes and passed the contract in {{fact:oss.funnel.trained.contract_ok}}, against {{fact:oss.funnel.raw.contract_ok}} for the raw base; it read the data files in far fewer episodes (mean read/list calls {{fact:oss.funnel.trained.read_mean}} vs {{fact:oss.funnel.raw.read_mean}}; {{fact:oss.funnel.trained.no_read_or_list_at_all}} of {{fact:oss.funnel.trained.n}} episodes read no file).
 
 ### 2. In-distribution (the seven trained families; not generalisation)
 

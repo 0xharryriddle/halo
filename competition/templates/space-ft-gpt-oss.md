@@ -134,7 +134,7 @@ Candidate minus the BF16 base on `general:locked`. The candidate also had {{fact
 
 ## How to reproduce
 
-Commands in `competition/SUBMISSION.md`. Code: <https://github.com/0xharryriddle/halo/tree/work>. Checkpoint: <https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b>. Data, evaluation prompts, receipts and agent trajectories: <https://huggingface.co/datasets/0xharryriddle/tread-quant-data>.
+Commands in `competition/SUBMISSION.md`. Code: <https://github.com/0xharryriddle/halo/tree/work>. Checkpoint: <https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b>. Data, evaluation prompts, receipts: <https://huggingface.co/datasets/0xharryriddle/tread-quant-data>.
 
 ## Third-party materials
 
