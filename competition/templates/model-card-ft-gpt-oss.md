@@ -5,13 +5,19 @@ library_name: peft
 tags: [tread-quant, halo-competition, ft-gpt-oss, quant-research, lora, negative-result]
 ---
 
-# Tread-Quant (gpt-oss-20b) — LoRA adapter, SFT only
+# Tread-Quant (gpt-oss-20b): SFT checkpoint, adverse held-out result
+
+![Tread-Quant gpt-oss-20b](figures/hero.png)
 
 Supervised fine-tune of `openai/gpt-oss-20b` (revision `{{fact:oss.lock.base_revision}}`) with the Halo toolkit for the White Circle Halo Competition, track `ft-gpt-oss`. It writes `solution.py` for synthetic market-data research tasks graded by a confined executable oracle.
 
 **Headline: the preregistered held-out claim was not shown, and the result is adverse.** On the eval-out trap cohort (`{{fact:oss.primary.items}}` items × {{fact:oss.seeds}} seeds) the trained model passed {{fact:oss.primary.trained}} episodes ({{fact:oss.primary.trained.pct}}), the raw base {{fact:oss.primary.raw}} ({{fact:oss.primary.raw.pct}}) and the prompted base {{fact:oss.primary.prompted}} ({{fact:oss.primary.prompted.pct}}). Trained − raw: {{fact:oss.primary.vs_raw}} ({{fact:oss.primary.vs_raw.wl}}, trained vs raw, over item-seed pairs); trained − prompted: {{fact:oss.primary.vs_prompted}}. Decision: `{{fact:oss.decision}}`.
 
-**Seed disclosure (D-112).** Each eval request used the run's constant sampling seed for every item and turn (`eval_matrix.py` `eval_extra_body`); within a seed, many items of a family open with an identical first assistant turn (303–473 of 918 episodes per arm on the final, comparing text and tool calls with arguments), so items are not independent samples and the paired interval understates seed uncertainty. Per seed, eval-out trap passes were trained {{fact:oss.seed.trained}} vs raw {{fact:oss.seed.raw}} and prompted {{fact:oss.seed.prompted}} (of {{fact:oss.primary.items}}). See D-112. A same-precision BF16 base, run afterwards as a secondary control on the eval-out traps only (D-113), scored 26/270 (per seed 7 / 6 / 13), close to the MXFP4 raw base, so the precision change does not explain the result.
+![{{fact:fig.F1.title}}](figures/F1-heldout.png)
+
+*{{fact:fig.F1.title}}* {{fact:fig.F1.body}}
+
+**Seed disclosure (D-112).** Each eval request used the run's constant sampling seed for every item and turn (`eval_matrix.py` `eval_extra_body`). Within a seed, many items of a family open with an identical whole first assistant turn ({{fact:oss.seed.first_turn.range}} of {{fact:oss.seed.first_turn.n}} episodes per arm, comparing text and tool calls with arguments), so items are not independent samples and the paired interval understates seed uncertainty. Per seed, eval-out trap passes were trained {{fact:oss.seed.trained}}, raw {{fact:oss.seed.raw}} and prompted {{fact:oss.seed.prompted}} (of {{fact:oss.primary.items}}). **Precision control (D-113).** A same-precision BF16 base, run afterwards on the eval-out traps only, passed {{fact:oss.bf16.count}} (per seed {{fact:oss.bf16.per_seed}}), close to the MXFP4 raw base, so the precision change of the trained export does not explain the result.
 
 Hub repo: [`0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b`](https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b): the folded BF16 checkpoint scored on the final at the repository root, with the LoRA adapter under `resume_adapter/`. Trained with Halo (https://github.com/whitecircle/halo); Halo code is under the Halo License (`LICENSE-HALO.md`).
 
@@ -22,12 +28,12 @@ Research use: studying what oracle-verified SFT does to backtest hygiene in a sm
 ## Training
 
 - Base: `openai/gpt-oss-20b` at the pinned revision above; Harmony chat template, reasoning on the analysis channel trained.
-- SFT only: LoRA r={{fact:oss.train.rank}}, α={{fact:oss.train.alpha}}, LR {{fact:oss.train.lr}}, {{fact:oss.train.epochs}} epochs ({{fact:oss.train.steps}} optimizer steps), `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`; LR, rank and α were read from that config and checked against the run's pinned recipe (sha256 `{{fact:oss.train.pinned_sha}}…`, the recipe locked in `oss-final/candidate-lock.json`) and the run's `trainer_state.json` (peak LR, final epoch). Candidate: the final-epoch export ({{fact:oss.lock.export}}), adapter sha256 `{{fact:oss.lock.adapter_sha}}…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
+- SFT only: LoRA r={{fact:oss.train.rank}}, α={{fact:oss.train.alpha}}, LR {{fact:oss.train.lr}}, {{fact:oss.train.epochs}} epochs ({{fact:oss.train.steps}} optimizer steps), `tread_quant/configs/sft-gpt-oss-20b-lora.yaml`; LR, rank and α were read from that config and checked against the run's pinned recipe (sha256 `{{fact:oss.train.pinned_sha}}…`, the recipe locked in `evidence/candidate-lock.json`) and the run's `trainer_state.json` (peak LR, final epoch). Candidate: the final-epoch export (the folded checkpoint in this repository), adapter sha256 `{{fact:oss.lock.adapter_sha}}…`, locked before the final was opened (D-101). The repair candidate v4 was not locked. No GRPO stage is part of this candidate.
 - Reward/gate: oracle pass/fail only. White Circle is not used (D-091).
 
 ### Training data
 
-SFT bundle (`sft-gpt-oss`, {{fact:oss.bundle.rows}} rows = train {{fact:oss.bundle.train}} + test {{fact:oss.bundle.test}}), counted from `oss-final/decontam/sft-gpt-oss-bundle-rows.jsonl`:
+SFT bundle (`sft-gpt-oss`, {{fact:oss.bundle.rows}} rows = train {{fact:oss.bundle.train}} + test {{fact:oss.bundle.test}}), published as `sft/gpt-oss-v3b` in the dataset repository:
 
 | Source | Rows | License / terms |
 |---|---|---|
@@ -37,9 +43,9 @@ SFT bundle (`sft-gpt-oss`, {{fact:oss.bundle.rows}} rows = train {{fact:oss.bund
 
 OpenAI API outputs are excluded (D-033).
 
-## Evaluation (all numbers from `oss-final/` artifacts)
+## Evaluation (numbers from the published `evidence/` receipts)
 
-Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 seeds, final split: {{fact:oss.final_split_sha}}… split hash, preregistration {{fact:oss.prereg_sha}}…. Primary file: `oss-final/matrix/primary_analysis.json`.
+Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 seeds, final split: {{fact:oss.final_split_sha}}… split hash, preregistration {{fact:oss.prereg_sha}}…. Primary file: `evidence/matrix/primary_analysis.json`.
 
 ### 1. Held-out (primary, adverse)
 
@@ -50,7 +56,7 @@ Candidate versus the official MXFP4 base (raw and prompted), same contexts, 3 se
 | corporate-actions | {{fact:oss.family.corporate-actions.trained}} | {{fact:oss.family.corporate-actions.raw}} | {{fact:oss.family.corporate-actions.prompted}} |
 | timestamp-alignment | {{fact:oss.family.timestamp-alignment.trained}} | {{fact:oss.family.timestamp-alignment.raw}} | {{fact:oss.family.timestamp-alignment.prompted}} |
 
-Failure analysis (descriptive, `oss-final/diag/diag.md`): on these traps the trained model ran its solution in {{fact:oss.funnel.trained.ran_solution}}/{{fact:oss.funnel.trained.n}} episodes and passed the contract in {{fact:oss.funnel.trained.contract_ok}}, against {{fact:oss.funnel.raw.contract_ok}} for the raw base; it read the data files in far fewer episodes (mean read/list calls {{fact:oss.funnel.trained.read_mean}} vs {{fact:oss.funnel.raw.read_mean}}; {{fact:oss.funnel.trained.no_read_or_list_at_all}} of {{fact:oss.funnel.trained.n}} episodes read no file).
+Failure analysis (descriptive, `evidence/diag/funnels.md`): on these traps the trained model ran its solution in {{fact:oss.funnel.trained.ran_solution}}/{{fact:oss.funnel.trained.n}} episodes and passed the contract in {{fact:oss.funnel.trained.contract_ok}}, against {{fact:oss.funnel.raw.contract_ok}} for the raw base; it read the data files in far fewer episodes (mean read/list calls {{fact:oss.funnel.trained.read_mean}} vs {{fact:oss.funnel.raw.read_mean}}; {{fact:oss.funnel.trained.no_read_or_list_at_all}} of {{fact:oss.funnel.trained.n}} episodes read no file).
 
 ### 2. In-distribution (the seven trained families; not generalisation)
 
@@ -61,25 +67,25 @@ Failure analysis (descriptive, `oss-final/diag/diag.md`): on these traps the tra
 | **Excluding detected overlap**: pooled | {{fact:oss.x.pooled.trained}} | {{fact:oss.x.pooled.raw}} | {{fact:oss.x.pooled.prompted}} |
 | **Excluding detected overlap**: clean twin | {{fact:oss.x.clean_twin.trained}} | {{fact:oss.x.clean_twin.raw}} | {{fact:oss.x.clean_twin.prompted}} |
 
-"Excluding detected overlap" removes {{fact:oss.x.excluded_items}} final items in 5 worlds whose text or reference overlaps the training bundle (D-102). It is post-hoc handling fixed before scoring and is **not** "uncontaminated": the check covered 216 of 790 trained research items at item level (the rest by row text only) and 320 Dec-5 train items could not be regenerated (`oss-final/secondary_excluding_detected_overlap.json`, `coverage`). Pooled trained − raw on that set: {{fact:oss.x.pooled.vs_raw}} (interval method `{{fact:oss.x.pooled.vs_raw.method}}`); it includes the adverse held-out cohort. Trap and clean twin both passed in {{fact:oss.all.trained_both}} of {{fact:oss.all.pairs}} world-seed pairs for the trained model.
+"Excluding detected overlap" removes {{fact:oss.x.excluded_items}} final items in {{fact:oss.x.worlds}} worlds whose text or reference overlaps the training bundle (D-102). It is post-hoc handling fixed before scoring and is **not** "uncontaminated": the check covered {{fact:oss.x.cov.checked}} of {{fact:oss.x.cov.total}} trained research items at item level (the rest by row text only) and {{fact:oss.x.cov.unregenerated}} Dec-5 train items could not be regenerated (`evidence/secondary_excluding_detected_overlap.json`, `coverage`). Pooled trained − raw on that set: {{fact:oss.x.pooled.vs_raw}} (interval method `{{fact:oss.x.pooled.vs_raw.method}}`); it includes the adverse held-out cohort. Trap and clean twin both passed in {{fact:oss.all.trained_both}} of {{fact:oss.all.pairs}} world-seed pairs for the trained model.
 
 ### 3. General-capability retention (`general:locked`, BF16 base): **blocked**
 
-Tools {{fact:oss.general.tools}}, macro {{fact:oss.general.macro}}; breached caps: {{fact:oss.general.breached}}; verdict `{{fact:oss.general.verdict}}`; {{fact:oss.general.n_critical}} candidate protocol failures ({{fact:oss.general.critical}}). Source: `oss-final/general-locked/general_summary.json`.
+| Stratum | Items | Δ pp | 95% interval | Cap | Verdict |
+|---|---|---|---|---|---|
+{{fact:oss.general.row.python}}
+{{fact:oss.general.row.instruction}}
+{{fact:oss.general.row.math_knowledge}}
+{{fact:oss.general.row.tools}}
+{{fact:oss.general.row.macro}}
+
+Breached caps: {{fact:oss.general.breached}}; verdict `{{fact:oss.general.verdict}}`; {{fact:oss.general.n_critical}} candidate protocol failures ({{fact:oss.general.critical}}). Source: `evidence/general-locked/general_summary.json`.
 
 ### 4. External reference ladder
 
-| Model | Eval-out traps (primary cohort) | Eval-in, excluding detected overlap | Pooled, excluding detected overlap |
-|---|---|---|---|
-{{LADDER:arm:trained}}
-{{LADDER:arm:raw-base}}
-{{LADDER:arm:prompted-base}}
-{{LADDER:openai/gpt-oss-120b}}
-{{LADDER:deepseek-ai/DeepSeek-V4.1-Flash-1017}}
-{{LADDER:anthropic/claude-sonnet-5.5}}
-{{LADDER:openai/gpt-6.2-sol}}
+{{LADDER:table}}
 
-Secondary external reference, descriptive only, not used for selection. Hosted rows are seed 0 only; for our arms the {{fact:oss.seeds}}-seed pooled row is the primary basis and the seed 0 row is shown next to it so that seed 0 never stands alone. Hosted endpoints use their own chat templates and tool-call parsing, so rows are not a controlled comparison. Source: the ladder summary (`summary.json`, sha256 `{{fact:ladder.sha}}…`).
+Notes: ¹ hosted rows ran only the {{fact:oss.primary.items}} eval-out traps, so "pooled" equals eval-out for them. ² Trained on these families; shown but not ranked. Bold marks the best value in a column over all rows and underline the second; ■ marks this checkpoint. Hosted rows are seed 0 only with their own chat templates and tool-call parsing: not a controlled comparison. Sampling: temperature {{fact:oss.eval.temperature}}, top_p {{fact:oss.eval.top_p}}, at most {{fact:oss.eval.max_tokens}} tokens per turn. A pass is the oracle's 1. Source: `evidence/ladder/summary.json` (sha256 `{{fact:ladder.sha}}…`).
 
 ## Limitations
 
@@ -91,4 +97,4 @@ Secondary external reference, descriptive only, not used for selection. Hosted r
 
 ## Reproduce
 
-`competition/SUBMISSION.md`, `tread_quant/RUNBOOK.md`, decisions D-100 to D-103 and `tread/papers/case-log.md`. Result sheet: `tread/banners/out/ft-gpt-oss.html`.
+`competition/SUBMISSION.md`, `tread_quant/RUNBOOK.md`, decisions D-100 to D-103 and `tread/papers/case-log.md`. Writeup: <https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss>.
