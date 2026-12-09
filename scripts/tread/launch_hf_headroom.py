@@ -39,6 +39,8 @@ from scripts.tread.launch_spend import (
     require_launch_spend,
     require_max_usd,
 )
+from scripts.tread.modal_app import general_dataset
+from tread_quant.general.items import DEFAULT_SEED, EVAL_SETTINGS, MAX_TURNS
 
 SAMPLES = 8
 PORT = 8000
@@ -104,7 +106,32 @@ def build_server(
     return {"alias": "vllm-1", "secret_names": list(secrets), "argv": args}
 
 
-def client_argv(name: str, data: str, manifest: str, base_url: str, out: Path, *, max_workers: int = 32) -> list:
+def general_argv(panel: str, base_url: str, out: Path, *, max_workers: int = 32) -> list:
+    """The general guard's greedy pass, as ``modal_app._run_general`` runs it."""
+    env_kwargs = {"panel_set": panel, "seed": DEFAULT_SEED, "grader_backend": "halo:modal"}
+    settings = [arg for key, value in EVAL_SETTINGS.items() for arg in (f"--{key}", str(value))]
+    return [
+        *(sys.executable, EVAL_SCRIPT, "--env_type", "tread_general", "--dataset", general_dataset(panel)),
+        *(
+            "--split",
+            panel,
+            "--id_field",
+            "item_id",
+            "--context_fields",
+            "item_id",
+            "--env_kwargs",
+            json.dumps(env_kwargs),
+        ),
+        *("--num_examples", "0", "--num_samples", "1", "--seed", str(DEFAULT_SEED), "--max_turns", str(MAX_TURNS)),
+        *settings,
+        *("--max_workers", str(max_workers), "--base_url", base_url, "--model", SERVED_MODEL),
+        *("--save_trajectories", str(out / f"general-{panel}-seed-{DEFAULT_SEED}.jsonl")),
+    ]
+
+
+def client_argv(
+    name: str, data: str, manifest: str, base_url: str, out: Path, *, samples: int = SAMPLES, max_workers: int = 32
+) -> list:
     kwargs = eval_env_kwargs("gpt-oss", Path(manifest), "modal")
     return [
         sys.executable,
@@ -112,13 +139,21 @@ def client_argv(name: str, data: str, manifest: str, base_url: str, out: Path, *
         *("--env_type", "tread_quant", "--dataset", data, "--split", name.split("-")[0]),
         *("--id_field", "item_id", "--context_fields", "item_id", "--env_kwargs", json.dumps(kwargs)),
         *("--model", SERVED_MODEL, "--base_url", base_url, "--max_turns", "8", "--num_examples", "0"),
-        *("--num_samples", str(SAMPLES), "--seed", "0", "--max_workers", str(max_workers)),
+        *("--num_samples", str(samples), "--seed", "0", "--max_workers", str(max_workers)),
         *("--training_config", str(out / "eval-contract.yaml"), "--save_trajectories", str(out / f"{name}.jsonl")),
         *("--output_path", str(out / f"{name}.results.json"), "--keep_reasoning"),
     ]
 
 
-def run_client(endpoint: str, datasets: dict[str, tuple[str, str]], out: Path, *, startup_seconds: int = 1500) -> dict:
+def run_client(
+    endpoint: str,
+    datasets: dict[str, tuple[str, str]],
+    out: Path,
+    *,
+    samples: dict[str, int] | None = None,
+    general: list[str] = (),
+    startup_seconds: int = 1500,
+) -> dict:
     token = (
         os.environ.get("OPENAI_API_KEY")
         or subprocess.check_output(["hf", "auth", "token"], text=True, stderr=subprocess.DEVNULL)
@@ -143,8 +178,11 @@ def run_client(endpoint: str, datasets: dict[str, tuple[str, str]], out: Path, *
     path = os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH"))))
     env = {**os.environ, "PYTHONPATH": path, "OPENAI_API_KEY": token, EXTRA_BODY_VARIABLE: eval_extra_body("gpt-oss")}
     files = {}
+    for panel in general:
+        subprocess.run(general_argv(panel, base + "/v1", out), env=env, cwd=root, check=True)
     for name, (data, manifest) in datasets.items():
-        subprocess.run(client_argv(name, data, manifest, base + "/v1", out), env=env, cwd=root, check=True)
+        argv = client_argv(name, data, manifest, base + "/v1", out, samples=(samples or {}).get(name, SAMPLES))
+        subprocess.run(argv, env=env, cwd=root, check=True)
         files[name] = str(out / f"{name}.jsonl")
     report = summarize(files)
     (out / "headroom.json").write_text(json.dumps(report, indent=1))
@@ -195,9 +233,15 @@ def main() -> None:
     client.add_argument("--endpoint", required=True, help="The job's exposed URL (hf jobs inspect)")
     client.add_argument("--dataset", action="append", required=True, metavar="NAME=DATA:MANIFEST")
     client.add_argument("--out", type=Path, required=True)
+    client.add_argument("--samples", action="append", default=[], metavar="NAME=N", help="Samples for one dataset")
+    client.add_argument("--general", action="append", default=[], choices=("dev",), help="Also run a general panel")
     args = parser.parse_args()
     if args.mode == "client":
-        print(json.dumps(run_client(args.endpoint, _datasets(parser, args.dataset), args.out), indent=1))
+        samples = {name: int(n) for name, _, n in (entry.partition("=") for entry in args.samples)}
+        report = run_client(
+            args.endpoint, _datasets(parser, args.dataset), args.out, samples=samples, general=args.general
+        )
+        print(json.dumps(report, indent=1))
         return
     try:
         job = build_server(
