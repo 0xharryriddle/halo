@@ -56,7 +56,7 @@ def summarize(files: dict[str, str]) -> dict:
         outcomes = defaultdict(list)
         for line in Path(path).read_text().splitlines():
             row = json.loads(line)
-            if row.get("type") != "episode":
+            if row.get("type") != "episode" or not isinstance(row.get("info"), dict):
                 continue
             verdict = row["info"].get("tread_quant_verdict", {})
             outcomes[verdict.get("family"), row["id"]].append(bool(row.get("success")))
@@ -73,13 +73,42 @@ def summarize(files: dict[str, str]) -> dict:
 
 def _stats(items: list[list[bool]]) -> dict:
     n = len(items)
+    k = max((len(s) for s in items), default=SAMPLES)
     return {
         "items": n,
         "samples": sorted({len(s) for s in items}),
         "pass@1": round(sum(sum(s) / len(s) for s in items) / n, 4),
-        f"pass@{SAMPLES}": round(sum(any(s) for s in items) / n, 4),
+        f"pass@{k}": round(sum(any(s) for s in items) / n, 4),
         "mixed": round(sum(0 < sum(s) < len(s) for s in items) / n, 4),
     }
+
+
+def _build_qwen3_think_vllm_command(model: str) -> list[str]:
+    return [
+        "vllm",
+        "serve",
+        model,
+        *(["--revision", "40c069824f4251a91eefaf281ebe4c544efd3e18"] if model == "Qwen/Qwen3-14B" else []),
+        "--served-model-name",
+        SERVED_MODEL,
+        "--host",
+        "0.0.0.0",
+        "--port",
+        str(PORT),
+        "--tensor-parallel-size",
+        "1",
+        "--max-model-len",
+        "20480",
+        "--dtype",
+        "bfloat16",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser",
+        "hermes",
+        "--reasoning-parser",
+        "qwen3",
+        "--generation-config",
+        "vllm",
+    ]
 
 
 def build_server(
@@ -90,13 +119,19 @@ def build_server(
     group: str,
     bucket: str,
     namespace: str | None,
+    family: str = "gpt-oss",
     gpu: str = "h200",
     timeout: str = "50m",
 ) -> dict:
     require_commit(commit)
     require_run_name(group)
     checkout = _CHECKOUT.replace("{origin}", shlex.quote(origin)).replace("{commit}", commit)
-    server = "exec " + shlex.join(build_vllm_command(model, "gpt-oss", port=PORT, host="0.0.0.0", root=Path(".")))
+    vllm_cmd = (
+        _build_qwen3_think_vllm_command(model)
+        if family == "qwen3-think"
+        else build_vllm_command(model, family, port=PORT, host="0.0.0.0", root=Path("."))
+    )
+    server = "exec " + shlex.join(vllm_cmd)
     args = ["hf", "jobs", "run", "--detach", "--name", group, "--flavor", GPUS[gpu][0], "--timeout", timeout]
     args += ["--expose", str(PORT)]
     if namespace:
@@ -139,12 +174,14 @@ def client_argv(
     base_url: str,
     out: Path,
     *,
+    family: str = "gpt-oss",
     samples: int = SAMPLES,
     prompted: bool = False,
     max_workers: int = 32,
 ) -> list:
     """``prompted`` appends the frozen methodology prompt to the system prompt, as the matrix's prompted-base arm."""
-    kwargs = eval_env_kwargs("gpt-oss", Path(manifest), "modal")
+    env_family = "qwen" if family == "qwen3-think" else family
+    kwargs = eval_env_kwargs(env_family, Path(manifest), "modal")
     wrapper = ["-c", _PROMPTED_EVAL, str(METHODOLOGY_FILE), METHODOLOGY_SHA256] if prompted else []
     return [
         sys.executable,
@@ -164,6 +201,7 @@ def run_client(
     datasets: dict[str, tuple[str, str]],
     out: Path,
     *,
+    family: str = "gpt-oss",
     samples: dict[str, int] | None = None,
     prompted: set[str] = frozenset(),
     general: list[str] = (),
@@ -187,17 +225,34 @@ def run_client(
                 raise SystemExit("engine never became healthy") from None
             time.sleep(15)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "eval-contract.yaml").write_text(json.dumps(build_eval_contract("gpt-oss")))
+    if family == "qwen3-think":
+        contract = {
+            "rollout_temperature": 0.6,
+            "rollout_top_p": 0.95,
+            "rollout_top_k": 20,
+            "rollout_min_p": 0.0,
+            "rollout_repetition_penalty": 1.0,
+            "rollout_thinking": True,
+            "rollout_max_tokens": 2560,
+            "rollout_max_episode_tokens": 9216,
+        }
+        extra_body = "{}"
+    else:
+        contract = build_eval_contract(family)
+        extra_body = eval_extra_body(family)
+    (out / "eval-contract.yaml").write_text(json.dumps(contract))
     # The checkout first: an editable install of another checkout must not supply halo (and its CLI flags).
     root = str(Path(__file__).resolve().parents[2])
     path = os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH"))))
-    env = {**os.environ, "PYTHONPATH": path, "OPENAI_API_KEY": token, EXTRA_BODY_VARIABLE: eval_extra_body("gpt-oss")}
+    env = {**os.environ, "PYTHONPATH": path, "OPENAI_API_KEY": token, EXTRA_BODY_VARIABLE: extra_body}
     files = {}
     for panel in general:
         subprocess.run(general_argv(panel, base + "/v1", out), env=env, cwd=root, check=True)
     for name, (data, manifest) in datasets.items():
         n = (samples or {}).get(name, SAMPLES)
-        argv = client_argv(name, data, manifest, base + "/v1", out, samples=n, prompted=name in prompted)
+        argv = client_argv(
+            name, data, manifest, base + "/v1", out, family=family, samples=n, prompted=name in prompted
+        )
         subprocess.run(argv, env=env, cwd=root, check=True)
         files[name] = str(out / f"{name}.jsonl")
     report = summarize(files)
@@ -240,6 +295,7 @@ def main() -> None:
     serve.add_argument("--group", required=True)
     serve.add_argument("--bucket", required=True)
     serve.add_argument("--namespace")
+    serve.add_argument("--family", default="gpt-oss", choices=("gpt-oss", "qwen", "qwen3-think"))
     serve.add_argument("--gpu", default="h200", choices=sorted(GPUS))
     serve.add_argument("--timeout", default="50m")
     serve.add_argument("--sandbox-workspace")
@@ -247,6 +303,7 @@ def main() -> None:
     serve.add_argument("--execute", action="store_true")
     client = sub.add_parser("client", help="Evaluate local datasets against the exposed endpoint")
     client.add_argument("--endpoint", required=True, help="The job's exposed URL (hf jobs inspect)")
+    client.add_argument("--family", default="gpt-oss", choices=("gpt-oss", "qwen", "qwen3-think"))
     client.add_argument("--dataset", action="append", required=True, metavar="NAME=DATA:MANIFEST")
     client.add_argument("--out", type=Path, required=True)
     client.add_argument("--samples", action="append", default=[], metavar="NAME=N", help="Samples for one dataset")
@@ -259,6 +316,7 @@ def main() -> None:
             args.endpoint,
             _datasets(parser, args.dataset),
             args.out,
+            family=args.family,
             samples=samples,
             prompted=set(args.prompted),
             general=args.general,
@@ -273,6 +331,7 @@ def main() -> None:
             group=args.group,
             bucket=args.bucket,
             namespace=args.namespace,
+            family=args.family,
             gpu=args.gpu,
             timeout=args.timeout,
         )
