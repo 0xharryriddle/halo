@@ -164,16 +164,19 @@ def evaluate_general_dev_d099(s2_dir: Path) -> dict:
     }
 
 
-def evaluate(s2_dir: Path, base_dir: Path) -> dict:
+def evaluate(s2_dir: Path, base_dir: Path, *, warm_dir: Path | None = None, general_dir: Path | None = None) -> dict:
+    """Score the go_rule; an LFO-only rerun can pin warm and general:dev to the candidate's earlier receipt."""
     s1_dir = base_dir / "s1"
     p1b_dir = base_dir / "p1b"
 
     # 1. dev-warm-start trap & clean_twin
-    cand_warm_trap, cand_warm_trap_m = summarize_variant(s2_dir / "dev-warm.jsonl", "trap")
+    warm_dir = Path(warm_dir) if warm_dir is not None else s2_dir
+    general_dir = Path(general_dir) if general_dir is not None else s2_dir
+    cand_warm_trap, cand_warm_trap_m = summarize_variant(warm_dir / "dev-warm.jsonl", "trap")
     raw_warm_trap, raw_warm_trap_m = summarize_variant(s1_dir / "dev-warm-raw.jsonl", "trap")
     pro_warm_trap, pro_warm_trap_m = summarize_variant(s1_dir / "dev-warm-prompted.jsonl", "trap")
 
-    cand_warm_twin, cand_warm_twin_m = summarize_variant(s2_dir / "dev-warm.jsonl", "clean_twin")
+    cand_warm_twin, cand_warm_twin_m = summarize_variant(warm_dir / "dev-warm.jsonl", "clean_twin")
     raw_warm_twin, raw_warm_twin_m = summarize_variant(s1_dir / "dev-warm-raw.jsonl", "clean_twin")
     pro_warm_twin, pro_warm_twin_m = summarize_variant(s1_dir / "dev-warm-prompted.jsonl", "clean_twin")
 
@@ -192,7 +195,7 @@ def evaluate(s2_dir: Path, base_dir: Path) -> dict:
     vs_base_lfo = paired_bootstrap(cand_lfo, base_lfo)
 
     # 3. general:dev D-099
-    general_d099 = evaluate_general_dev_d099(s2_dir)
+    general_d099 = evaluate_general_dev_d099(general_dir)
 
     # 4. Binding go_rule & exploratory continue signal
     cond_warm = vs_stronger_trap["diff_pp"] >= 10.0 and vs_stronger_trap["ci95_pp"][0] > 0.0
@@ -204,6 +207,8 @@ def evaluate(s2_dir: Path, base_dir: Path) -> dict:
 
     return {
         "candidate_dir": str(s2_dir),
+        "warm_source": str(warm_dir / "dev-warm.jsonl"),
+        "general_source": str(general_dir),
         "preregistration": "tread_quant/configs/v2-rlvr-preregistration.yaml",
         "binding_verdict": "GO" if binding_go else "PIVOT",
         "exploratory_continue_signal": exploratory_continue,
@@ -302,13 +307,25 @@ def main() -> int:
     parser.add_argument("s2_dir", help="Scored checkpoint dir (relative to --base-dir or absolute)")
     parser.add_argument("--base-dir", type=Path, default=DEFAULT_BASE_DIR)
     parser.add_argument("--out-json", type=Path, default=None)
+    parser.add_argument(
+        "--warm-from",
+        type=Path,
+        default=None,
+        help="Directory holding the pinned dev-warm.jsonl when s2_dir is an LFO-only rerun",
+    )
+    parser.add_argument(
+        "--general-from",
+        type=Path,
+        default=None,
+        help="Directory holding general-dev-summary.json and general_details.json when s2_dir has none",
+    )
     args = parser.parse_args()
 
     s2_path = Path(args.s2_dir)
     if not s2_path.is_absolute():
         s2_path = args.base_dir / s2_path
 
-    report = evaluate(s2_path, args.base_dir)
+    report = evaluate(s2_path, args.base_dir, warm_dir=args.warm_from, general_dir=args.general_from)
     out_json = args.out_json or (s2_path / "go_gate.json")
     out_json.write_text(json.dumps(report, indent=2) + "\n")
     print_summary(report)
