@@ -56,6 +56,48 @@ def is_valid_episode(ep: dict) -> bool:
     )
 
 
+DECLARED_LFO_SAMPLES = 8
+
+
+def lfo_completeness(
+    cand: list[dict], base: list[dict], *, variant: str = "trap", samples: int = DECLARED_LFO_SAMPLES
+) -> dict:
+    """The LFO rerun must be the scheduled items x 8 samples; a short file fails closed.
+
+    paired_bootstrap compares the intersection of item ids, so a truncated rerun could otherwise decide on one item.
+    Invalid episodes (the declared infra class) still count toward the schedule and are reported.
+    """
+
+    def counts(rows: list[dict]) -> tuple[dict[str, int], dict[str, int]]:
+        seen: dict[str, int] = defaultdict(int)
+        invalid: dict[str, int] = defaultdict(int)
+        for ep in rows:
+            verdict = (ep.get("info") or {}).get("tread_quant_verdict") or {}
+            if verdict.get("variant") != variant:
+                continue
+            seen[ep["id"]] += 1
+            if not is_valid_episode(ep):
+                invalid[ep["id"]] += 1
+        return seen, invalid
+
+    cand_n, cand_invalid = counts(cand)
+    base_n, _ = counts(base)
+    missing = sorted(set(base_n) - set(cand_n))
+    extra = sorted(set(cand_n) - set(base_n))
+    wrong = sorted(i for i in set(cand_n) & set(base_n) if cand_n[i] != samples)
+    return {
+        "complete": not missing and not extra and not wrong,
+        "expected_items": len(base_n),
+        "expected_samples": samples,
+        "cand_items": len(cand_n),
+        "cand_episodes": sum(cand_n.values()),
+        "missing_items": len(missing),
+        "extra_items": len(extra),
+        "wrong_sample_items": len(wrong),
+        "invalid_episodes": sum(cand_invalid.values()),
+    }
+
+
 def summarize_variant(path: Path, variant: str) -> tuple[dict[str, float], dict]:
     items: dict[str, list[bool]] = defaultdict(list)
     n = 0
@@ -189,9 +231,12 @@ def evaluate(s2_dir: Path, base_dir: Path, *, warm_dir: Path | None = None, gene
     )
     vs_stronger_trap = vs_pro_trap if stronger_base_name == "dev-warm-prompted" else vs_raw_trap
 
-    # 2. LFO-28 trap
+    # 2. LFO-28 trap; a short rerun fails closed before any decision
     cand_lfo, cand_lfo_m = summarize_variant(s2_dir / "dev-lfo28.jsonl", "trap")
     base_lfo, base_lfo_m = summarize_variant(p1b_dir / "dev-lfo28.jsonl", "trap")
+    lfo_complete = lfo_completeness(
+        load_episodes(s2_dir / "dev-lfo28.jsonl"), load_episodes(p1b_dir / "dev-lfo28.jsonl")
+    )
     vs_base_lfo = paired_bootstrap(cand_lfo, base_lfo)
 
     # 3. general:dev D-099
@@ -199,11 +244,13 @@ def evaluate(s2_dir: Path, base_dir: Path, *, warm_dir: Path | None = None, gene
 
     # 4. Binding go_rule & exploratory continue signal
     cond_warm = vs_stronger_trap["diff_pp"] >= 10.0 and vs_stronger_trap["ci95_pp"][0] > 0.0
-    cond_lfo = vs_base_lfo["diff_pp"] > 0.0
+    cond_lfo = vs_base_lfo["diff_pp"] > 0.0 and lfo_complete["complete"]
     cond_general = general_d099["d099_verdict"] == "pass"
     binding_go = cond_warm and cond_lfo and cond_general
 
-    exploratory_continue = (vs_stronger_trap["diff_pp"] >= 5.0 or vs_base_lfo["diff_pp"] >= 5.0) and cond_general
+    exploratory_continue = (
+        vs_stronger_trap["diff_pp"] >= 5.0 or (lfo_complete["complete"] and vs_base_lfo["diff_pp"] >= 5.0)
+    ) and cond_general
 
     return {
         "candidate_dir": str(s2_dir),
@@ -215,6 +262,7 @@ def evaluate(s2_dir: Path, base_dir: Path, *, warm_dir: Path | None = None, gene
         "go_rule_checks": {
             "dev_warm_trap_vs_stronger_ge_10pp_and_ci_gt_0": cond_warm,
             "lfo28_trap_point_estimate_gt_0": cond_lfo,
+            "lfo_full_schedule": lfo_complete["complete"],
             "general_dev_d099_pass": cond_general,
         },
         "dev_warm_trap": {
@@ -237,6 +285,7 @@ def evaluate(s2_dir: Path, base_dir: Path, *, warm_dir: Path | None = None, gene
             "paired_vs_raw": paired_bootstrap(cand_warm_twin, raw_warm_twin),
             "paired_vs_prompted": paired_bootstrap(cand_warm_twin, pro_warm_twin),
         },
+        "lfo_completeness": lfo_complete,
         "lfo28_trap": {
             "arms": {
                 "p1b_base_bf16": base_lfo_m,
