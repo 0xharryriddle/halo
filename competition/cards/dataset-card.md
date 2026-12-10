@@ -36,7 +36,7 @@ One row per episode: `messages` (system, user, assistant with tool calls, tool r
 
 ## Overlap with the evaluation data (disclosed)
 
-For the gpt-oss final (D-102), the overlap check against this bundle found 8 final items in 5 worlds, all in the seven trained (eval-in) families; none in the held-out families, `general:dev` or `general:locked`. The check covered 216 of 790 trained research items at item level; the rest was checked on row text only, and 320 Dec-5 train items could not be regenerated, so overlap with them is unchecked. Dev panels have 8 affected items in 6 worlds. Verdict: `overlap_found_handled_post_hoc`. The final split, dev, `fresh` and `general:locked` worlds are not part of this dataset.
+For the gpt-oss final (D-102), the overlap check against this bundle found 10 final items in 5 worlds, all in the seven trained (eval-in) families; none in the held-out families, `general:dev` or `general:locked`. The check covered 216 of 790 trained research items at item level; the rest was checked on row text only, and 320 Dec-5 train items could not be regenerated, so overlap with them is unchecked. Dev panels have 8 affected items in 6 worlds. Verdict: `overlap_found_handled_post_hoc`. The final split, dev, `fresh` and `general:locked` worlds are not part of this dataset.
 
 ## Limitations
 
