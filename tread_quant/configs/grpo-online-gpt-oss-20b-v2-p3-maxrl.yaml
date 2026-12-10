@@ -24,10 +24,10 @@ merge_expert_lora_on_save: false
 environment_type: tread_quant
 max_turns: 8
 context_fields: [item_id]
-dataset: data/tread_quant/p3-mixed-only.jsonl
+dataset: data/tread_quant/p3-mixed-only-clean.jsonl
 eval_strategy: "no"
 environment_kwargs:
-  manifest: data/tread_quant/p3.manifest.jsonl
+  manifest: data/tread_quant/p3.manifest-clean.jsonl
   sandbox_backend: modal
   grader_backend: sandbox  # fresh Modal session for each oracle replay, not the agent's session
   sandbox_options:

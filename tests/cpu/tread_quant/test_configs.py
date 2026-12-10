@@ -128,11 +128,11 @@ def test_the_phase3_config_is_h1b_on_its_fold_with_the_stated_changes():
     path = REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-p3.yaml"
     p3 = _load_yaml(str(path))
     changed = {key: p3.get(key) for key in h1b.keys() | p3.keys() if h1b.get(key) != p3.get(key)}
-    assert p3["environment_kwargs"] == {**h1b["environment_kwargs"], "manifest": "data/tread_quant/p3.manifest.jsonl"}
+    assert p3["environment_kwargs"] == {**h1b["environment_kwargs"], "manifest": "data/tread_quant/p3.manifest-clean.jsonl"}
     changed.pop("environment_kwargs")
     assert changed == {
         "model_name_or_path": "/outputs/v2-h1b/merged-12",
-        "dataset": "data/tread_quant/p3-curriculum.jsonl",
+        "dataset": "data/tread_quant/p3-curriculum-clean.jsonl",
         "lr_scheduler_type": "constant_with_warmup",
         "warmup_steps": 2,
         "max_steps": 24,
@@ -160,7 +160,7 @@ def test_the_phase3_maxrl_config_is_p3_with_maxrl_cutoff_recovery_and_mixed_data
     assert changed["scale_rewards"] == "none"
     assert changed["scale_rewards_std_floor"] == 0.0
     assert changed["output_dir"] == "checkpoints/grpo-online-gpt-oss-20b-v2-p3-maxrl"
-    assert changed["dataset"].endswith("p3-mixed-only.jsonl")
+    assert changed["dataset"].endswith("p3-mixed-only-clean.jsonl")
     env_diff = {
         key: maxrl["environment_kwargs"].get(key)
         for key in p3["environment_kwargs"].keys() | maxrl["environment_kwargs"].keys()
