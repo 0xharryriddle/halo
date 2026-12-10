@@ -35,7 +35,7 @@ Each task is a synthetic market-data world. The model writes `solution.py`; a co
 
 ![On the development panel only: trained 96/96, bases 0/96; no held-out final was run.](figures/F6-dev-panel.png)
 
-*On the development panel only: trained 96/96, bases 0/96; no held-out final was run.* Development warm-start panel, 1 locked seed (seed 1; 48 pairs = 96 attempts per arm; seeds 0 and 2 gave the same counts); hatched bars mark development data, not held-out data. The trained candidate is v4; the bases are the v3 raw and prompted runs. Source: evidence/qwen-v4/phase3-decision.json.
+*On the development panel only: trained 96/96, bases 0/96; no held-out final was run.* Development warm-start panel, 1 locked seed (seed 1; 48 pairs = 96 attempts per arm; seeds 0 and 2 gave the same counts); hatched bars mark development data, not held-out data. The trained candidate is v4; the bases are the v3 raw and prompted runs. Source: the warm-start arm receipts (`qwen-warm-raw-base-v3`, `qwen-warm-prompted-base-v3`, `qwen-warm-trained-v4`, seed-0..2 results; 96/96 for each of the three seeds); the retention verdict is `phase3-decision.json`.
 
 The development panel was used to choose the candidate, so it cannot measure generalisation. The base arms on it were reused from an earlier run at a different commit: tread_quant.gates pair-summary/warm-start NOT run: the v4 trained arm ran at commit edcd5733 while the reused v3 raw/prompted base arms ran at 35381856, and the pair-summary requires identical Modal execution contexts (gate_panels.py:208)
 
