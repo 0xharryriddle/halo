@@ -56,44 +56,61 @@ def is_valid_episode(ep: dict) -> bool:
     )
 
 
+DECLARED_LFO_ITEMS = 28
 DECLARED_LFO_SAMPLES = 8
 
 
 def lfo_completeness(
-    cand: list[dict], base: list[dict], *, variant: str = "trap", samples: int = DECLARED_LFO_SAMPLES
+    cand: list[dict],
+    base: list[dict],
+    *,
+    variant: str = "trap",
+    samples: int = DECLARED_LFO_SAMPLES,
+    expected_ids: list[str] | None = None,
+    declared_items: int = DECLARED_LFO_ITEMS,
 ) -> dict:
-    """The LFO rerun must be the scheduled items x 8 samples; a short file fails closed.
+    """The LFO rerun must be the declared 28 items x sample_index 0..7; anything else fails closed.
 
-    paired_bootstrap compares the intersection of item ids, so a truncated rerun could otherwise decide on one item.
-    Invalid episodes (the declared infra class) still count toward the schedule and are reported.
+    paired_bootstrap compares the intersection of item ids, so a truncated or duplicated rerun could otherwise decide
+    on a subset. Before the base receipt, `expected_ids` pins the schedule to the LFO manifest.
     """
 
-    def counts(rows: list[dict]) -> tuple[dict[str, int], dict[str, int]]:
-        seen: dict[str, int] = defaultdict(int)
+    def collect(rows: list[dict]) -> tuple[dict[str, int], dict[str, set[int]], dict[str, int]]:
+        counts: dict[str, int] = defaultdict(int)
+        indices: dict[str, set[int]] = defaultdict(set)
         invalid: dict[str, int] = defaultdict(int)
         for ep in rows:
             verdict = (ep.get("info") or {}).get("tread_quant_verdict") or {}
             if verdict.get("variant") != variant:
                 continue
-            seen[ep["id"]] += 1
+            counts[ep["id"]] += 1
+            index = ep.get("sample_index")
+            if isinstance(index, int):
+                indices[ep["id"]].add(index)
             if not is_valid_episode(ep):
                 invalid[ep["id"]] += 1
-        return seen, invalid
+        return counts, indices, invalid
 
-    cand_n, cand_invalid = counts(cand)
-    base_n, _ = counts(base)
-    missing = sorted(set(base_n) - set(cand_n))
-    extra = sorted(set(cand_n) - set(base_n))
-    wrong = sorted(i for i in set(cand_n) & set(base_n) if cand_n[i] != samples)
+    cand_n, cand_idx, cand_invalid = collect(cand)
+    base_n, _, _ = collect(base)
+    expected = set(expected_ids) if expected_ids is not None else set(base_n)
+    missing = sorted(expected - set(cand_n))
+    extra = sorted(set(cand_n) - expected)
+    wrong_index = sorted(i for i in expected & set(cand_n) if cand_idx[i] != set(range(samples)))
+    wrong_count = sorted(i for i in expected & set(cand_n) if cand_n[i] != samples)
     return {
-        "complete": not missing and not extra and not wrong,
-        "expected_items": len(base_n),
+        "complete": (
+            len(expected) == declared_items and not missing and not extra and not wrong_index and not wrong_count
+        ),
+        "declared_items": declared_items,
+        "expected_items": len(expected),
         "expected_samples": samples,
         "cand_items": len(cand_n),
         "cand_episodes": sum(cand_n.values()),
         "missing_items": len(missing),
         "extra_items": len(extra),
-        "wrong_sample_items": len(wrong),
+        "wrong_sample_items": len(wrong_count),
+        "wrong_index_items": len(wrong_index),
         "invalid_episodes": sum(cand_invalid.values()),
     }
 
@@ -206,7 +223,14 @@ def evaluate_general_dev_d099(s2_dir: Path) -> dict:
     }
 
 
-def evaluate(s2_dir: Path, base_dir: Path, *, warm_dir: Path | None = None, general_dir: Path | None = None) -> dict:
+def evaluate(
+    s2_dir: Path,
+    base_dir: Path,
+    *,
+    warm_dir: Path | None = None,
+    general_dir: Path | None = None,
+    lfo_manifest: Path | None = None,
+) -> dict:
     """Score the go_rule; an LFO-only rerun can pin warm and general:dev to the candidate's earlier receipt."""
     s1_dir = base_dir / "s1"
     p1b_dir = base_dir / "p1b"
@@ -234,8 +258,15 @@ def evaluate(s2_dir: Path, base_dir: Path, *, warm_dir: Path | None = None, gene
     # 2. LFO-28 trap; a short rerun fails closed before any decision
     cand_lfo, cand_lfo_m = summarize_variant(s2_dir / "dev-lfo28.jsonl", "trap")
     base_lfo, base_lfo_m = summarize_variant(p1b_dir / "dev-lfo28.jsonl", "trap")
+    expected_lfo_ids = None
+    if lfo_manifest is not None:
+        expected_lfo_ids = [
+            json.loads(line)["item_id"] for line in lfo_manifest.read_text().splitlines() if line.strip()
+        ]
     lfo_complete = lfo_completeness(
-        load_episodes(s2_dir / "dev-lfo28.jsonl"), load_episodes(p1b_dir / "dev-lfo28.jsonl")
+        load_episodes(s2_dir / "dev-lfo28.jsonl"),
+        load_episodes(p1b_dir / "dev-lfo28.jsonl"),
+        expected_ids=expected_lfo_ids,
     )
     vs_base_lfo = paired_bootstrap(cand_lfo, base_lfo)
 
@@ -285,6 +316,7 @@ def evaluate(s2_dir: Path, base_dir: Path, *, warm_dir: Path | None = None, gene
             "paired_vs_raw": paired_bootstrap(cand_warm_twin, raw_warm_twin),
             "paired_vs_prompted": paired_bootstrap(cand_warm_twin, pro_warm_twin),
         },
+        "lfo_manifest": str(lfo_manifest) if lfo_manifest is not None else None,
         "lfo_completeness": lfo_complete,
         "lfo28_trap": {
             "arms": {
@@ -368,13 +400,25 @@ def main() -> int:
         default=None,
         help="Directory holding general-dev-summary.json and general_details.json when s2_dir has none",
     )
+    parser.add_argument(
+        "--lfo-manifest",
+        type=Path,
+        default=None,
+        help="Pinned LFO manifest (28 item ids); the schedule is checked against it",
+    )
     args = parser.parse_args()
 
     s2_path = Path(args.s2_dir)
     if not s2_path.is_absolute():
         s2_path = args.base_dir / s2_path
 
-    report = evaluate(s2_path, args.base_dir, warm_dir=args.warm_from, general_dir=args.general_from)
+    report = evaluate(
+        s2_path,
+        args.base_dir,
+        warm_dir=args.warm_from,
+        general_dir=args.general_from,
+        lfo_manifest=args.lfo_manifest,
+    )
     out_json = args.out_json or (s2_path / "go_gate.json")
     out_json.write_text(json.dumps(report, indent=2) + "\n")
     print_summary(report)
