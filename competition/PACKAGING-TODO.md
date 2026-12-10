@@ -28,6 +28,8 @@ Reporting order, fixed by D-103: the adverse held-out result comes first (eval-o
 
 `run.command|config|hardware|minutes` (blocked on T66, no approved command for the base commit), `result.seed` (three seeds 0-2 are in `conditions`), `finetune.checkpoint|dataset|eval_data|post`, `partner.used|url|video`, `trajectories`, `builds_on`, `writeup`, `artifacts`, `agents`, `final_review` (`true` only in the last pushed commit). `finetune.recipe` still names the SFT recipe: the submitted candidate is the epoch-2 export locked in `oss-final/candidate-lock.json` (recipe sha256 recorded there); the manifest recipe is a path, so say so in `notes` if you keep it.
 
+**Engine note (2026-12-10, T66).** `--engine docker` hard-fails on a host without a working Docker daemon; `--engine auto` on `gpt-oss` falls back to the image's Halo vLLM instead (`score_model.resolve_engine`, pinned by `test_gpt_oss_auto_falls_back_to_the_halo_vllm_when_the_daemon_is_dead`). Rehearse the exact submitted form on the judge image before freeze; if Docker is not guaranteed there, submit `--engine auto`.
+
 The `ft-hf` draft is built from the `ft-hf` branch's manifest (`git show ft-hf:competition/submission.yaml`); the `ft-hf` branch must contain the work before a public push (earlier finding: the named branch can hold only the track-selection commit).
 
 ## Secret scan (trufflehog 3.100.1 at `~/.local/bin/trufflehog`)

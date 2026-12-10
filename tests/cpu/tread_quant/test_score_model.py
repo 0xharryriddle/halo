@@ -200,6 +200,22 @@ def test_engine_preference_and_unavailable_diagnostics(monkeypatch):
         score_model.resolve_engine("auto", {})
 
 
+def test_gpt_oss_auto_falls_back_to_the_halo_vllm_when_the_daemon_is_dead(monkeypatch):
+    """A judge host without a working Docker daemon must still score through the image's Halo vLLM."""
+    monkeypatch.setattr(
+        score_model.shutil, "which", lambda name, **kw: f"/x/{name}" if name in ("docker", "vllm") else None
+    )
+    monkeypatch.setattr(score_model, "require_halo_vllm", lambda *a, **kw: None)
+
+    def dead_daemon(argv, **kwargs):
+        raise subprocess.CalledProcessError(1, argv)
+
+    monkeypatch.setattr(score_model.subprocess, "run", dead_daemon)
+    assert score_model.resolve_engine("auto", {"PATH": "/x"}, "gpt-oss") == "vllm"
+    with pytest.raises(RuntimeError, match=r"vllm.*Docker Compose"):
+        score_model.resolve_engine("docker", {"PATH": "/x"}, "gpt-oss")
+
+
 def test_path_gpt_oss_refuses_stock_vllm_before_loading_a_model(tmp_path, monkeypatch):
     vllm = tmp_path / "vllm"
     vllm.write_text(f"#!{sys.executable}\nraise AssertionError('must not launch vLLM')\n")
