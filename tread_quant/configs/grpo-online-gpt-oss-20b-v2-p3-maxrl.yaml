@@ -1,0 +1,94 @@
+# v2 Phase 3 optional MaxRL variant: continue H1b from its selected checkpoint on the mixed-only subset.
+# Changes from grpo-online-gpt-oss-20b-v2-p3.yaml: MaxRL advantages (use_maxrl: true, scale_rewards: none,
+# scale_rewards_std_floor: 0.0), length-cutoff turn recovery (max_length_cutoff_recoveries: 2), mixed-only
+# train subset dataset, and output_dir.
+
+model_name_or_path: /outputs/v2-h1b/merged-12  # set to the S2b-selected checkpoint before launch
+attn_implementation: eager  # sink-carrying on Hopper; the launcher can switch it to flex_attention
+reset_sinks: false
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+expert_parallel_size: 1
+fsdp_reshard_after_forward: false
+moe_balancing: none
+fp32_grad_reduce: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_up_proj, down_proj]
+merge_expert_lora_on_save: false
+
+environment_type: tread_quant
+max_turns: 8
+context_fields: [item_id]
+dataset: data/tread_quant/p3-mixed-only.jsonl
+eval_strategy: "no"
+environment_kwargs:
+  manifest: data/tread_quant/p3.manifest.jsonl
+  sandbox_backend: modal
+  grader_backend: sandbox  # fresh Modal session for each oracle replay, not the agent's session
+  sandbox_options:
+    cpu: 1.0  # initial value, unmeasured
+    memory_mb: 2048  # initial value, unmeasured
+  reasoning_effort: medium
+  carry_reasoning: current_turn
+  max_length_cutoff_recoveries: 2
+
+rewards:
+  - source: environment
+
+rollout_backend: vllm
+rollout_server_configs:
+  - {url: "http://localhost:8000", group_port: 51216}
+  - {url: "http://localhost:8001", group_port: 51217}
+rollout_actor_budget: 8  # initial value, unmeasured
+rollout_connection_timeout: 180.0
+request_timeout: 600.0  # initial value, unmeasured
+max_retries: 1
+episode_timeout: 1800.0  # initial value, unmeasured
+rollout_stop_tokens: ["<|call|>"]
+rollout_max_tokens: 2560
+rollout_max_episode_tokens: 9216
+max_train_row_tokens: 16384  # tool output is not bounded by the episode budget; eager attention is O(L^2)
+use_chunked_grpo_logprobs: true
+routing_replay: rollout
+enable_prefetch: true
+rollout_temperature: 1.0
+temperature: 1.0
+rollout_top_p: 1.0
+max_prompt_length: 4096  # initial value, unmeasured
+
+loss_type: dapo
+beta: 0.0  # KL-free; IS bands are the trust region. Fallback if general:dev tools drifts: 0.02
+isr_geo_band_min: 0.95
+isr_geo_band_max: 1.05
+isr_veto_min: 1.0e-4
+isr_opsm_delta: 0.05
+skip_update_masked_frac: 0.4
+truncation_alarm_rate: 0.8  # base truncates ~74% of eval episodes; warn only on a rise past that
+early_stop_on_skipped_updates: true
+num_generations: 8
+use_maxrl: true
+scale_rewards: none
+scale_rewards_std_floor: 0.0
+balance_token_mass: true  # failures run longer than solves; keeps entropy from drifting
+top_entropy_quantile: 1.0  # train every token, tool-format tokens included
+drop_degenerate_groups: true
+early_stop_logratio_gap: 0.015
+log_phase_times: true
+mask_truncated_completions: false
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 32  # 4 generation groups per step on one trainer GPU
+learning_rate: 1.0e-05  # H1b: train reward 0.305 -> 0.445 between steps 1-8 and 9-16 at peak 1e-5
+lr_scheduler_type: constant_with_warmup
+warmup_steps: 2
+max_steps: 24  # the launcher's --max-steps overrides
+seed: 42
+save_steps: 8
+save_total_limit: 2
+logging_steps: 1
+report_to: none
+output_dir: checkpoints/grpo-online-gpt-oss-20b-v2-p3-maxrl

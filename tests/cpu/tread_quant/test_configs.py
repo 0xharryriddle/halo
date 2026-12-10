@@ -121,3 +121,50 @@ def test_the_h1b_config_is_h1_with_adapter_checkpoints_and_the_stated_changes():
         "output_dir": "checkpoints/grpo-online-gpt-oss-20b-v2-h1b",
     }
     parser_for("grpo/environmental.py").parse_yaml_file(str(path))
+
+
+def test_the_phase3_config_is_h1b_on_its_fold_with_the_stated_changes():
+    h1b = _load_yaml(str(REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1b.yaml"))
+    path = REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-p3.yaml"
+    p3 = _load_yaml(str(path))
+    changed = {key: p3.get(key) for key in h1b.keys() | p3.keys() if h1b.get(key) != p3.get(key)}
+    assert p3["environment_kwargs"] == {**h1b["environment_kwargs"], "manifest": "data/tread_quant/p3.manifest.jsonl"}
+    changed.pop("environment_kwargs")
+    assert changed == {
+        "model_name_or_path": "/outputs/v2-h1b/merged-12",
+        "dataset": "data/tread_quant/p3-curriculum.jsonl",
+        "lr_scheduler_type": "constant_with_warmup",
+        "warmup_steps": 2,
+        "max_steps": 24,
+        "save_steps": 8,
+        "save_total_limit": 2,
+        "output_dir": "checkpoints/grpo-online-gpt-oss-20b-v2-p3",
+    }
+    parser_for("grpo/environmental.py").parse_yaml_file(str(path))
+
+
+def test_the_phase3_maxrl_config_is_p3_with_maxrl_cutoff_recovery_and_mixed_dataset():
+    p3 = _load_yaml(str(REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-p3.yaml"))
+    path = REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-p3-maxrl.yaml"
+    maxrl = _load_yaml(str(path))
+    changed = {key: maxrl.get(key) for key in p3.keys() | maxrl.keys() if p3.get(key) != maxrl.get(key)}
+    assert set(changed) == {
+        "dataset",
+        "environment_kwargs",
+        "use_maxrl",
+        "scale_rewards",
+        "scale_rewards_std_floor",
+        "output_dir",
+    }
+    assert changed["use_maxrl"] is True
+    assert changed["scale_rewards"] == "none"
+    assert changed["scale_rewards_std_floor"] == 0.0
+    assert changed["output_dir"] == "checkpoints/grpo-online-gpt-oss-20b-v2-p3-maxrl"
+    assert changed["dataset"].endswith("p3-mixed-only.jsonl")
+    env_diff = {
+        key: maxrl["environment_kwargs"].get(key)
+        for key in p3["environment_kwargs"].keys() | maxrl["environment_kwargs"].keys()
+        if p3["environment_kwargs"].get(key) != maxrl["environment_kwargs"].get(key)
+    }
+    assert env_diff == {"max_length_cutoff_recoveries": 2}
+    parser_for("grpo/environmental.py").parse_yaml_file(str(path))
