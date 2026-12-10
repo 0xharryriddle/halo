@@ -56,7 +56,7 @@ base_commit: "3a2f14edf675a35eb8330a781918df6909521524"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: 'bash scripts/tread/score_model.sh --track ft-hf --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker'  # Documented scorer; no final was run on this track (D-100).
+  command: 'bash scripts/tread/score_model.sh --track ft-hf --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine vllm'  # Documented scorer; no final was run on this track (D-100).
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "H100"  # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
@@ -112,7 +112,7 @@ finetune:
   dataset_code: "tread_quant/traces.py"  # Builds and bundles the supervised training corpus.
   generated_with:       # models that generated the data, each as "<service>: <model>"
   - "nebius: openai/gpt-oss-120b"
-  eval_command: 'bash scripts/tread/score_model.sh --track ft-hf --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker'
+  eval_command: 'bash scripts/tread/score_model.sh --track ft-hf --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine vllm'
   eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
@@ -165,7 +165,7 @@ artifacts:          #
 agents:             # coding agents used
 - {name: "omp (oh-my-pi) coding agent", model: "anthropic/claude-opus-5-5 (orchestrator); anthropic/claude-sonnet-5-5 (subagents)"}
 notes: "Dev warm-start panel only; see model card." # free form: anything else the judges should know
-limitations: "No final evaluation (D-100); development data only; retention blocked on general:dev; run.command is the offline Docker scoring command, not rehearsed on a clean node (run.minutes empty, T66)." # free form: where it does not help, what it costs, what you did not test
+limitations: "No final evaluation (D-100); development data only; retention blocked on general:dev; run.command is the offline vLLM scoring command, not rehearsed on a clean node (run.minutes empty, T66)." # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

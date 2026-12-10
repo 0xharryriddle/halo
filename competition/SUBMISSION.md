@@ -32,7 +32,7 @@ python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/
 Scoring on the submitted checkout:
 
 ```bash
-bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
+bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine vllm
 ```
 
 ## What it builds on
@@ -41,7 +41,7 @@ Halo, `OpenAssistant/oasst1` (Apache-2.0), hosted `openai/gpt-oss-120b` teacher 
 
 ## Limits
 
-Held-out result adverse; retention blocked; the final's overlap check against the training bundle was partial (D-102) and "excluding detected overlap" is not "uncontaminated". `run.command` is the offline Docker scoring command shown above; it has not been rehearsed on a clean node, so `run.minutes` is empty (T66). The unmodified base commit has neither this scoring script nor the Tread environment, so the command runs on the submitted commit only; no organizer-approved alternative is recorded.
+Held-out result adverse; retention blocked; the final's overlap check against the training bundle was partial (D-102) and "excluding detected overlap" is not "uncontaminated". `run.command` is the offline vLLM scoring command shown above; it has not been rehearsed on a clean node, so `run.minutes` is empty (T66). The unmodified base commit has neither this scoring script nor the Tread environment, so the command runs on the submitted commit only; no organizer-approved alternative is recorded.
 
 ## Acknowledgment
 
