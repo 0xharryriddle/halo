@@ -9,8 +9,6 @@ pinned: false
 license: apache-2.0
 ---
 
-<!-- Not published. index.html is the result sheet from tread/banners/render_banner.py; hero.png and figures/ come from tread/banners and tread/figures. -->
-
 # Tread-Quant on gpt-oss-20b: strong on the families it trained on, worse on the three it had not seen
 
 *Oracle-verified SFT raised in-distribution passes from 24.1% to 93.4%, and lowered held-out trap passes from 10.4% to 3.3% (preregistered; −7.04 pp [−11.11, −2.96]).*
@@ -94,13 +92,30 @@ The overlap check covered 216 of 790 trained research items at item level; the r
 
 | Stratum | Items | Δ pp | 95% interval | Cap | Verdict |
 |---|---|---|---|---|---|
-| python | 48 | +0.00 pp | [−6.25, +6.25] | −5.00 pp | within cap |
-| instruction | 48 | +4.17 pp | [−4.17, +12.50] | −5.00 pp | within cap |
-| math_knowledge | 48 | +0.00 pp | [−39.21, +39.21] | −5.00 pp | within cap |
+| python | 48 | +0.00 pp | [−6.25, +6.25] (bootstrap on only 2 discordant items) | −5.00 pp | within cap |
+| instruction | 48 | +4.17 pp | [−4.17, +12.50] (bootstrap on only 4 discordant items) | −5.00 pp | within cap |
+| math_knowledge | 48 | +0.00 pp | [−39.21, +39.21] (Hoeffding fallback: no item differs, so the percentile bootstrap degenerates) | −5.00 pp | within cap |
 | tools | 48 | −18.75 pp | [−31.25, −8.33] | −5.00 pp | **breached** |
 | macro | 192 | −3.65 pp | [−7.29, 0.00] | −3.00 pp | **breached** |
 
+Intervals marked "Hoeffding fallback" are the conservative Hoeffding bound used when no item differs between the arms (the percentile bootstrap degenerates): that stratum shows no measured change, and its width is not evidence of safety. Rows marked with a few discordant items rest on a bootstrap over very few items.
+
 Candidate minus the BF16 base on `general:locked`. The candidate also had 2 protocol failures (`repair-129`, `ifeval-3081`).
+
+## v2: the preregistered online-RL attempt, and why it was not shipped
+
+After the final was sealed we ran a preregistered v2 campaign from the **BF16 base**, not from this SFT export: per-row/per-request sampling seeds (the v1 eval shared one sampling seed per run, D-112), a mixed-prompt online-GRPO curriculum with the four rows whose references collide with a dev-warm item removed (285 items, 60 mixed-only; D-126), and the gate fixed before any spend. The first run trained 22 of 25 steps (train reward 0.355 in steps 1–8, about 0.45 in 17–22; importance-sampling ratio about 1.0) and its checkpoints were lost to a storage-quota I/O fault (C-124); the run was repeated adapter-only and checkpoint 12 was scored.
+
+| Condition | Panel | Result | Gate |
+|---|---|---|---|
+| Dev-warm traps | 48 registered items × 3 seeds = 144 episodes per arm | 46/144 vs 31/144, **+10.42 pp [0.69, 20.83]** | pass |
+| Same condition, clean scope | 46 items after the four colliding rows (D-126) | +10.14 pp [0.00, 20.29] | lower bound not above zero |
+| Learnt-family out-of-sample (LFO-28) | 224 episodes per arm; 40/224 candidate episodes infra-invalid | 28/224 vs 31/224, **−1.34 pp** | fail |
+| General:dev retention | 96 items | +3.12 pp | pass |
+
+The gate is conjunctive by construction, so the campaign stopped at PIVOT rather than buying a fourth measurement (D-125, D-130). No v2 checkpoint is submitted; the sealed v1 candidate stands as the final. The negative is informative: on-policy RL from the base moves the dev-warm distribution by +10.4 pp under the seed-fixed contract, but it does not transfer to the held-out family mix, the same out-of-distribution wall the SFT hit. The registered panel is the 48-item one; the 46-item clean scope is reported alongside it because the choice between them is not ours to make after the fact.
+
+A rehearsal fresh split (throwaway salt, never scored) produced the registered 153 pairs / 306 items, and the binding check stopped on 12 exact duplicates (6 reference-exact, 6 varying-prompt-exact, all survivorship) instead of filtering them silently (D-128/D-129). The submission therefore reports no fresh number; the sealed final matrix remains the only held-out result.
 
 ## How it was trained
 
@@ -141,6 +156,7 @@ Candidate minus the BF16 base on `general:locked`. The candidate also had 2 prot
 ## Open questions
 
 - Why does the trained model submit without reading the data? On the eval-out traps, 257 of 270 trained episodes read no data file (mean read or list calls 0.05, against 2.43 for the raw base).
+- Is the leak rate zero? The dashboard's leak rate counts witnessed look-ahead only among numeric-pass episodes: 0/403 trained, 0/163 raw, 0/130 prompted. Over every episode whose script the oracle reran, it witnessed look-ahead in 6 of 647 trained episodes (0.93%), 1 of 221 raw-base and 1 of 182 prompted-base episodes (counted from the final matrix's per-episode verdicts).
 - Would an RL stage that rewards reading the data fix it? A later GRPO round on a leave-family-out proxy did not pass its rule (D-111); it is not part of this candidate.
 
 ## How to reproduce
