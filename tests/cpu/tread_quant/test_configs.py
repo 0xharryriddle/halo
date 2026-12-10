@@ -131,7 +131,7 @@ def test_the_phase3_config_is_h1b_on_its_fold_with_the_stated_changes():
     assert p3["environment_kwargs"] == {**h1b["environment_kwargs"], "manifest": "data/tread_quant/p3.manifest.jsonl"}
     changed.pop("environment_kwargs")
     assert changed == {
-        "model_name_or_path": "/outputs/v2-h1b/merged-24",
+        "model_name_or_path": "/outputs/v2-h1b/merged-12",
         "dataset": "data/tread_quant/p3-curriculum.jsonl",
         "lr_scheduler_type": "constant_with_warmup",
         "warmup_steps": 2,

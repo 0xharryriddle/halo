@@ -3,7 +3,7 @@
 # scale_rewards_std_floor: 0.0), length-cutoff turn recovery (max_length_cutoff_recoveries: 2), mixed-only
 # train subset dataset, and output_dir.
 
-model_name_or_path: /outputs/v2-h1b/merged-24
+model_name_or_path: /outputs/v2-h1b/merged-12  # the qualified checkpoint: 0 candidate criticals (ckpt-24 blocks, D-124)
 attn_implementation: eager  # sink-carrying on Hopper; the launcher can switch it to flex_attention
 reset_sinks: false
 chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja

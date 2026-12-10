@@ -10,7 +10,7 @@
 # Manifest and rows cover the same 289 items, so the decontamination receipt for Phase 4 matches what trains.
 # Launch: as grpo-online-gpt-oss-20b-v2-h1b.yaml, with this config and --max-steps from the approval card.
 
-model_name_or_path: /outputs/v2-h1b/merged-24  # the one folded H1b checkpoint the bucket holds (quota, C-131)
+model_name_or_path: /outputs/v2-h1b/merged-12  # the qualified checkpoint: 0 candidate criticals (ckpt-24 blocks, D-124)
 attn_implementation: eager  # sink-carrying on Hopper; the launcher can switch it to flex_attention
 reset_sinks: false
 chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
