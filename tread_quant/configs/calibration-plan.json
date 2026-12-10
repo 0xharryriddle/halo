@@ -1140,6 +1140,6 @@
  "min_admission_rate": 0.95,
  "min_negatives": 50,
  "negatives": 89,
- "oracle_sha256": "726868961dae3d0300c1a790f61f473bc4aa47a7e0dc9b81b1048062ffc708de",
+ "oracle_sha256": "cf07fba3bfd2d56481a8c7773a600f2fd7091d486f1b534b55649630f28693e6",
  "schema": "tread-calibration-plan/1"
 }
