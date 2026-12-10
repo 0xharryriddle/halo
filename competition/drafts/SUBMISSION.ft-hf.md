@@ -33,7 +33,7 @@ Halo, `OpenAssistant/oasst1` and `NousResearch/hermes-function-calling-v1` (Apac
 
 ## Limits
 
-No final evaluation; retention blocked; dev data only. `run.command` is the offline vLLM scoring command; it has not been rehearsed on a clean node, so `run.minutes` is empty (T66).
+No final evaluation; retention blocked; dev data only. `run.command` is the offline Docker scoring command; it has not been rehearsed on a clean node, so `run.minutes` is empty (T66).
 
 ## Acknowledgment
 
