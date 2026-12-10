@@ -1,6 +1,5 @@
 # Submission
 
-<!-- DRAFT in competition/drafts/. The owner copies it over competition/SUBMISSION.md. One page at most; state no number the manifest does not hold. -->
 
 ## Track
 
