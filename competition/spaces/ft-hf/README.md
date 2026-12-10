@@ -9,8 +9,6 @@ pinned: false
 license: apache-2.0
 ---
 
-<!-- Not published. index.html is the result sheet from tread/banners/render_banner.py; hero.png and figures/ come from tread/banners and tread/figures. -->
-
 # Tread-Quant on Qwen3-4B-Instruct-2507: a development result; no held-out final was run
 
 *Oracle-verified SFT passes 96/96 attempts on the development panel (base 0/96), blocks on retention (macro −13.54 pp), and was stopped at v4 before any sealed evaluation (D-100).*
@@ -21,7 +19,7 @@ Team lead: @0xharryriddle
 
 *Status cut, 20 s, no music; captions in `release.srt`.*
 
-**Diagnostic entry, no final evaluation (D-100).** We fine-tuned `Qwen/Qwen3-4B-Instruct-2507` with LoRA on 2408 rows: 790 first-party reference trajectories that an executable oracle accepted, 178 accepted teacher rows from `gpt-oss-120b`, and 1440 licensed replay rows. The track stopped at v4 because retention on `general:dev` was blocked; the sealed final split was never opened for it. On the leave-family-out development proxy every Qwen arm, the base included, passed 0 trap episodes (D-111). We submit it to document the recipe, the data and the negative result, not as a scored model.
+**Diagnostic entry, no final evaluation (D-100).** We fine-tuned `Qwen/Qwen3-4B-Instruct-2507` with LoRA on a 2408-row bundle (2278 train + 130 test rows; the fit used the train split) that holds 790 first-party reference trajectories that an executable oracle accepted, 178 accepted teacher rows from `gpt-oss-120b`, and 1440 licensed replay rows. The track stopped at v4 because retention on `general:dev` was blocked; the sealed final split was never opened for it. On the leave-family-out development proxy every Qwen arm, the base included, passed 0 trap episodes (D-111). We submit it to document the recipe, the data and the negative result, not as a scored model.
 
 ## Result in three lines
 
@@ -37,7 +35,7 @@ Each task is a synthetic market-data world. The model writes `solution.py`; a co
 
 ![On the development panel only: trained 96/96, bases 0/96; no held-out final was run.](figures/F6-dev-panel.png)
 
-*On the development panel only: trained 96/96, bases 0/96; no held-out final was run.* Development warm-start panel, 3 seeds, 96 attempts per arm; hatched bars mark development data, not held-out data. The trained candidate is v4; the bases are the v3 raw and prompted runs. Source: evidence/qwen-v4/phase3-decision.json.
+*On the development panel only: trained 96/96, bases 0/96; no held-out final was run.* Development warm-start panel, 1 locked seed (seed 1; 48 pairs = 96 attempts per arm; seeds 0 and 2 gave the same counts); hatched bars mark development data, not held-out data. The trained candidate is v4; the bases are the v3 raw and prompted runs. Source: evidence/qwen-v4/phase3-decision.json.
 
 The development panel was used to choose the candidate, so it cannot measure generalisation. The base arms on it were reused from an earlier run at a different commit: tread_quant.gates pair-summary/warm-start NOT run: the v4 trained arm ran at commit edcd5733 while the reused v3 raw/prompted base arms ran at 35381856, and the pair-summary requires identical Modal execution contexts (gate_panels.py:208)
 
@@ -50,10 +48,12 @@ The development panel was used to choose the candidate, so it cannot measure gen
 | Stratum | Items | Δ pp | 95% interval | Cap | Verdict |
 |---|---|---|---|---|---|
 | python | 24 | −8.33 pp | [−29.17, +12.50] | −5.00 pp | **breached** |
-| instruction | 24 | −4.17 pp | [−16.67, +8.33] | −5.00 pp | within cap |
+| instruction | 24 | −4.17 pp | [−16.67, +8.33] (bootstrap on only 3 discordant items) | −5.00 pp | within cap |
 | math_knowledge | 24 | −25.00 pp | [−41.67, −8.33] | −5.00 pp | **breached** |
-| tools | 24 | −16.67 pp | [−33.33, −4.17] | −5.00 pp | **breached** |
+| tools | 24 | −16.67 pp | [−33.33, −4.17] (bootstrap on only 4 discordant items) | −5.00 pp | **breached** |
 | macro | 96 | −13.54 pp | [−21.88, −5.21] | −3.00 pp | **breached** |
+
+Intervals marked "Hoeffding fallback" are the conservative bound used when no item differs between the arms; a row marked with a few discordant items rests on a bootstrap over very few items.
 
 Candidate minus base on `general:dev`, not `general:locked`.
 
