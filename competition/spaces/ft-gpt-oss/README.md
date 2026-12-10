@@ -32,7 +32,7 @@ We fine-tuned `openai/gpt-oss-20b` with LoRA on 1602 rows: 790 first-party refer
 - **Held-out.** Trained 9/270 (3.3%) against raw base 28/270 (10.4%) and prompted base 25/270 (9.3%). Trained minus raw −7.04 pp [−11.11, −2.96]; trained minus prompted −5.93 pp [−9.63, −2.59].
 - **In-distribution.** On the seven families it trained on, excluding detected overlap, trained 325/348 (93.4%) against 84/348 raw. These families were in the training data; this is not generalisation.
 - **Retention.** `block`: tools −18.75 pp [−31.25, −8.33], macro −3.65 pp [−7.29, 0.00] against caps of −5.00 pp and −3.00 pp.
-- **Overlap.** 10 final items in 5 worlds overlap the training bundle and are excluded from the secondary numbers (D-102). "Excluding detected overlap" is not "uncontaminated".
+- **Overlap.** 8 final items are flagged as overlapping the training bundle; excluding their 5 whole worlds removes 10 items from the secondary numbers (D-102). "Excluding detected overlap" is not "uncontaminated".
 
 ## What the oracle checks
 
