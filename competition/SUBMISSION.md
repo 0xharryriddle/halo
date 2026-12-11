@@ -22,7 +22,7 @@ Seed disclosure (D-112): each eval request used the run's constant sampling seed
 
 ## How to reproduce
 
-The manifest's training command is the SFT recipe; the candidate is the final-epoch export locked before the final (D-101). The pinned base download is required: `retrain.py` resolves `openai/gpt-oss-20b` at `models--openai--gpt-oss-20b/snapshots/6cee5e81…` and refuses to launch without its full safetensors, not just the tokenizer and config. `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
+The manifest's training command is the SFT recipe; the candidate is the final-epoch export locked before the final (D-101). The retrain requires B200/Blackwell: the release recipe pins `flash_attention_4`, and H100/H200 support no FA4; the H100 label in the manifest is the scoring hardware. The pinned base download is required: `retrain.py` resolves `openai/gpt-oss-20b` at `models--openai--gpt-oss-20b/snapshots/6cee5e81…` and refuses to launch without its full safetensors, not just the tokenizer and config. `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
 
 ```bash
 hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "sft/*" --local-dir data/tread_quant/hub
