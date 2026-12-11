@@ -273,7 +273,7 @@ async def _play(host, item):
 @pytest.fixture(scope="module", params=list(FAMILY_RECIPES))
 def family_tokenizer(request):
     family = request.param
-    model = "unsloth/gpt-oss-20b-BF16" if family == "gpt-oss" else "Qwen/Qwen3-4B-Instruct-2507"
+    model = "openai/gpt-oss-20b" if family == "gpt-oss" else "Qwen/Qwen3-4B-Instruct-2507"
     return family, AutoTokenizer.from_pretrained(model, local_files_only=True)
 
 
