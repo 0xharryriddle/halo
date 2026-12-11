@@ -180,7 +180,7 @@ def test_v2_manifest_draft_takes_every_measured_value_from_the_facts(drive):
         "fresh eval-out purged-cross-validation",
         "fresh eval-out corporate-actions",
         "fresh eval-out timestamp-alignment",
-        "fresh eval-in, all items, trained families in new worlds",
+        "fresh eval-in, all 7 in-distribution families in new worlds",
     ]
     assert all(isinstance(p["baseline"], float) and isinstance(p["value"], float) for p in result["points"])
     finetune = doc["finetune"]

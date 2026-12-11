@@ -3,14 +3,25 @@ license: other
 license_name: mixed
 license_link: LICENSES.md
 task_categories: [text-generation]
-tags: [tread-quant, halo-competition, agentic, tool-use, quant-research]
+tags: [tread-quant, halo-competition, agentic, tool-use, quant-research, reinforcement-learning]
 ---
 
-# Tread-Quant SFT trajectories
+# Tread-Quant training data: SFT trajectories, online-RL prompts and the fresh split
 
-Training corpora for the two Tread-Quant fine-tunes: agent trajectories that write and run `solution.py` in a sandbox for synthetic market-data research tasks, oracle-verified, plus licensed replay. Built by `tread_quant/traces.py` (`build`, `bundle`); task generators in `tread_quant/generate.py` and `tread_quant/families/`.
+Training corpora for the Tread-Quant fine-tunes: agent trajectories that write and run `solution.py` in a sandbox for synthetic market-data research tasks, oracle-verified, plus licensed replay (SFT); the prompt rows of the online GRPO runs (v2); the `fresh` evaluation split v2 was scored on; and the v2 receipts. Built by `tread_quant/traces.py` (`build`, `bundle`); task generators in `tread_quant/generate.py` and `tread_quant/families/`.
 
 Hub repo: [`0xharryriddle/tread-quant-data`](https://huggingface.co/datasets/0xharryriddle/tread-quant-data). Licenses per component are in `LICENSES.md`; the full Halo License is in `LICENSE-HALO.md`.
+
+## Layout
+
+| Folder | What | Used by |
+|---|---|---|
+| `sft/gpt-oss-v3b`, `sft/qwen-v4` | SFT bundles (below) | v1 SFT candidates |
+| `rl/h1b/` | Online GRPO prompt rows and manifests of the locked v2 run | v2 candidate |
+| `rl/p3-6fam/` | Prompt rows of the KL-anchored P3 continuation | unlocked ablation |
+| `fresh/` | The `fresh` evaluation split, its manifest and summary | v2 scoring |
+| `evidence/v2/` | v2 receipts: candidate lock, fresh analysis, `general:locked` summary and details, decontamination receipt, timings, and the H1b runtime, trainer state, step log and row audit | v2 card and writeup |
+| `trajectories/trajectories-v2-clean.tar.zst` | Coding-agent sessions that built v2, redacted and audited against the evaluation manifests (D-132) | provenance; not training data |
 
 ## Composition (counted from the bundle rows)
 
@@ -27,17 +38,26 @@ Sources: the `attribution` and `source` fields of the `sft/gpt-oss-v3b` and `sft
 | Teacher rows (`openai/gpt-oss-120b` via Nebius Token Factory, oracle-accepted, scrubbed) | Nebius Token Factory Supplemental Terms: customer owns Output; no use to develop a competing service (D-051). Admission needed the rights review of D-093; published with the owner's confirmation that the Nebius terms allow it (D-114) |
 | `OpenAssistant/oasst1` @ `fdf72ae0` | Apache-2.0 |
 | `NousResearch/hermes-function-calling-v1` @ `dae3e1d2` | Apache-2.0 |
+| Online-RL prompt rows (`rl/`) and the `fresh` split | First-party generated tasks (`LicenseRef-Halo`) |
 
 OpenAI API outputs are excluded (D-033). Replay sources and derivatives are excluded from the general-capability panels.
 
+## Online RL prompts (v2)
+
+`rl/h1b/` holds the 320 prompt rows of the locked GRPO run, from 4 families (`holdout-selection, no-edge, return-algebra, survivorship`), with the training manifest and the manifest of the episodes up to the locked checkpoint. A row is a task prompt, not a completion: completions were sampled from the policy during training and graded by the oracle, whose pass/fail was the reward. `rl/p3-6fam/` holds the cleaned prompt rows of the P3 continuation, which was not locked. The recipe is `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml` in the code repository.
+
+## The fresh split
+
+`fresh/` is the split v2 was scored on (sha256 `16ae667a…`), published after the v2 lock and the fresh scoring. Its eval-out cohort has 90 trap items from the three held-out families. Decontamination against the training data: `evidence/v2/fresh-binding-decontam.json`; filtered analysis: `no`.
+
 ## Structure
 
-One row per episode: `messages` (system, user, assistant with tool calls, tool replies), `tools`, `item_id`, `source`, `attribution`, `replay_mode`, `provenance`. Only assistant channels train (D-048). The Qwen bundle drops reasoning; the gpt-oss bundle keeps it on the analysis channel.
+SFT bundles: one row per episode: `messages` (system, user, assistant with tool calls, tool replies), `tools`, `item_id`, `source`, `attribution`, `replay_mode`, `provenance`. Only assistant channels train (D-048). The Qwen bundle drops reasoning; the gpt-oss bundle keeps it on the analysis channel. RL and `fresh` rows carry the task prompt and its item identifiers; manifests list the items each file holds.
 
 ## Overlap with the evaluation data (disclosed)
 
-For the gpt-oss final (D-102), the overlap check against this bundle found **8 flagged final items**; excluding their **5 whole worlds** removes **10 items** (two holdout-selection twins were not flagged). All are in the seven trained (eval-in) families; none in the held-out families, `general:dev` or `general:locked`. The check covered 216 of 790 trained research items at item level; the rest was checked on row text only, and 320 Dec-5 train items could not be regenerated, so overlap with them is unchecked. Dev panels have 8 affected items in 6 worlds. Verdict: `overlap_found_handled_post_hoc`. The final split, dev, `fresh` and `general:locked` worlds are not part of this dataset.
+For the gpt-oss final (D-102), the overlap check against this bundle found **8 flagged final items**; excluding their **5 whole worlds** removes **10 items** (two holdout-selection twins were not flagged). All are in the seven trained (eval-in) families; none in the held-out families, `general:dev` or `general:locked`. The check covered 216 of 790 trained research items at item level; the rest was checked on row text only, and 320 Dec-5 train items could not be regenerated, so overlap with them is unchecked. Dev panels have 8 affected items in 6 worlds. Verdict: `overlap_found_handled_post_hoc`. The final split, dev and `general:locked` worlds are not part of this dataset; `fresh/` is, as described above.
 
 ## Limitations
 
-Synthetic data from seven train leakage families; no real market data. "Verified" means the oracle passed. A model trained on it improved in-distribution and was adverse on held-out families in the gpt-oss final: do not describe it as a generalisation dataset. Teacher rows inherit provider terms.
+Synthetic data from train leakage families; no real market data. "Verified" means the oracle passed. The v1 model trained on the SFT bundle improved in-distribution and was adverse on held-out families in the gpt-oss final: do not describe that bundle as a generalisation dataset. The v2 fresh results are in the model card and `evidence/v2/`; this card makes no claim about them. Teacher rows inherit provider terms.

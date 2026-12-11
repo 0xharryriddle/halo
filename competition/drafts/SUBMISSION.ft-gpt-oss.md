@@ -12,36 +12,45 @@
 
 ## What changed and why
 
-Tread-Quant post-trains on research-code trajectories checked by a confined executable oracle. `tread_quant/generate.py` builds trap-and-clean-twin research tasks; `tread_quant/traces.py` filters oracle-verified trajectories and bundles them with licensed replay for LoRA SFT.
+Tread-Quant post-trains `openai/gpt-oss-20b` on research-code tasks checked by a confined executable oracle. `tread_quant/generate.py` builds trap-and-clean-twin research tasks. The submitted candidate, v2, is online environmental GRPO in Halo: a vLLM server samples episodes from the current policy against the live Tread-Quant environment, and the oracle's pass/fail is the only reward. It starts from the BF16 conversion of the base (T65) and is the H1b run: 4 families (`holdout-selection, no-edge, return-algebra, survivorship`), 320 prompt rows, LoRA r=32/α=64, LR 1e-05 `cosine`, β=0, 4 groups × 8 generations per step, attention `eager` on H200. The locked checkpoint is step 12 of 25. The earlier LoRA SFT candidate (v3b) stays as an ablation on the `final` split and is not rescored.
 
-## Result (adverse held-out result first)
+## Result (held-out result first)
 
-The preregistered superiority claim is **not shown**: on the eval-out trap cohort the trained model passed 9/270 (3.3%) against 28/270 (10.4%) for the raw base and 25/270 (9.3%) for the prompted base (trained − raw −7.04 pp [−11.11, −2.96]). On the seven trained families the model improved (352/378 vs 85/378 over all items; 325/348 excluding detected overlap), which is in-distribution, not generalisation. General retention on `general:locked` is blocked (tools −18.75 pp [−31.25, −8.33], macro −3.65 pp [−7.29, 0.00]). Source: `primary_analysis.json` of the final matrix and decisions D-100 to D-103.
+On the fresh eval-out trap cohort (90 items × 3 seeds, three held-out families v2 did not train on) v2 passed 60/270 (22.2%) against 39/270 (14.4%) for the raw MXFP4 base, 31/270 (11.5%) for the BF16 base and 23/270 (8.5%) for the prompted base. The preregistered decision is `superior_and_retained` (v2 − raw +7.78 pp [+2.96, +12.59], `positive`; v2 − prompted +13.70 pp [+7.78, +19.63], `positive`). Precision control, BF16 base − raw: −2.96 pp [−8.52, +2.59] (`inconclusive`). Per seed: v2 17/17/26, raw 12/12/15, BF16 5/12/14, prompted 7/6/10 (of 90); seeds are derived per row, sample and request (the D-112 fix).
 
-Seed disclosure (D-112): each eval request used the run's constant sampling seed for every item and turn (`eval_matrix.py` `eval_extra_body`); within a seed, many items of a family open with an identical first assistant turn (303–473 of 918 episodes per arm on the final, comparing text and tool calls with arguments), so items are not independent samples and the paired interval understates seed uncertainty. Per seed, eval-out trap passes were trained 9/0/0 vs raw 9/5/14 and prompted 7/6/12 (of 90). See D-112. A same-precision BF16 base, run afterwards as a secondary control on the eval-out traps only (D-113), scored 26/270 (per seed 7 / 6 / 13), close to the MXFP4 raw base, so the precision change does not explain the result.
+On trained families, new worlds (eval-in; not generalisation): v2 93/378 against raw 73/378 (v2 − raw +5.29 pp [+1.06, +9.52], `positive`). Clean twin: v2 102/459 against raw 85/459. General retention on `general:locked`: D-099 `pass`, macro +1.04 pp [−1.56, +4.17], 0 candidate criticals (none). Source: `evidence/v2/fresh_analysis.json` and `evidence/v2/general_summary.json`; split sha256 `16ae667a…`, preregistration `5f23cdb6…` (primary `bc61f2d0…`).
+
+Selection was on development data only, and the lock is hash-pinned before the fresh split was opened: export tree `89a80bf35890…`, adapter sha256 `91f8254f…`, recipe sha256 `7f64724d…`, release recipe `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml`, decisions D-117, D-120, D-121, D-129, D-140, D-141, D-142. Dev-warm traps 46/144 against `dev-warm-raw` 31/144 (+10.42 pp [+0.69, +20.83]); LFO-28 28/224 against the BF16 base 31/224 (−1.34 pp [−7.14, +4.02], 40 infra-invalid episodes); `general:dev` `pass`. The gate's binding verdict was `PIVOT`, not a go; the lock proceeded under the recorded exception `D-141`.
+
+Ablations: the KL-anchored P3 continuation (checkpoints 5, 10; dev-warm traps 46/144 / 42/144; `general:dev` D-099 `block` / `block`; candidate criticals 1 / 1) was not locked. The v1 SFT candidate on `final`: eval-out traps trained 9/270 against raw 28/270 (−7.04 pp [−11.11, −2.96]), decision `not_shown`.
 
 ## How to reproduce
 
-The manifest's training command is the SFT recipe; the candidate is the final-epoch export locked before the final (D-101). `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit.
+The manifest's training command is the online GRPO release recipe; the candidate is the H1b checkpoint locked before the fresh split was opened. `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit. The first `retrain` call previews the run and prints the vLLM server command and image to start first; the second trains.
 
 ```bash
-hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "sft/*" --local-dir data/tread_quant/hub
-python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/sft-gpt-oss-20b-v3b.yaml --out "${HALO_SCRATCH:?}/oss-retrain" --execute
+hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "rl/h1b/*" --local-dir data/tread_quant/hub
+python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml --out "${HALO_SCRATCH:?}/oss-v2-retrain"
+python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml --out "${HALO_SCRATCH:?}/oss-v2-retrain" --execute
 ```
+
+The recorded episode sandbox is Modal and needs `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`; `--sandbox-backend bubblewrap` replays without them.
 
 Scoring on the submitted checkout:
 
 ```bash
-bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
+bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" --eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
 ```
+
+Checkpoint: `0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2` (folded BF16 at the root, adapter under `adapters/h1b-ckpt12/`). Data, the fresh split and receipts: `0xharryriddle/tread-quant-data` (`rl/h1b/`, `rl/p3-6fam/`, `fresh/`, `evidence/v2/`).
 
 ## What it builds on
 
-Halo, `OpenAssistant/oasst1` (Apache-2.0), hosted `openai/gpt-oss-120b` teacher outputs via Nebius Token Factory (Nebius terms).
+Halo and `openai/gpt-oss-20b` (Apache-2.0). The v2 prompts are first-party. The v1 SFT ablation also used `OpenAssistant/oasst1` (Apache-2.0) and hosted `openai/gpt-oss-120b` teacher outputs via Nebius Token Factory (Nebius terms).
 
 ## Limits
 
-Held-out result adverse; retention blocked; the final's overlap check against the training bundle was partial (D-102) and "excluding detected overlap" is not "uncontaminated". `run.command` is the offline Docker scoring command shown above; it has not been rehearsed on a clean node, so `run.minutes` is empty (T66). The unmodified base commit has neither this scoring script nor the Tread environment, so the command runs on the submitted commit only; no organizer-approved alternative is recorded.
+One online run, with no training-seed replicates; 4 groups per step. The development gate returned `PIVOT` and the lock rests on the recorded exception `D-141`. LFO-28 became in-family for the unlocked P3 continuation. `run.command` is the offline Docker scoring command shown above; it has not been rehearsed on a clean node. The online retrain needs a trainer GPU, a vLLM GPU and Modal credentials, or `--sandbox-backend bubblewrap`; a replay reproduces the recipe, not identical weights. The unmodified base commit has neither this scoring script nor the Tread environment, so the command runs on the submitted commit only; no organizer-approved alternative is recorded.
 
 ## Acknowledgment
 

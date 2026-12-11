@@ -35,11 +35,9 @@ Each task is a synthetic market-data world. The model writes `solution.py`; a co
 
 ![On the development panel only: trained 96/96, bases 0/96; no held-out final was run.](figures/F6-dev-panel.png)
 
-*On the development panel only: trained 96/96, bases 0/96; no held-out final was run.* Development warm-start panel, 1 locked seed (seed 1; 48 pairs = 96 attempts per arm; seeds 0 and 2 gave the same counts); hatched bars mark development data, not held-out data. The trained candidate is v4; the bases are the v3 raw and prompted runs. Source: the warm-start arm receipts (`qwen-warm-raw-base-v3`, `qwen-warm-prompted-base-v3`, `qwen-warm-trained-v4`, seed-0..2 results; 96/96 for each of the three seeds); the retention verdict is `phase3-decision.json`.
+*On the development panel only: trained 96/96, bases 0/96; no held-out final was run.* Development warm-start panel, 1 locked seed (seed 1; 48 pairs = 96 attempts per arm; seeds 0 and 2 gave the same counts); hatched bars mark development data, not held-out data. The trained candidate is v4; the bases are the v3 raw and prompted runs. Source: evidence/qwen-v4/phase3-decision.json.
 
 The development panel was used to choose the candidate, so it cannot measure generalisation. The base arms on it were reused from an earlier run at a different commit: tread_quant.gates pair-summary/warm-start NOT run: the v4 trained arm ran at commit edcd5733 while the reused v3 raw/prompted base arms ran at 35381856, and the pair-summary requires identical Modal execution contexts (gate_panels.py:208)
-
-**The v2 pivot probe.** The rescue campaign did not train this track: it measured headroom first. `Qwen/Qwen3-14B` with thinking disabled scored **1/256 (0.4%)** pass@1 and **1/32** pass@8 on a 32-item mixed-family probe (100% tool use, 13% length-capped); with thinking enabled it scored **0.78%** pass@1 and **2/32** pass@8, with only **2/32 items mixed** across 8 samples. That is far below the preregistered 15% floor — too little pass/fail variation for a usable training signal — so no Qwen checkpoint was trained for v2 and this development result stands as the ft-hf submission (D-100, D-111). The 0/84 learnt-family probe belongs to the earlier Qwen3-4B arms (raw, prompted, v3b, v5), not to the submitted v4 candidate, which was never scored on it.
 
 ## Retention
 

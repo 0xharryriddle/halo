@@ -34,10 +34,10 @@ partner_tracks:
 - "openrouter"
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Verifier-gated SFT of gpt-oss-20b: in-distribution gains, adverse held-out result"
+title: "Online GRPO of gpt-oss-20b on an executable-oracle reward: held-out trap gain, retention kept"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "LoRA SFT of gpt-oss-20b on oracle-verified research-code trajectories plus licensed replay. The preregistered held-out claim is not shown: eval-out trap pass 9/270 trained vs 28/270 raw base (−7.04 pp [−11.11, −2.96]). Gains are on the trained families only."
+description: "Online environmental GRPO (Halo) of gpt-oss-20b from its BF16 conversion, binary oracle reward, 4 trap families, 12 steps (the locked checkpoint). Fresh eval-out traps: v2 60/270 vs raw base 39/270 (+7.78 pp [+2.96, +12.59]) and prompted base 23/270 (+13.70 pp [+7.78, +19.63]); general:locked D-099 pass; decision superior_and_retained."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -57,44 +57,36 @@ base_commit: "3a2f14edf675a35eb8330a781918df6909521524"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: 'bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker'  # Run for the base and the checkpoint with SEED 0, 1, 2 (RUNBOOK, offline one-model scoring).
+  command: 'bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" --eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker' # Run for the base and the checkpoint with SEED 0, 1, 2 (RUNBOOK, offline one-model scoring).
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: "H100"  # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes:          # not measured: the offline Docker form of run.command was not rehearsed (T66 open); the Modal route took 77 min for 3 seeds of the slowest final arm
-
-# ------------------------------------------------------------------------------------------------------------
-# 3. What you measured                                                                          (every track)
-# ------------------------------------------------------------------------------------------------------------
-# Your own numbers. Ours are the ones that count; if they are far from yours, we ask you to fix the
-# submission before we score it. Measure the base commit and your commit in the same job, with the same seed
-# and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
-# and compare.py report prints the block for this section (README, "Measuring an optimization").
+  hardware: "H200"  # scoring and v2 online-GRPO retrain hardware (Hopper H200 with eager attention; no FA4 required)
+  minutes:          # not measured: Phase 4 timed the HF Jobs fresh clients, not run.command (v2-trained, 3 seeds in parallel: 15.3 min)
 result:
-  metric: "research_correct pass rate on eval-out traps (preregistered primary)" # what you measured, for example "tokens per second per GPU" or "task success"
+  metric: "research_correct pass rate on fresh eval-out traps (preregistered primary)" # what you measured, for example "tokens per second per GPU" or "task success"
   unit: "percent of episodes"
-  baseline: 10.37   # headline number WITHOUT your change (base commit, or the base model)
-  value: 3.33       # the same WITH it
+  baseline: 14.44   # headline number WITHOUT your change (base commit, or the base model)
+  value: 22.22      # the same WITH it
   repeats: 3        # how many times you measured each side. At least 3.
-  seed: 0           # first of the three seeds 0, 1, 2 (see conditions); each request used its run seed (D-112)
-  conditions: "90 eval-out trap items, seeds 0-2, raw base is the official MXFP4 snapshot, identical Modal contexts, oracle-only reward; decision not_shown." # anything else that fixes the measurement: batch size, context length, sampling settings
+  seed: 0           # first of the three seeds 0, 1, 2; per-row/sample/request seeding (D-112 fix)
+  conditions: "fresh split, 90 eval-out trap items, seeds 0-2 with per-request seeding, four arms (raw MXFP4 base, BF16 base, prompted base, v2) under one sandbox and grader contract, oracle-only reward; decision superior_and_retained." # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
   points:           # percent of episodes; the denominator is in each label
-  - label: "eval-out purged-cross-validation (baseline 24/90, value 8/90 episodes)"
-    baseline: 26.67
-    value: 8.89
-  - label: "eval-out corporate-actions (baseline 4/90, value 1/90 episodes)"
-    baseline: 4.44
-    value: 1.11
-  - label: "eval-out timestamp-alignment (baseline 0/90, value 0/90 episodes)"
+  - label: "fresh eval-out purged-cross-validation (baseline 30/90, value 40/90 episodes)"
+    baseline: 33.33
+    value: 44.44
+  - label: "fresh eval-out corporate-actions (baseline 9/90, value 20/90 episodes)"
+    baseline: 10.0
+    value: 22.22
+  - label: "fresh eval-out timestamp-alignment (baseline 0/90, value 0/90 episodes)"
     baseline: 0.0
     value: 0.0
-  - label: "eval-in, excluding detected overlap, in-distribution (baseline 84/348, value 325/348 episodes)"
-    baseline: 24.14
-    value: 93.39
+  - label: "fresh eval-in, all 7 in-distribution families in new worlds (baseline 73/378, value 93/378 episodes)"
+    baseline: 19.31
+    value: 24.6
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -117,16 +109,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: "https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: "tread_quant/configs/release/sft-gpt-oss-20b-v3b.yaml"  # The locked candidate's pinned recipe; data from the dataset repo sft/gpt-oss-v3b.
-  command: 'python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/sft-gpt-oss-20b-v3b.yaml --out "${HALO_SCRATCH:?}/oss-retrain" --execute'
-  dataset: "https://huggingface.co/datasets/0xharryriddle/tread-quant-data"  # sft/gpt-oss-v3b; where your FULL training dataset is, on HuggingFace
-  dataset_code: "tread_quant/traces.py"  # Builds and bundles the supervised training corpus.
-  generated_with:       # models that generated the data, each as "<service>: <model>"
-  - "nebius: openai/gpt-oss-120b"
-  eval_command: 'bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker'
-  eval_data: "https://huggingface.co/datasets/0xharryriddle/tread-quant-data"  # final.jsonl + final.manifest.jsonl; where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  recipe: "tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml"                 # locked H1b online-GRPO recipe; RL prompts in dataset repo rl/h1b/
+  command: 'python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml --out "${HALO_SCRATCH:?}/oss-v2-retrain" --execute'
+  dataset: "https://huggingface.co/datasets/0xharryriddle/tread-quant-data" # rl/h1b/ RL prompt corpus and manifests on HuggingFace
+  dataset_code: "tread_quant/generate.py" # deterministic generator for trap/clean-twin task worlds
+  generated_with: []    # models that generated the data, each as "<service>: <model>"
+  eval_command: 'bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" --eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker'
+  eval_data: "https://huggingface.co/datasets/0xharryriddle/tread-quant-data" # fresh/fresh.jsonl + fresh/fresh.manifest.jsonl (public, no Truth)
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -136,7 +127,7 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: "modal: SFT, export, scoring and the oracle's grading sandboxes; nebius: gpt-oss-120b teacher rows and two reference-ladder rows; openrouter: two frontier reference-ladder rows (90 eval-out traps, seed 0)." # which partner platforms you used, and for what
+  used: "modal: v2 online-GRPO episode sandboxes and the fresh and general evaluation sandboxes, plus v1 SFT, export and scoring; nebius: gpt-oss-120b teacher rows for the v1 SFT ablation and two reference-ladder rows; openrouter: two frontier reference-ladder rows (v1 final, 90 eval-out traps, seed 0)." # which partner platforms you used, and for what
   url: "https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss"  # where to look at what you built, for example a demo
   video: "https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss/resolve/main/release.mp4"
 
@@ -154,7 +145,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: true
+final_review: false
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -166,6 +157,7 @@ final_review: true
 #      for example trajectories.tar.gz.
 trajectories:       # 28 subagent sessions; audited for final/fresh values and secrets (trajectories/AUDIT.md, C-117)
 - "https://huggingface.co/datasets/0xharryriddle/tread-quant-data/blob/main/trajectories/tread-quant-agent-trajectories-audited.tar.zst"
+- "https://huggingface.co/datasets/0xharryriddle/tread-quant-data/blob/main/trajectories/trajectories-v2-clean.tar.zst"
 builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
 writeup: "https://0xharryriddle-tread-quant-ft-gpt-oss.static.hf.space/writeup.html"  # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
@@ -174,11 +166,11 @@ writeup: "https://0xharryriddle-tread-quant-ft-gpt-oss.static.hf.space/writeup.h
                     # a "Platforms used" section.
 artifacts:          #
 - "https://huggingface.co/datasets/0xharryriddle/tread-quant-data/tree/main/evidence"
-# paths with logs, traces or profiles
+- "https://huggingface.co/datasets/0xharryriddle/tread-quant-data/tree/main/evidence/v2"
 agents:             # coding agents used
 - {name: "omp (oh-my-pi) coding agent", model: "anthropic/claude-opus-5-5 (orchestrator); anthropic/claude-sonnet-5-5 (subagents)"}
-notes: "Adverse held-out result reported first (D-103); overlap handling in D-102; ladder rows are secondary." # free form: anything else the judges should know
-limitations: "Held-out result adverse and retention blocked (general:locked tools and macro caps); final overlap check partial, 'excluding detected overlap' is not 'uncontaminated'; run.command is the offline Docker scoring command, not rehearsed on a clean node (run.minutes empty, T66), and it does not run on the unmodified base commit." # free form: where it does not help, what it costs, what you did not test
+notes: "v2 locks H1b checkpoint 12 (gate PIVOT, exception D-141); the KL-anchored 6-family continuation's checkpoints 5, 10 were not locked (general:dev D-099 block, block). v1 SFT stays the reported ablation on final, never rescored (D-103)."                   # free form: anything else the judges should know
+limitations: "one online run with no training-seed replicates (4 groups of 8 per step, 12 steps); the locked checkpoint passed the dev-warm gate but not the LFO point-estimate rule (binding verdict PIVOT); run.command is the offline Docker scoring command, not rehearsed on a clean node (run.minutes empty), and it does not run on the unmodified base commit; an online retrain needs a trainer GPU, a vLLM rollout GPU and Modal credentials (or --sandbox-backend bubblewrap)." # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

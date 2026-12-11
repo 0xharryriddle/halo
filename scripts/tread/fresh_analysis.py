@@ -611,7 +611,9 @@ def evaluate_general_locked_d099(
         raise ValueError(
             f"expected general:locked tread-general-summary/1, got {summary.get('schema')}/{summary.get('set')}"
         )
-    if details.get("schema") != "tread-general-details/1" or details.get("set") != "locked":
+    if details.get("schema") != "tread-general-details/1" or (
+        details.get("set") is not None and details.get("set") != "locked"
+    ):
         raise ValueError(
             f"expected general:locked tread-general-details/1, got {details.get('schema')}/{details.get('set')}"
         )

@@ -752,10 +752,13 @@ def _v2_contrast(block, facts, prefix):
     cell = block["item_weighted"]
     if cell["effect_pp"] is None:
         facts[prefix] = "incomplete"
+        default_interp = "incomplete"
     else:
         facts[prefix] = f"{pp(cell['effect_pp'])} {interval(cell['ci95_pp'])}"
+        lo, hi = cell["ci95_pp"]
+        default_interp = "positive" if lo > 0 else "negative" if hi < 0 else "inconclusive"
     facts[f"{prefix}.method"] = cell["interval_method"] or "none"
-    facts[f"{prefix}.interpretation"] = block.get("interpretation", "incomplete")
+    facts[f"{prefix}.interpretation"] = block.get("interpretation") or default_interp
     discordance = block["discordance"]
     facts[f"{prefix}.wl"] = f"{discordance['wins']} wins, {discordance['losses']} losses"
 
@@ -1030,6 +1033,10 @@ def _v2_submission(doc, facts):
     run = doc["run"]
     run["command"] = S(V2_SCORE)
     run["hardware"] = Q("H200")
+    run.yaml_add_eol_comment(
+        "scoring and v2 online-GRPO retrain hardware (Hopper H200 with eager attention; no FA4 required)",
+        "hardware",
+    )
     run["gpus"] = 1
     run["minutes"] = None
     measured = facts.get("v2.timing.v2-trained-3seeds-client")
@@ -1045,6 +1052,10 @@ def _v2_submission(doc, facts):
     result["value"] = float(facts["v2.primary.trained.num"])
     result["repeats"] = seeds
     result["seed"] = 0
+    result.yaml_add_eol_comment(
+        "first of the three seeds 0, 1, 2; per-row/sample/request seeding (D-112 fix)",
+        "seed",
+    )
     result["conditions"] = (
         f"fresh split, {facts['v2.primary.items']} eval-out trap items, seeds 0-{seeds - 1} with per-request seeding, "
         "four arms (raw MXFP4 base, BF16 base, prompted base, v2) under one sandbox and grader contract, oracle-only "
@@ -1061,7 +1072,7 @@ def _v2_submission(doc, facts):
     ]
     points.append(
         _point(
-            "fresh eval-in, all items, trained families in new worlds",
+            "fresh eval-in, all 7 in-distribution families in new worlds",
             facts["v2.eval_in.all.raw.passes"],
             facts["v2.eval_in.all.trained.passes"],
             facts["v2.eval_in.all.raw"].split("/")[1],
@@ -1075,12 +1086,15 @@ def _v2_submission(doc, facts):
     finetune = doc["finetune"]
     finetune["checkpoint"] = Q(V2_CHECKPOINT)
     finetune["recipe"] = Q(facts.get("v2.train.release", facts["v2.train.recipe"]))
+    finetune.yaml_add_eol_comment("locked H1b online-GRPO recipe; RL prompts in dataset repo rl/h1b/", "recipe")
     finetune["command"] = S(
         f"python -m scripts.tread.retrain --track ft-gpt-oss --recipe {finetune['recipe']} "
         '--out "${HALO_SCRATCH:?}/oss-v2-retrain" --execute'
     )
     finetune["dataset"] = Q(V2_DATASET)
+    finetune.yaml_add_eol_comment("rl/h1b/ RL prompt corpus and manifests on HuggingFace", "dataset")
     finetune["dataset_code"] = Q("tread_quant/generate.py")
+    finetune.yaml_add_eol_comment("deterministic generator for trap/clean-twin task worlds", "dataset_code")
     finetune["generated_with"] = []
     # The template's key comment sits in the block-sequence slot; left there, an empty flow list eats the newline of
     # every later line. As an end-of-line comment it prints after the `[]`.
@@ -1089,6 +1103,7 @@ def _v2_submission(doc, facts):
         finetune.ca.items["generated_with"] = [None, None, comment[2], None]
     finetune["eval_command"] = S(V2_SCORE)
     finetune["eval_data"] = Q(V2_DATASET)
+    finetune.yaml_add_eol_comment("fresh/fresh.jsonl + fresh/fresh.manifest.jsonl (public, no Truth)", "eval_data")
     doc["partner"]["used"] = (
         "modal: v2 online-GRPO episode sandboxes and the fresh and general evaluation sandboxes, plus v1 SFT, export "
         "and scoring; nebius: gpt-oss-120b teacher rows for the v1 SFT ablation and two reference-ladder rows; "

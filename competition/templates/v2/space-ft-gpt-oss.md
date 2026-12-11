@@ -170,5 +170,5 @@ Base model `openai/gpt-oss-20b` (Apache-2.0). The v2 RL prompts are first-party;
 
 Only platforms declared in `partner_tracks` (`modal`, `nebius`, `openrouter`; D-104) are counted. White Circle is not used (D-091).
 
-- **Modal** (what ran: the episode sandboxes the oracle graded during online GRPO, as recorded in the pinned runtime; why: the sandbox-based oracle runs there). {{PENDING:v2 Modal spend and the fresh-scoring grader backend from the receipts}}
+- **Modal** (what ran: isolated workspace sandboxes during online environmental GRPO and during `fresh` scoring; how much: `$15.13` metered `halo-sandbox` across Dec 10–11 for v2 online GRPO and Phase 4 scoring, `$28.74` across Dec 9–11 including probes, `$223.78` cumulative Modal metered Dec 1–12 within the `$230` grant; why: confined multi-turn code execution, while `fresh` and `general:locked` oracle grading ran locally under `bwrap` confinement via `--grader-backend bwrap`).
 - **Nebius Token Factory** and **OpenRouter**: used for the v1 SFT ablation (teacher rows, reference ladder); not used by v2.
