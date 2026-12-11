@@ -123,6 +123,7 @@ def build_server(
     gpu: str = "h200",
     timeout: str = "50m",
     max_num_seqs: int | None = None,
+    with_hf_secret: bool = False,
 ) -> dict:
     require_commit(commit)
     require_run_name(group)
@@ -141,7 +142,7 @@ def build_server(
     args += ["--expose", str(PORT)]
     if namespace:
         args += ["--namespace", namespace]
-    secrets = git_secrets(origin)
+    secrets = (*git_secrets(origin), "HF_TOKEN") if with_hf_secret else git_secrets(origin)
     for secret in secrets:
         args += ["--secrets", secret]
     args += ["--env", "HF_HOME=/tmp/hf", "--volume", f"hf://buckets/{bucket}:/outputs:ro"]
@@ -357,12 +358,14 @@ def run_client(
     return report
 
 
-def _admission(job, *, bucket, gpu, sandbox_workspace, max_usd, pricing):
+def _admission(job, *, bucket, gpu, sandbox_workspace, hub_account=None, max_usd, pricing):
     cap = require_max_usd(max_usd)
     primary = ("hf", require_account(option(job["argv"], "--namespace", None), "--namespace"))
     scopes = defaultdict(set)
     scopes[primary] |= {"jobs-overhead"}
     scopes["hf", bucket.split("/", 1)[0]].add(f"bucket:{bucket}")
+    if "HF_TOKEN" in job["secret_names"]:
+        scopes["hf", require_account(hub_account, "--hub-account")].add("private-hub:HF_TOKEN")
     scopes["modal", require_account(sandbox_workspace, "--sandbox-workspace")].add("eval-sandboxes")
     seconds = _billed_seconds(option(job["argv"], "--timeout", None))
     allocations = {job["alias"]: Allocation(GPUS[gpu][2], 1, seconds)}
@@ -396,6 +399,8 @@ def main() -> None:
     serve.add_argument("--gpu", default="h200", choices=sorted(GPUS))
     serve.add_argument("--timeout", default="50m")
     serve.add_argument("--max-num-seqs", type=int, default=None, help="Optional vLLM --max-num-seqs override")
+    serve.add_argument("--with-hf-secret", action="store_true", help="Pass HF_TOKEN by name for private Hub models")
+    serve.add_argument("--hub-account", help="HF Hub account for private-hub:HF_TOKEN spend scope")
     serve.add_argument("--sandbox-workspace")
     add_spend_args(serve)
     serve.add_argument("--execute", action="store_true")
@@ -470,6 +475,7 @@ def main() -> None:
             gpu=args.gpu,
             timeout=args.timeout,
             max_num_seqs=args.max_num_seqs,
+            with_hf_secret=args.with_hf_secret,
         )
         capped = args.execute or args.max_usd is not None
         admission = (
@@ -478,6 +484,7 @@ def main() -> None:
                 bucket=args.bucket,
                 gpu=args.gpu,
                 sandbox_workspace=args.sandbox_workspace,
+                hub_account=args.hub_account,
                 max_usd=args.max_usd,
                 pricing=args.pricing,
             )
