@@ -86,7 +86,11 @@ def dense_checkpoint(tmp_path, qwen_tokenizer, monkeypatch):
     seen = []
 
     def snapshot(repo, **kw):
-        assert repo == BASE and kw == {"revision": REVISION, "local_files_only": True}
+        assert repo == BASE and kw == {
+            "revision": REVISION,
+            "local_files_only": True,
+            "ignore_patterns": export_checkpoint.BASE_SNAPSHOT_IGNORE,
+        }
         return str(base)
 
     def merge(*, adapter_dir, output_dir, streaming, trust_remote_code):
@@ -301,6 +305,7 @@ def test_refresh_reuses_render_and_refuses_bad_rows(
     _write_full(tok, qwen_tokenizer)
     bad = _episode(train)
     bad["messages"][0]["content"] = "mismatched train identity"
+    # Quoting a tool reply is not a mask leak (f60a3c6e): this row is now only a duplicate.
     invalid_mask = _episode(train)
     invalid_mask["messages"][-1]["content"] = invalid_mask["messages"][2]["content"]
     cut = _episode(train)
@@ -340,14 +345,13 @@ def test_refresh_reuses_render_and_refuses_bad_rows(
     data = json.loads(report.read_text())
     assert error.value.code == 2 and not out.exists()
     assert data["verdict"] == "skip" and data["rows_kept_after_lineage_bound"] == 1
-    assert len(graded) == 3
+    assert len(graded) == 1
     assert data["budget_drops"] == {"max_turns": 0, "rollout_max_tokens": 1, "rollout_max_episode_tokens": 0}
     assert data["drops"] == {
         "trajectory does not carry its manifest prompt": 1,
         "episode contains an untrainable turn": 1,
-        "episode failed track mask, prefix or length check": 1,
         "episode exceeded frozen generation budget": 1,
-        "duplicate solution or per-item cap reached": 1,
+        "duplicate solution or per-item cap reached": 2,
         "item is on the dev split, not train": 1,
         "item is on the final split, not train": 1,
         "verdict reward 0": 2,
@@ -588,6 +592,9 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                 numeric = {
                     "TEACHER_ITEMS": "2",
                     "TEACHER_USD": "1",
+                    "SCREEN_USD": "1",
+                    "OSS_OFFLINE_STEPS": "1",
+                    "MODAL_SMOKE_USD": "1",
                     "INPUT_PRICE": "2",
                     "OUTPUT_PRICE": "3",
                     "OSS_REPLAY_ROWS": "2",
@@ -601,6 +608,7 @@ def test_every_runbook_command_names_a_real_entrypoint_and_flags(monkeypatch, sc
                     "WHITECIRCLE_REGION": "eu",
                 }
                 module = importlib.import_module(module_name)
+                args = [arg for arg in args if arg not in {"&", "&&", ";", "|"}]
                 parsed = _parse_module(module, [numeric.get(arg.removeprefix("$"), arg) for arg in args], monkeypatch)
                 if module_name == "tread_quant.generate" and parsed.split == "final":
                     assert parsed.plan == Path("tread_quant/configs/final-split.yaml")
