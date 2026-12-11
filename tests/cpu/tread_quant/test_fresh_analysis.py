@@ -244,8 +244,10 @@ def test_headroom_build_server_optional_max_num_seqs():
         bucket="org/b",
         namespace="team",
         max_num_seqs=64,
+        with_hf_secret=True,
     )
     assert "--max-num-seqs 64" in job["argv"][-1]
+    assert job["secret_names"] == ["HF_TOKEN"] and "--secrets" in job["argv"]
     with pytest.raises(ValueError, match="positive"):
         probe.build_server(
             model="/outputs/oss-base-bf16",
