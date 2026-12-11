@@ -692,8 +692,84 @@ def figure_facts(track, facts):
     }
 
 
+V2_LADDER_ARMS = (
+    ("trained", "gpt-oss-20b v2 (online GRPO)", "fresh, BF16 export"),
+    ("raw", "gpt-oss-20b raw base", "fresh, MXFP4"),
+    ("bf16", "gpt-oss-20b BF16 base (control)", "fresh, BF16"),
+    ("prompted", "gpt-oss-20b prompted base", "fresh, MXFP4 + methodology prompt"),
+)
+
+
+def _frac_cell(text):
+    k, n = (int(part) for part in text.split("/"))
+    return (k, n, round(100 * k / n, 1), *wilson(k, n))
+
+
+def v2_ladder_table(ladder, facts):
+    """External reference ladder with v2 online GRPO and its fresh bases alongside hosted frontier rows and v1 SFT.
+    Rows sort by eval-out trap pass rate; in-distribution cells marked \u00b2 are shown but excluded from column ranking."""
+    seeds = f"{facts['v2.seeds']} seeds"
+    items = int(facts["v2.primary.items"])
+    rows = []  # (label, setting, cells, marks, highlight)
+    for m in ladder["models"].values():
+        scored = m["cohorts"]["pooled_all"]["n"]
+        setting = "final, hosted, seed 0" + (
+            f"; incomplete, {scored}/{m['scope_items']} items scored" if scored < m["scope_items"] else ""
+        )
+        marks = ("", "", "\u00b9" if m["scope_items"] == items else "")
+        rows.append((m["model"], setting, [_cell(m["cohorts"].get(c)) for c in COLUMNS], marks, False))
+    for short, label, setting in V2_LADDER_ARMS:
+        marks = ("", "\u00b2", "\u00b2") if short == "trained" else ("", "", "")
+        cells = [
+            _frac_cell(facts[f"v2.primary.{short}"]),
+            _frac_cell(facts[f"v2.eval_in.all.{short}"]),
+            _frac_cell(facts[f"v2.pooled.{short}"]),
+        ]
+        rows.append((label, f"{setting}, {seeds}", cells, marks, short == "trained"))
+    v1_pooled = ladder["final_arms"]["trained"]["seeds012_pooled_episodes"]
+    rows.append(
+        (
+            "gpt-oss-20b v1 (SFT ablation)",
+            f"final, LoRA SFT export, {facts.get('oss.seeds', facts['v2.seeds'])} seeds",
+            [_cell(v1_pooled.get(c)) for c in COLUMNS],
+            ("", "\u00b2", "\u00b2"),
+            False,
+        )
+    )
+    rows.sort(key=lambda r: -Fraction(r[2][0][0], r[2][0][1]))
+
+    def value(row, i):
+        cell = row[2][i]
+        return None if cell is None or row[3][i] == "\u00b2" else Fraction(cell[0], cell[1])
+
+    top = [sorted({v for r in rows if (v := value(r, i)) is not None}, reverse=True)[:2] for i in range(3)]
+
+    def show(row, i):
+        cell = row[2][i]
+        if cell is None:
+            return "\u2014"
+        text, v = f"{cell[2]:.1f}% ({cell[0]}/{cell[1]})", value(row, i)
+        if v is not None and v == top[i][0]:
+            text = f"**{text}**"
+        elif v is not None and len(top[i]) > 1 and v == top[i][1]:
+            text = f"<u>{text}</u>"
+        return f"{text}{row[3][i]}<br><sub>Wilson {cell[3]}\u2013{cell[4]}</sub>"
+
+    head = [
+        "| Model | Eval-out traps<br><sub>"
+        + f"{items} items; local arms {seeds} pooled</sub>"
+        + " | Eval-in<br><sub>new worlds / excl. overlap</sub> | Pooled | Split & setting |",
+        "|---|---|---|---|---|",
+    ]
+    body = [
+        f"| {'\u25a0 **' + r[0] + '**' if r[4] else r[0]} | {show(r, 0)} | {show(r, 1)} | {show(r, 2)} | {r[1]} |"
+        for r in rows
+    ]
+    return "\n".join(head + body)
+
+
 def render(text, facts, ladder=None):
-    """Fill `{{fact:KEY}}`; an unknown key raises. `{{LADDER:table}}` is built from the ladder summary; PENDING always stays."""
+    """Fill `{{fact:KEY}}`; an unknown key raises. `{{LADDER:table}}` / `{{LADDER:v2_table}}` build from the ladder summary; PENDING always stays."""
 
     def fill(match):
         kind, key = match[1], match[2].strip()
@@ -701,6 +777,8 @@ def render(text, facts, ladder=None):
             return facts[key]
         if kind == "LADDER" and ladder and key == "table":
             return ladder_table(ladder, facts)
+        if kind == "LADDER" and ladder and key == "v2_table":
+            return v2_ladder_table(ladder, facts)
         return match[0]
 
     return _PLACEHOLDER.sub(fill, text)
@@ -919,6 +997,34 @@ def _v2_timing_facts(path):
     return facts
 
 
+def _v2_end_facts(report, prefix):
+    """Episode end reasons per v2 arm across all fresh items and seeds."""
+    seeds = {}
+    for run in report["inputs"]["trajectories"]:
+        seeds.setdefault(run["arm"], {})[run["seed"]] = run["end_reasons"]
+    facts = {}
+    total_episodes = 0
+    total_invalid = 0
+    for short, name in V2_ARMS.items():
+        runs = [seeds[name][s] for s in sorted(seeds[name])]
+        total = sum(sum(r.values()) for r in runs)
+        total_episodes += total
+        total_invalid += sum(r.get("invalid_or_error", 0) for r in runs)
+        for reason, label in (
+            ("final_answer", "final_answer"),
+            ("turn_cap", "turn_cap"),
+            ("output_budget_exhausted", "output_budget"),
+        ):
+            facts[f"{prefix}.{short}.{label}"] = "/".join(str(r.get(reason, 0)) for r in runs)
+            facts[f"{prefix}.{short}.{label}.total"] = str(sum(r.get(reason, 0) for r in runs))
+        facts[f"{prefix}.{short}.final_answer.pct"] = pct(sum(r.get("final_answer", 0) for r in runs), total)
+        facts[f"{prefix}.{short}.episodes"] = str(total)
+        facts[f"{prefix}.per_seed"] = str(sum(runs[0].values()))
+    facts[f"{prefix}.total_episodes"] = f"{total_episodes:,}"
+    facts[f"{prefix}.total_invalid"] = str(total_invalid)
+    return facts
+
+
 def gpt_oss_v2_facts(
     drive=DRIVE,
     *,
@@ -956,8 +1062,9 @@ def gpt_oss_v2_facts(
     }
     primary = report["primary_unseen_family_transfer"]
     facts["v2.primary.items"] = str(primary["scheduled_items"])
-    _v2_slice(primary, facts, "v2.primary")
+    _v2_slice(primary, facts, "v2.primary", contrasts=("raw-base", "base-bf16", "prompted-base"))
     _v2_contrast(primary["precision_control_bf16_vs_raw"], facts, "v2.primary.bf16_vs_raw")
+    facts |= _v2_end_facts(report, "v2.end")
     for short, name in V2_ARMS.items():
         facts[f"v2.seed.{short}"] = primary["per_seed_passes"][name]
     for family, block in primary["by_family"].items():

@@ -11,26 +11,38 @@ license: apache-2.0
 
 # Tread-Quant on gpt-oss-20b: online GRPO with an oracle reward, scored on worlds it had never seen
 
-*On the preregistered held-out cohort of the fresh split, v2 passed {{fact:v2.primary.trained.pct}} of trap episodes against {{fact:v2.primary.raw.pct}} for the raw base (v2 − raw {{fact:v2.primary.vs_raw}}, `{{fact:v2.primary.vs_raw.interpretation}}`). The preregistered decision is `{{fact:v2.decision}}`.*
+*On the preregistered held-out cohort of the fresh split, v2 passed {{fact:v2.primary.trained.pct}} of trap episodes against {{fact:v2.primary.raw.pct}} for the raw base (v2 − raw {{fact:v2.primary.vs_raw}}, `{{fact:v2.primary.vs_raw.interpretation}}`), {{fact:v2.primary.bf16.pct}} for the BF16 base (v2 − BF16 {{fact:v2.primary.vs_bf16}}), and {{fact:v2.primary.prompted.pct}} for the prompted base (v2 − prompted {{fact:v2.primary.vs_prompted}}). The preregistered decision is `{{fact:v2.decision}}`.*
 
 Team lead: @0xharryriddle
 
-We trained `openai/gpt-oss-20b` online with GRPO in the Halo toolkit. The policy writes and runs `solution.py` in a sandbox, a confined executable oracle grades the episode, and its pass/fail is the only reward. The locked run, H1b, trained on {{fact:v2.train.rows}} prompts from {{fact:v2.train.n_families}} families and was frozen at step {{fact:v2.train.steps}}, chosen on development data only. It was then scored once on a `fresh` split against three bases: the official MXFP4 checkpoint (raw), the BF16 conversion training started from, and the methodology-prompted MXFP4 base. Our earlier SFT candidate stays as an ablation on the `final` split.
+Interactive writeup: [`writeup.html`](writeup.html) · Interactive explorer: [`index.html`](index.html)
 
-![v2 on the fresh split: four arms](figures/F1-v2-fresh-4arm.png)
+<video src="release.mp4" poster="hero.png" controls playsinline width="100%"></video>
 
-*Fresh eval-out trap passes: v2 {{fact:v2.primary.trained}}, raw base {{fact:v2.primary.raw}}, BF16 base {{fact:v2.primary.bf16}}, prompted base {{fact:v2.primary.prompted}}.* Left: the primary cohort with paired contrasts. Right: trained families on new worlds and clean twins, secondary. Source: `evidence/v2/fresh_analysis.json`.
+*Release film, 75 s; captions in `release.srt`, square cut in `release-square.mp4`. Every number on screen is read from the published receipts.*
+
+We trained `openai/gpt-oss-20b` online with GRPO in the Halo toolkit. Zero supervised fine-tuning, zero teacher trajectories, binary 0/1 reward only: the policy writes and runs `solution.py` in a sandbox, a confined executable oracle grades the episode, and its pass/fail is the only reward. The locked run, H1b, trained on {{fact:v2.train.rows}} prompts from {{fact:v2.train.n_families}} families and was frozen at step {{fact:v2.train.steps}}, chosen on development data only. It was then scored once on a `fresh` split against three bases: the official MXFP4 checkpoint (raw), the BF16 conversion training started from, and the methodology-prompted MXFP4 base. Our earlier SFT candidate stays as an ablation on the `final` split.
+
+![v2 on the fresh split: four arms](figures/F1-v2-primary-heldout.png)
+
+*Primary held-out eval-out trap pass rates on `fresh` ({{fact:v2.primary.items}} items × {{fact:v2.seeds}} seeds, {{fact:v2.end.total_invalid}} infra-invalid across {{fact:v2.end.total_episodes}} pooled fresh episodes): v2 {{fact:v2.primary.trained}} ({{fact:v2.primary.trained.pct}}), raw base {{fact:v2.primary.raw}} ({{fact:v2.primary.raw.pct}}), BF16 base {{fact:v2.primary.bf16}} ({{fact:v2.primary.bf16.pct}}), prompted base {{fact:v2.primary.prompted}} ({{fact:v2.primary.prompted.pct}}). Paired contrasts: v2 − raw {{fact:v2.primary.vs_raw}}, v2 − BF16 {{fact:v2.primary.vs_bf16}}, v2 − prompted {{fact:v2.primary.vs_prompted}}. Source: `evidence/v2/fresh_analysis.json`.*
 
 ## Result in four lines
 
-- **Held-out.** v2 {{fact:v2.primary.trained}} ({{fact:v2.primary.trained.pct}}) against raw base {{fact:v2.primary.raw}} ({{fact:v2.primary.raw.pct}}), BF16 base {{fact:v2.primary.bf16}} ({{fact:v2.primary.bf16.pct}}) and prompted base {{fact:v2.primary.prompted}} ({{fact:v2.primary.prompted.pct}}). v2 minus raw {{fact:v2.primary.vs_raw}} (`{{fact:v2.primary.vs_raw.interpretation}}`); v2 minus prompted {{fact:v2.primary.vs_prompted}} (`{{fact:v2.primary.vs_prompted.interpretation}}`).
+- **Held-out.** v2 {{fact:v2.primary.trained}} ({{fact:v2.primary.trained.pct}}) against raw base {{fact:v2.primary.raw}} ({{fact:v2.primary.raw.pct}}), BF16 base {{fact:v2.primary.bf16}} ({{fact:v2.primary.bf16.pct}}) and prompted base {{fact:v2.primary.prompted}} ({{fact:v2.primary.prompted.pct}}). v2 minus raw {{fact:v2.primary.vs_raw}} (`{{fact:v2.primary.vs_raw.interpretation}}`); v2 minus BF16 {{fact:v2.primary.vs_bf16}} (`{{fact:v2.primary.vs_bf16.interpretation}}`); v2 minus prompted {{fact:v2.primary.vs_prompted}} (`{{fact:v2.primary.vs_prompted.interpretation}}`).
 - **Trained families, new worlds.** Eval-in, all items: v2 {{fact:v2.eval_in.all.trained}} ({{fact:v2.eval_in.all.trained.pct}}) against {{fact:v2.eval_in.all.raw}} raw. Eval-in holds the split's in-distribution families, {{fact:v2.train.n_families}} of which v2 trained on (other worlds); this is not generalisation.
 - **Retention.** `general:locked` D-099 verdict `{{fact:v2.general.d099}}`: macro {{fact:v2.general.macro}}, tools {{fact:v2.general.tools}} against caps of {{fact:v2.general.cap.macro}} and {{fact:v2.general.cap.stratum}}; {{fact:v2.general.n_critical}} candidate critical failures.
 - **Selection.** The development gate returned `{{fact:v2.select.verdict}}`; the checkpoint was locked under the recorded exception `{{fact:v2.select.exception}}` before the fresh split was opened.
 
-## What the oracle checks
+## What the oracle checks and a running example
 
 Each task is a synthetic market-data world. The model writes `solution.py`; a confined oracle replays it in fresh sandboxes and grades probes for point-in-time access, accounting and holdout discipline. Every task comes as a *trap*, where a careless backtest leaks or mis-accounts, and a *clean twin*, where the same "fix" is wrong. The oracle returns 1 for pass and 0 for fail; nothing else is rewarded, in training or in evaluation. The three held-out families are purged cross-validation, corporate actions and timestamp alignment; v2 trained on none of them.
+
+![Architecture and running example](figures/F0-architecture-mechanism.png)
+
+*End-to-end architecture of Tread-Quant v2 Online Environmental GRPO traced through unseen `corporate-actions` trap `tq-73315d78dc782805` (pair `tqp-c89b134bea553e64`).*
+
+**Running-example exhibit (`tq-73315d78dc782805` and clean twin `tq-4fddf2dabb61f943`).** On unseen `corporate-actions` trap `tq-73315d78dc782805`, `data/prices.csv` holds raw, unadjusted closes alongside `data/actions.csv` splits and dividends, while its matched clean twin `tq-4fddf2dabb61f943` supplies pre-adjusted closes where re-adjusting is wrong. On `tq-73315d78dc782805`, v2 passes 2/3 seeds (on seed 2, inspecting the workspace, writing `solution.py`, executing `run_solution`, verifying `out/results.json`, and passing all 8 oracle probes in 6 turns), whereas raw base, BF16 base, and prompted base all pass 0/3. Full unedited 4-arm trajectories for the trap, matched clean twin, and disclosed `timestamp-alignment` miss (`tq-dcd2392ff3896927`) are published in `traces-exhibit.json` and viewable side-by-side in [`writeup.html`](writeup.html).
 
 ## The held-out result
 
@@ -41,15 +53,33 @@ Each task is a synthetic market-data world. The model writes `solution.py`; a co
 | corporate-actions | {{fact:v2.family.corporate-actions.items}} | {{fact:v2.family.corporate-actions.trained}} | {{fact:v2.family.corporate-actions.raw}} | {{fact:v2.family.corporate-actions.bf16}} | {{fact:v2.family.corporate-actions.prompted}} |
 | timestamp-alignment | {{fact:v2.family.timestamp-alignment.items}} | {{fact:v2.family.timestamp-alignment.trained}} | {{fact:v2.family.timestamp-alignment.raw}} | {{fact:v2.family.timestamp-alignment.bf16}} | {{fact:v2.family.timestamp-alignment.prompted}} |
 
-Passes count over items × {{fact:v2.seeds}} seeds. Over item-seed pairs against the raw base: {{fact:v2.primary.vs_raw.wl}} (interval `{{fact:v2.primary.vs_raw.method}}`); against the prompted base: {{fact:v2.primary.vs_prompted.wl}}. Infra-invalid episodes count as scheduled and never as passes (v2 {{fact:v2.primary.trained.invalid}}, raw {{fact:v2.primary.raw.invalid}}, BF16 {{fact:v2.primary.bf16.invalid}}, prompted {{fact:v2.primary.prompted.invalid}}). Primary decision `{{fact:v2.primary_decision}}`, retention verdict `{{fact:v2.retention_verdict}}`, overall `{{fact:v2.decision}}`.
+Passes count over items × {{fact:v2.seeds}} seeds. Over item-seed pairs against the raw base: {{fact:v2.primary.vs_raw.wl}} (interval `{{fact:v2.primary.vs_raw.method}}`); against the BF16 base: {{fact:v2.primary.vs_bf16.wl}}; against the prompted base: {{fact:v2.primary.vs_prompted.wl}}. Infra-invalid episodes count as scheduled and never as passes (v2 {{fact:v2.primary.trained.invalid}}, raw {{fact:v2.primary.raw.invalid}}, BF16 {{fact:v2.primary.bf16.invalid}}, prompted {{fact:v2.primary.prompted.invalid}}). Primary decision `{{fact:v2.primary_decision}}`, retention verdict `{{fact:v2.retention_verdict}}`, overall `{{fact:v2.decision}}`.
 
 ## Is it noise or precision?
 
-**Seeds.** Per seed, v2 passed {{fact:v2.seed.trained}}, the raw base {{fact:v2.seed.raw}}, the BF16 base {{fact:v2.seed.bf16}} and the prompted base {{fact:v2.seed.prompted}} (of {{fact:v2.primary.items}}). Sampling seeds are derived per row, sample and request, the fix for the shared seed of our earlier final (D-112). This is evaluation-seed variation only: there is one training run.
+![Per-seed consistency and BF16 precision control](figures/F4-v2-seeds-precision.png)
+
+*Per-seed eval-out trap counts (of {{fact:v2.primary.items}}): v2 {{fact:v2.seed.trained}}, raw {{fact:v2.seed.raw}}, BF16 {{fact:v2.seed.bf16}}, prompted {{fact:v2.seed.prompted}}, alongside the BF16 precision control ({{fact:v2.primary.bf16_vs_raw}}) and contrast with v1's constant-seed collapse ({{fact:oss.seed.trained}}).*
+
+**Seeds.** Per seed, v2 passed {{fact:v2.seed.trained}}, the raw base {{fact:v2.seed.raw}}, the BF16 base {{fact:v2.seed.bf16}} and the prompted base {{fact:v2.seed.prompted}} (of {{fact:v2.primary.items}}), with {{fact:v2.end.total_invalid}} infra-invalid across {{fact:v2.end.total_episodes}} pooled fresh episodes. Sampling seeds are derived per row, sample and request, the fix for the shared seed of our earlier final (D-112). This is evaluation-seed variation only: there is one training run.
 
 **Precision.** v2 is a BF16 export, the raw base the official MXFP4 checkpoint. The BF16 base is the same-precision reference, and BF16 − raw is {{fact:v2.primary.bf16_vs_raw}} (`{{fact:v2.primary.bf16_vs_raw.interpretation}}`, interval `{{fact:v2.primary.bf16_vs_raw.method}}`): the size of the precision change by itself.
 
+## External reference ladder
+
+![External reference ladder](figures/F5-v2-external-ladder.png)
+
+*External reference ladder placing local 20B v2 online GRPO ({{fact:v2.primary.trained.pct}}, `fresh`, {{fact:v2.seeds}} seeds) alongside hosted frontier models (`final`, seed 0) and local `gpt-oss-20b` baselines and v1 SFT ablation. Non-controlled across splits and chat templates.*
+
+{{LADDER:v2_table}}
+
+¹ Hosted rows ran only the {{fact:v2.primary.items}} eval-out traps on `final` (seed 0), so "pooled" equals eval-out for them. ² Trained on these families; shown but not ranked. Bold marks the best ranked value in a column and underline the second; ■ marks our v2 candidate. Hosted endpoints ran on `final` with their own chat templates and tool-call parsing, while v2 arms ran on `fresh` across {{fact:v2.seeds}} seeds, so cross-split rows are descriptive external context rather than a controlled comparison. Sources: `evidence/ladder/summary.json` (sha256 `{{fact:ladder.sha}}…`), `evidence/v2/fresh_analysis.json`.
+
 ## What changed in behaviour
+
+![Episode end reasons, conditional accuracy, and data inspection rate](figures/F6-v2-end-reasons-behaviour.png)
+
+*All-{{fact:v2.end.per_seed}} fresh episode end reasons (v2 finishes {{fact:v2.end.trained.final_answer.pct}} vs raw {{fact:v2.end.raw.final_answer.pct}}), paired with eval-out trap pass rate given a final answer (v2 {{fact:v2.behaviour.trained.accuracy_given_final}} vs raw {{fact:v2.behaviour.raw.accuracy_given_final}}) and `read_file` inspection rate (v2 {{fact:v2.behaviour.trained.reads}}/ep vs v1 SFT collapse).*
 
 On the eval-out traps, per arm (descriptive):
 
@@ -62,9 +92,13 @@ On the eval-out traps, per arm (descriptive):
 | Pass rate given a final answer | {{fact:v2.behaviour.trained.accuracy_given_final}} | {{fact:v2.behaviour.raw.accuracy_given_final}} | {{fact:v2.behaviour.bf16.accuracy_given_final}} | {{fact:v2.behaviour.prompted.accuracy_given_final}} |
 | Leak rate | {{fact:v2.behaviour.trained.leak_rate}} | {{fact:v2.behaviour.raw.leak_rate}} | {{fact:v2.behaviour.bf16.leak_rate}} | {{fact:v2.behaviour.prompted.leak_rate}} |
 
-Our SFT candidate's failure was submitting without reading the data. The first two rows show whether the RL policy reads before it writes; they describe behaviour and do not by themselves explain the pass rates.
+Our SFT candidate's failure was submitting without reading the data ({{fact:oss.funnel.trained.no_read_or_list_at_all}} of {{fact:oss.funnel.trained.n}} eval-out trap episodes read or listed nothing, mean read/list calls {{fact:oss.funnel.trained.read_mean}} vs raw {{fact:oss.funnel.raw.read_mean}}). The first two rows show that the RL policy preserves data inspection ({{fact:v2.behaviour.trained.reads}} `read_file` calls per episode, {{fact:v2.behaviour.trained.inspect}} inspecting before writing) while also raising conditional accuracy when it submits ({{fact:v2.behaviour.trained.accuracy_given_final}} vs {{fact:v2.behaviour.raw.accuracy_given_final}} raw).
 
-## Trained families, new worlds
+## All 10 families: trained and unseen worlds
+
+![All 10 families on the fresh split](figures/F3-v2-all10-families.png)
+
+*All 10 families on `fresh` (traps left, clean twins right), grouped into held-out eval-out (3 families, unseen), eval-in unseen during H1b (3 families), and eval-in trained during H1b ({{fact:v2.train.n_families}} families).*
 
 Eval-in covers the split's in-distribution families on newly generated worlds; v2 trained on {{fact:v2.train.n_families}} of them (`{{fact:v2.train.families}}`). This is not generalisation.
 
@@ -79,9 +113,9 @@ The clean-twin row checks the opposite failure: a policy that applies a "fix" ev
 
 ## General-capability retention
 
-![v2 general:locked retention](figures/F3-v2-general-locked.png)
+![v2 general:locked retention](figures/F7-v2-general-locked.png)
 
-*D-099 verdict `{{fact:v2.general.d099}}`: macro {{fact:v2.general.macro}}, tools {{fact:v2.general.tools}}.* v2 minus the BF16 base per stratum with paired 95% intervals; dashed lines mark the caps.
+*D-099 verdict `{{fact:v2.general.d099}}`: macro {{fact:v2.general.macro}}, tools {{fact:v2.general.tools}}, {{fact:v2.general.n_critical}} candidate critical failures. v2 minus the BF16 base per stratum with paired 95% intervals; dashed lines mark the caps, with open markers showing the v1 SFT ablation (tools {{fact:oss.general.tools}}, macro {{fact:oss.general.macro}}).*
 
 | stratum | items | Δ | 95% CI | cap | verdict |
 |---|---|---|---|---|---|
@@ -112,9 +146,9 @@ v2 minus the BF16 base on `general:locked`. v2 had {{fact:v2.general.n_critical}
 | Candidate | step {{fact:v2.train.steps}} of {{fact:v2.train.max_steps}}; export tree `{{fact:v2.lock.export_tree}}…`, adapter sha256 `{{fact:v2.lock.adapter_sha}}…` |
 | Recipe | sha256 `{{fact:v2.train.recipe_sha}}…`; release copy `{{fact:v2.train.release}}` |
 
-![RL dynamics](figures/F4-v2-rl-dynamics.png)
+![RL dynamics and ablation gate verdicts](figures/F8-v2-rl-dynamics-ablation.png)
 
-*Training dynamics.* Mean oracle reward and the share of degenerate groups per step: H1b up to the locked checkpoint, then the unlocked P3 continuation. Training reward is measured on training prompts and is not an evaluation.
+*Online GRPO training trajectory for H1b (step {{fact:v2.train.steps}} selected with {{fact:v2.select.general.n_critical}} candidate criticals) and the unlocked P3 KL-anchored 6-family continuation (checkpoints {{fact:v2.ablation.p3.checkpoints}}), paired with dev-warm trap gains and D-099 critical gate verdicts. Training reward is measured on training prompts and is not an evaluation.*
 
 ## How the checkpoint was chosen
 
@@ -126,15 +160,15 @@ Selection used development panels only, and the lock (`evidence/v2/candidate-loc
 
 The gate's binding verdict was **`{{fact:v2.select.verdict}}`**, not a go. We locked anyway, under the recorded exception `{{fact:v2.select.exception}}`, and say so here because the fresh result should be read with that in mind.
 
-## Ablations
+## Ablations: RL's Razor and KL continuation
+
+![RL's Razor Pareto frontier: v1 SFT vs v2 Online GRPO](figures/F2-rls-razor-pareto.png)
+
+*RL's Razor Pareto frontier contrasting v1 SFT on `final` ({{fact:oss.primary.trained.pct}} eval-out traps, tools {{fact:oss.general.tools}}, `{{fact:oss.general.verdict}}`) against v2 online GRPO on `fresh` ({{fact:v2.primary.trained.pct}} eval-out traps, tools {{fact:v2.general.tools}}, {{fact:v2.general.n_critical}} candidate criticals, `{{fact:v2.general.d099}}`). Different splits and worlds: shown as a regime contrast, not a paired test.*
 
 **KL-anchored continuation (P3, not locked).** From the H1b checkpoint we continued with a KL anchor on a wider family mix (`rl/p3-6fam/`). At checkpoints {{fact:v2.ablation.p3.checkpoints}} the dev-warm traps were {{fact:v2.ablation.p3.ckpt5.trap}} and {{fact:v2.ablation.p3.ckpt10.trap}}, `general:dev` D-099 `{{fact:v2.ablation.p3.ckpt5.d099}}` and `{{fact:v2.ablation.p3.ckpt10.d099}}`, with {{fact:v2.ablation.p3.ckpt5.n_critical}} and {{fact:v2.ablation.p3.ckpt10.n_critical}} candidate criticals. Neither was locked or scored on fresh. The P3 mix included the LFO-28 families, so LFO-28 is in-family for these checkpoints.
 
-**The v1 SFT candidate (`final` split, not rescored).** LoRA SFT on oracle-verified trajectories. On `final` its eval-out traps were trained {{fact:oss.primary.trained}} ({{fact:oss.primary.trained.pct}}) against raw {{fact:oss.primary.raw}} ({{fact:oss.primary.raw.pct}}), trained − raw {{fact:oss.primary.vs_raw}}, decision `{{fact:oss.decision}}`; `general:locked` was `{{fact:oss.general.verdict}}`.
-
-![v1 SFT on final next to v2 on fresh](figures/F2-v1-vs-v2-rescue.png)
-
-*v1 SFT on `final` next to v2 on `fresh`.* Different splits and different worlds: side by side, not a paired contrast.
+**The v1 SFT candidate (`final` split, not rescored).** LoRA SFT on oracle-verified trajectories. On `final` its eval-out traps were trained {{fact:oss.primary.trained}} ({{fact:oss.primary.trained.pct}}) against raw {{fact:oss.primary.raw}} ({{fact:oss.primary.raw.pct}}), trained − raw {{fact:oss.primary.vs_raw}}, decision `{{fact:oss.decision}}`; `general:locked` was `{{fact:oss.general.verdict}}` (tools {{fact:oss.general.tools}}, macro {{fact:oss.general.macro}}).
 
 ## Evaluation settings
 
@@ -142,7 +176,7 @@ The gate's binding verdict was **`{{fact:v2.select.verdict}}`**, not a go. We lo
 |---|---|
 | Split | fresh, sha256 `{{fact:v2.split_sha}}…`; filtered analysis `{{fact:v2.filtered}}` |
 | Preregistration | v2 `{{fact:v2.prereg_sha}}…`; primary `{{fact:v2.primary_prereg_sha}}…` |
-| Cohort | {{fact:v2.primary.items}} eval-out trap items × {{fact:v2.seeds}} seeds |
+| Cohort | {{fact:v2.primary.items}} eval-out trap items × {{fact:v2.seeds}} seeds ({{fact:v2.end.total_episodes}} pooled fresh episodes, {{fact:v2.end.total_invalid}} infra-invalid) |
 | Arms | raw MXFP4 base, BF16 base, prompted MXFP4 base, v2 (BF16 export) |
 | Seeds | derived per row, sample and request (the D-112 fix) |
 | Interval | primary `{{fact:v2.primary.vs_raw.method}}` |

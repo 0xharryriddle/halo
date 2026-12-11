@@ -7,21 +7,29 @@ tags: [tread-quant, halo-competition, ft-gpt-oss, quant-research, lora, grpo, re
 
 # Tread-Quant (gpt-oss-20b) v2: online GRPO with an oracle reward
 
-![v2 on the fresh split: four arms](figures/F1-v2-fresh-4arm.png)
+![v2 on the fresh split: four arms](figures/F1-v2-primary-heldout.png)
 
-*Fresh eval-out trap passes, the preregistered primary: v2 60/270 (22.2%), raw MXFP4 base 39/270 (14.4%), BF16 base 31/270 (11.5%), prompted base 23/270 (8.5%).* Left panel: the primary cohort with paired contrasts. Right panel: trained families on new worlds and clean twins, secondary. Source: `evidence/v2/fresh_analysis.json`.
+*Primary held-out eval-out trap pass rates on `fresh` (90 items × 3 seeds, 0 infra-invalid across 3,672 pooled fresh episodes): v2 60/270 (22.2%), raw MXFP4 base 39/270 (14.4%), BF16 base 31/270 (11.5%), prompted base 23/270 (8.5%). Paired contrasts: v2 − raw +7.78 pp [+2.96, +12.59], v2 − BF16 +10.74 pp [+6.30, +15.56], v2 − prompted +13.70 pp [+7.78, +19.63]. Source: `evidence/v2/fresh_analysis.json`.*
 
-Online environmental GRPO of `openai/gpt-oss-20b` with the Halo toolkit for the White Circle Halo Competition, track `ft-gpt-oss`. Training starts from the BF16 conversion of the official checkpoint (T65). The policy writes `solution.py` for synthetic market-data research tasks inside a sandbox; a confined executable oracle grades every episode, and its pass/fail is the only reward.
+Online environmental GRPO of `openai/gpt-oss-20b` with the Halo toolkit for the White Circle Halo Competition, track `ft-gpt-oss`. Training starts from the BF16 conversion of the official checkpoint (T65), with zero supervised fine-tuning and zero teacher traces. The policy writes `solution.py` for synthetic market-data research tasks inside a sandbox; a confined executable oracle grades every episode, and its binary 0/1 pass/fail is the only reward.
 
-**Headline (held-out first, D-103).** On the fresh eval-out trap cohort (`90` items × 3 seeds, from the three held-out families, none of which v2 trained on) v2 passed 60/270 episodes (22.2%), the raw MXFP4 base 39/270 (14.4%), the same-precision BF16 base 31/270 (11.5%) and the prompted base 23/270 (8.5%). v2 − raw: +7.78 pp [+2.96, +12.59] (`positive`; 40 wins, 19 losses over item-seed pairs; interval `stratified_cluster_percentile`). v2 − prompted: +13.70 pp [+7.78, +19.63] (`positive`; 52 wins, 15 losses). Primary decision `superior`, retention verdict `pass`; the preregistered decision is `superior_and_retained`.
+**Headline (held-out first, D-103).** On the fresh eval-out trap cohort (`90` items × 3 seeds, from the three held-out families, none of which v2 trained on) v2 passed 60/270 episodes (22.2%), the raw MXFP4 base 39/270 (14.4%), the same-precision BF16 base 31/270 (11.5%) and the prompted base 23/270 (8.5%). v2 − raw: +7.78 pp [+2.96, +12.59] (`positive`; 40 wins, 19 losses over item-seed pairs; interval `stratified_cluster_percentile`). v2 − BF16: +10.74 pp [+6.30, +15.56] (`positive`; 41 wins, 12 losses). v2 − prompted: +13.70 pp [+7.78, +19.63] (`positive`; 52 wins, 15 losses). Primary decision `superior`, retention verdict `pass`; the preregistered decision is `superior_and_retained`.
 
-Infra-invalid episodes count as scheduled and never as passes: v2 0, raw 0, BF16 0, prompted 0 on this cohort.
+Infra-invalid episodes count as scheduled and never as passes: v2 0, raw 0, BF16 0, prompted 0 on this cohort (0 across all 3,672 pooled fresh episodes).
 
-Hub repo: [`0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2`](https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2): the folded BF16 checkpoint scored on the fresh split at the repository root, with the LoRA adapter under `adapters/h1b-ckpt12/`. Trained with Halo (https://github.com/whitecircle/halo); Halo code is under the Halo License (`LICENSE-HALO.md`).
+Hub repo: [`0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2`](https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2): the folded BF16 checkpoint scored on the fresh split at the repository root, with the LoRA adapter under `adapters/h1b-ckpt12/`. Interactive writeup and trace viewer: [`0xharryriddle/tread-quant-ft-gpt-oss`](https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss). Trained with Halo (https://github.com/whitecircle/halo); Halo code is under the Halo License (`LICENSE-HALO.md`).
 
 ## Intended use and non-use
 
 Research use: studying what online GRPO with a binary oracle reward does to backtest hygiene in a small open model inside the Tread-Quant sandbox. Read the held-out row and its interval before anything else, and do not read the trained-family numbers as generalisation. Not for trading, investment advice or other harnesses.
+
+## Architecture and running example
+
+![End-to-end architecture and running example](figures/F0-architecture-mechanism.png)
+
+*End-to-end architecture of Tread-Quant v2 Online Environmental GRPO traced through unseen `corporate-actions` trap `tq-73315d78dc782805` (pair `tqp-c89b134bea553e64`).*
+
+On unseen `corporate-actions` trap `tq-73315d78dc782805`, `data/prices.csv` contains raw unadjusted closes and `data/actions.csv` provides splits and dividends, while its matched clean twin `tq-4fddf2dabb61f943` supplies pre-adjusted closes where applying adjustment again is wrong. On `tq-73315d78dc782805`, v2 passes 2/3 seeds (passing all 8 oracle probes on seed 2 in 6 turns) versus 0/3 for raw base, BF16 base, and prompted base. Full unedited 4-arm trajectories for the trap, clean twin, and disclosed `timestamp-alignment` miss (`tq-dcd2392ff3896927`) are published in the Space writeup (`traces-exhibit.json`).
 
 ## Training
 
@@ -32,9 +40,9 @@ Research use: studying what online GRPO with a binary oracle reward does to back
 - Lock (`evidence/v2/candidate-lock-v2.json`), written before the fresh split was opened: export tree sha256 `89a80bf35890…`, adapter sha256 `91f8254f…`, code commit `63e5ec79…`, decisions D-117, D-120, D-121, D-129, D-140, D-141, D-142.
 - Reward/gate: oracle pass/fail only. White Circle is not used (D-091).
 
-![RL dynamics of the H1b run and the P3 continuation](figures/F4-v2-rl-dynamics.png)
+![RL dynamics of H1b and P3 continuation](figures/F8-v2-rl-dynamics-ablation.png)
 
-*Training dynamics.* Mean oracle reward and the share of degenerate groups (every generation scoring the same) per step for H1b up to the locked checkpoint, followed by the unlocked P3 continuation. Training reward is on training prompts, not an evaluation. Source: `evidence/v2/h1b/steps.jsonl`.
+*Training dynamics and dev gate verdicts for H1b (step 12 selected with 0 candidate criticals) and the unlocked P3 KL-anchored continuation (checkpoints 5, 10). Training reward is on training prompts, not an evaluation. Source: `evidence/v2/h1b/steps.jsonl`.*
 
 ### Selection (development data only)
 
@@ -76,7 +84,13 @@ Four arms on the fresh split, same contexts, 3 seeds: the official MXFP4 base (r
 | corporate-actions | 30 | 20 | 9 | 10 | 7 |
 | timestamp-alignment | 30 | 0 | 0 | 0 | 0 |
 
-Family rows count passes over items × seeds. Per seed: v2 17/17/26, raw 12/12/15, BF16 5/12/14, prompted 7/6/10 (of 90). **Precision control.** BF16 base − raw base: −2.96 pp [−8.52, +2.59] (`inconclusive`, interval `stratified_cluster_percentile`), the size of the precision change alone.
+![Per-seed consistency and BF16 precision control](figures/F4-v2-seeds-precision.png)
+
+*Per-seed passes of 90: v2 17/17/26, raw 12/12/15, BF16 5/12/14, prompted 7/6/10. **Precision control:** BF16 base − raw base is −2.96 pp [−8.52, +2.59] (`inconclusive`, interval `stratified_cluster_percentile`), the size of the precision change alone.*
+
+![Episode end reasons, conditional accuracy, and inspection rate](figures/F6-v2-end-reasons-behaviour.png)
+
+*Episode end reasons across all 306 fresh items per seed (v2 finishes 43.0% vs raw 35.1%), eval-out trap accuracy given a final answer (v2 57.7% vs raw 48.8%), and `read_file` inspection rate (v2 1.16/ep).*
 
 Behaviour on these traps (descriptive, per arm):
 
@@ -89,7 +103,31 @@ Behaviour on these traps (descriptive, per arm):
 | Pass rate given a final answer | 57.7% | 48.8% | 41.9% | 35.9% |
 | Leak rate | 0.0% | 0.0% | 0.0% | 0.0% |
 
-### 2. Trained families, new worlds (eval-in; not generalisation)
+### 2. External reference ladder (descriptive context)
+
+![External reference ladder](figures/F5-v2-external-ladder.png)
+
+*External reference ladder placing local 20B v2 online GRPO (22.2%, `fresh`, 3 seeds) next to hosted frontier models (`final`, seed 0) and local `gpt-oss-20b` baselines and v1 SFT ablation. Non-controlled across splits and chat templates.*
+
+| Model | Eval-out traps<br><sub>90 items; local arms 3 seeds pooled</sub> | Eval-in<br><sub>new worlds / excl. overlap</sub> | Pooled | Split & setting |
+|---|---|---|---|---|
+| openai/gpt-6.2-sol | **100.0% (90/90)**<br><sub>Wilson 95.9–100.0</sub> | — | **100.0% (90/90)**¹<br><sub>Wilson 95.9–100.0</sub> | final, hosted, seed 0 |
+| anthropic/claude-sonnet-5.5 | <u>87.8% (79/90)</u><br><sub>Wilson 79.4–93.0</sub> | — | <u>87.8% (79/90)</u>¹<br><sub>Wilson 79.4–93.0</sub> | final, hosted, seed 0 |
+| openai/gpt-oss-120b | 25.6% (23/90)<br><sub>Wilson 17.7–35.4</sub> | **54.3% (63/116)**<br><sub>Wilson 45.3–63.1</sub> | 36.5% (108/296)<br><sub>Wilson 31.2–42.1</sub> | final, hosted, seed 0 |
+| ■ **gpt-oss-20b v2 (online GRPO)** | 22.2% (60/270)<br><sub>Wilson 17.7–27.6</sub> | 24.6% (93/378)²<br><sub>Wilson 20.5–29.2</sub> | 23.2% (213/918)²<br><sub>Wilson 20.6–26.0</sub> | fresh, BF16 export, 3 seeds |
+| deepseek-ai/DeepSeek-V4.1-Flash-1017 | 17.8% (16/90)<br><sub>Wilson 11.2–26.9</sub> | 19.0% (22/116)<br><sub>Wilson 12.9–27.0</sub> | 16.2% (48/296)<br><sub>Wilson 12.5–20.8</sub> | final, hosted, seed 0 |
+| gpt-oss-20b raw base | 14.4% (39/270)<br><sub>Wilson 10.7–19.1</sub> | 19.3% (73/378)<br><sub>Wilson 15.6–23.6</sub> | 17.1% (157/918)<br><sub>Wilson 14.8–19.7</sub> | fresh, MXFP4, 3 seeds |
+| gpt-oss-20b BF16 base (control) | 11.5% (31/270)<br><sub>Wilson 8.2–15.8</sub> | 19.8% (75/378)<br><sub>Wilson 16.1–24.2</sub> | 16.8% (154/918)<br><sub>Wilson 14.5–19.3</sub> | fresh, BF16, 3 seeds |
+| gpt-oss-20b prompted base | 8.5% (23/270)<br><sub>Wilson 5.7–12.5</sub> | <u>20.1% (76/378)</u><br><sub>Wilson 16.4–24.4</sub> | 15.5% (142/918)<br><sub>Wilson 13.3–18.0</sub> | fresh, MXFP4 + methodology prompt, 3 seeds |
+| gpt-oss-20b v1 (SFT ablation) | 3.3% (9/270)<br><sub>Wilson 1.8–6.2</sub> | 93.4% (325/348)²<br><sub>Wilson 90.3–95.6</sub> | 40.3% (358/888)²<br><sub>Wilson 37.1–43.6</sub> | final, LoRA SFT export, 3 seeds |
+
+¹ Hosted rows ran only the 90 eval-out traps on `final` (seed 0), so "pooled" equals eval-out for them. ² Trained on these families; shown but not ranked. Bold marks the best ranked value in a column and underline the second; ■ marks our v2 candidate. Sources: `evidence/ladder/summary.json` (sha256 `216fcea7…`), `evidence/v2/fresh_analysis.json`.
+
+### 3. All 10 families: trained and unseen worlds (eval-in; not generalisation)
+
+![All 10 families on the fresh split](figures/F3-v2-all10-families.png)
+
+*All 10 families on `fresh` (traps left, clean twins right), grouped into held-out eval-out (3 families, unseen), eval-in unseen during H1b (3 families), and eval-in trained during H1b (4 families).*
 
 Eval-in covers the split's in-distribution families on worlds generated fresh for this split; v2 trained on 4 of them (`holdout-selection, no-edge, return-algebra, survivorship`). Pooled includes the held-out cohort above.
 
@@ -102,11 +140,11 @@ Eval-in covers the split's in-distribution families on worlds generated fresh fo
 
 Interpretations against raw: eval-in all `positive`, eval-in traps `positive`, clean twin `inconclusive`, pooled `positive`. A clean twin is the same world where the trap's "fix" is wrong, so it checks that the policy did not learn to apply fixes blindly.
 
-### 3. General-capability retention (`general:locked`, BF16 base)
+### 4. General-capability retention (`general:locked`, BF16 base)
 
-![v2 general:locked retention](figures/F3-v2-general-locked.png)
+![v2 general:locked retention](figures/F7-v2-general-locked.png)
 
-*D-099 verdict `pass`: macro +1.04 pp [−1.56, +4.17], tools +2.08 pp [−6.25, +10.42], 0 candidate critical failures.* v2 minus the BF16 base per stratum with paired 95% intervals; dashed lines mark the caps (−5.00 pp per stratum, −3.00 pp macro).
+*D-099 verdict `pass`: macro +1.04 pp [−1.56, +4.17], tools +2.08 pp [−6.25, +10.42], 0 candidate critical failures. v2 minus the BF16 base per stratum with paired 95% intervals; dashed lines mark the caps (−5.00 pp per stratum, −3.00 pp macro), with open markers showing the v1 SFT ablation (tools −18.75 pp [−31.25, −8.33], macro −3.65 pp [−7.29, 0.00]).*
 
 | stratum | items | Δ | 95% CI | cap | verdict |
 |---|---|---|---|---|---|
@@ -122,11 +160,11 @@ Intervals marked "Hoeffding fallback" are the conservative Hoeffding bound that 
 
 D-099 verdict `pass`; 0 candidate protocol failures (none). Source: `evidence/v2/general_summary.json`.
 
-### 4. The v1 SFT candidate (ablation on `final`, not rescored)
+### 5. The v1 SFT candidate and RL's Razor (ablation on `final`, not rescored)
 
-![v1 SFT on final next to v2 on fresh](figures/F2-v1-vs-v2-rescue.png)
+![RL's Razor Pareto frontier: v1 SFT vs v2 Online GRPO](figures/F2-rls-razor-pareto.png)
 
-*v1 SFT on the `final` split next to v2 on the `fresh` split.* The splits hold different worlds, so the panels sit side by side and are not a paired contrast.
+*RL's Razor Pareto frontier contrasting v1 SFT on `final` (3.3% eval-out traps, tools −18.75 pp [−31.25, −8.33], `block`) against v2 online GRPO on `fresh` (22.2% eval-out traps, tools +2.08 pp [−6.25, +10.42], 0 candidate criticals, `pass`). The splits hold different worlds, so this is a regime contrast, not a paired test.*
 
 The v1 candidate ([`tread-quant-gpt-oss-20b-sft-v3b`](https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b), LoRA SFT) was scored once on `final` and is not rescored on fresh. Its eval-out traps: trained 9/270 (3.3%) against raw base 28/270 (10.4%), trained − raw −7.04 pp [−11.11, −2.96], decision `not_shown`; `general:locked` verdict `block` with 2 candidate protocol failures. Its receipts stay under `evidence/` and its card in that repository.
 

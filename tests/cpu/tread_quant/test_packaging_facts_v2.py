@@ -143,7 +143,9 @@ def test_v2_facts_are_read_from_the_binding_report_lock_and_run(drive):
     assert (facts["v2.primary.trained"], facts["v2.primary.raw"]) == ("162/270", "27/270")
     assert facts["v2.primary.trained.pct"] == "60.0%" and facts["v2.primary.trained.invalid"] == "0"
     assert facts["v2.primary.vs_raw"].startswith("+50.00 pp [")
+    assert facts["v2.primary.vs_bf16"].startswith("+")
     assert facts["v2.primary.vs_raw.interpretation"] == facts["v2.primary.vs_prompted.interpretation"] == "positive"
+    assert facts["v2.end.total_invalid"] == "0" and facts["v2.end.trained.final_answer.pct"].endswith("%")
     assert facts["v2.seed.trained"] == "54/54/54"
     families = {"corporate-actions", "purged-cross-validation", "timestamp-alignment"}
     assert {key.split(".")[2] for key in facts if key.startswith("v2.family.")} == families
@@ -318,3 +320,51 @@ def test_v2_templates_name_only_facts_the_build_produces(drive):
         assert not foreign, f"{source} names facts no v1 template uses: {sorted(foreign)}"
         stub = {key: "x" for key in keys if not key.startswith("v2.")}
         assert "{{fact:" not in render(text, facts | stub)
+
+
+def test_v2_ladder_table_places_v2_grpo_with_hosted_rows_and_excludes_in_dist_from_ranking(drive):
+    def cell(k, n):
+        return {"pass": k, "n": n, "rate_pct": round(100 * k / n, 1), "wilson95": [0.0, 1.0]}
+
+    facts = gpt_oss_v2_facts(drive)
+    ladder = {
+        "models": {
+            "nb-120b": {
+                "model": "openai/gpt-oss-120b",
+                "scope_items": 306,
+                "cohorts": {
+                    "eval_out_trap": cell(23, 90),
+                    "eval_in_all_excl_overlap": cell(63, 116),
+                    "pooled_all": cell(111, 306),
+                    "pooled_all_excl_overlap": cell(108, 296),
+                },
+            },
+            "or-sol": {
+                "model": "openai/gpt-6.2-sol",
+                "scope_items": 90,
+                "cohorts": {
+                    "eval_out_trap": cell(90, 90),
+                    "pooled_all": cell(90, 90),
+                    "pooled_all_excl_overlap": cell(90, 90),
+                },
+            },
+        },
+        "final_arms": {
+            "trained": {
+                "seeds012_pooled_episodes": {
+                    "eval_out_trap": cell(9, 270),
+                    "eval_in_all_excl_overlap": cell(325, 348),
+                    "pooled_all_excl_overlap": cell(358, 888),
+                }
+            }
+        },
+    }
+    table = render("{{LADDER:v2_table}}", facts, ladder)
+    assert "{{LADDER:" not in table
+    lines = table.splitlines()[2:]
+    assert lines[0].startswith("| openai/gpt-6.2-sol |")
+    v2_row = next(line for line in lines if "gpt-oss-20b v2 (online GRPO)" in line)
+    assert v2_row.startswith("| \u25a0 **gpt-oss-20b v2 (online GRPO)** |")
+    assert "60.0% (162/270)" in v2_row and "\u00b2" in v2_row
+    v1_row = next(line for line in lines if "gpt-oss-20b v1 (SFT ablation)" in line)
+    assert "**93.4%" not in v1_row and "93.4% (325/348)\u00b2" in v1_row
