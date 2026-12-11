@@ -1,0 +1,91 @@
+# v2 release recipe: H1b, the locked v2 candidate (checkpoint-12, D-141; candidate-lock-v2.json).
+# The run's pinned runtime.yaml (sha256 fd75dfc9...) with three edits and nothing else: dataset and manifest point at
+# the published rows (tread-quant-data `rl/h1b/`: the 320-row four-family subset of train.jsonl the run trained on,
+# and train.manifest.jsonl), the launcher's network wiring (rollout_server_configs, rollout_sync_topology,
+# train_trajectory_dir) is dropped because scripts.tread.retrain pins it to the replaying node, and eval_strategy is
+# written as the string the committed recipe uses. packaging_facts.py checks the equality against runtime.yaml.
+# Stage the T65 BF16 conversion at /outputs/oss-base-bf16 (scripts.tread.convert_gpt_oss_bf16) and fetch the rows:
+#   hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "rl/h1b/*" --local-dir data/tread_quant/hub
+# Replay (preview, start the printed vLLM server in the rollout image, then add --execute); keep checkpoint-12:
+#   python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml \
+#     --out "${HALO_SCRATCH:?}/oss-v2-retrain"
+# Online RL samples at temperature 1.0 against a live sandbox: a replay reproduces the recipe, not identical weights.
+
+attn_implementation: eager
+balance_token_mass: true
+beta: 0.0
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+context_fields: [item_id]
+dataset: data/tread_quant/hub/rl/h1b/rows.jsonl
+drop_degenerate_groups: true
+early_stop_logratio_gap: 0.015
+early_stop_on_skipped_updates: true
+enable_prefetch: true
+environment_kwargs:
+  carry_reasoning: current_turn
+  grader_backend: sandbox
+  manifest: data/tread_quant/hub/rl/h1b/train.manifest.jsonl
+  reasoning_effort: medium
+  sandbox_backend: modal
+  sandbox_options: {cpu: 1.0, memory_mb: 2048}
+environment_type: tread_quant
+episode_timeout: 1800.0
+eval_strategy: "no"
+expert_parallel_size: 1
+force_chat_template: true
+fp32_grad_reduce: true
+fsdp_reshard_after_forward: false
+gradient_accumulation_steps: 32
+gradient_checkpointing_kwargs: {use_reentrant: true}
+isr_geo_band_max: 1.05
+isr_geo_band_min: 0.95
+isr_opsm_delta: 0.05
+isr_veto_min: 0.0001
+learning_rate: 1e-05
+log_phase_times: true
+logging_steps: 1
+lora_alpha: 64
+lora_r: 32
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_up_proj, down_proj]
+loss_type: dapo
+lr_scheduler_type: cosine
+mask_truncated_completions: false
+max_prompt_length: 4096
+max_retries: 1
+max_steps: 25
+max_train_row_tokens: 16384
+max_turns: 8
+merge_expert_lora_on_save: false
+model_name_or_path: /outputs/oss-base-bf16
+moe_balancing: none
+num_generations: 8
+output_dir: checkpoints/grpo-online-gpt-oss-20b-v2-h1b
+per_device_train_batch_size: 1
+report_to: none
+request_timeout: 600.0
+reset_sinks: false
+rewards:
+- {source: environment}
+rollout_actor_budget: 8
+rollout_backend: vllm
+rollout_connection_timeout: 900
+rollout_max_episode_tokens: 9216
+rollout_max_tokens: 2560
+rollout_server_configs:
+- {url: http://localhost:8000, group_port: 51216}
+rollout_stop_tokens: [<|call|>]
+rollout_temperature: 1.0
+rollout_top_p: 1.0
+routing_replay: rollout
+save_steps: 6
+save_total_limit: 4
+scale_rewards: batch
+scale_rewards_std_floor: 0.2
+seed: 42
+skip_update_masked_frac: 0.4
+temperature: 1.0
+top_entropy_quantile: 1.0
+truncation_alarm_rate: 0.8
+use_chunked_grpo_logprobs: true
+use_peft: true
+warmup_steps: 3

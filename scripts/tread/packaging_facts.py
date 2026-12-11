@@ -23,6 +23,7 @@ from pathlib import Path
 import pyarrow as pa
 from ruamel.yaml import YAML
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString as Q
+from ruamel.yaml.scalarstring import SingleQuotedScalarString as S
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVE = Path.home() / ".cache/tq-ops/drive"
@@ -38,6 +39,13 @@ OUTPUTS = {
     "competition/templates/space-ft-hf.md": "competition/spaces/ft-hf/README.md",
     "competition/templates/SUBMISSION-ft-gpt-oss.md": "competition/drafts/SUBMISSION.ft-gpt-oss.md",
     "competition/templates/SUBMISSION-ft-hf.md": "competition/drafts/SUBMISSION.ft-hf.md",
+}
+# With --v2 the gpt-oss pages render from competition/templates/v2/ instead; the v1 templates stay for the ablation.
+V2_OUTPUTS = {
+    "competition/templates/v2/model-card-ft-gpt-oss.md": "competition/cards/model-card-ft-gpt-oss.md",
+    "competition/templates/v2/dataset-card.md": "competition/cards/dataset-card.md",
+    "competition/templates/v2/space-ft-gpt-oss.md": "competition/spaces/ft-gpt-oss/README.md",
+    "competition/templates/v2/SUBMISSION-ft-gpt-oss.md": "competition/drafts/SUBMISSION.ft-gpt-oss.md",
 }
 _PLACEHOLDER = re.compile(r"\{\{(fact|LADDER|PENDING):([^{}]+)\}\}")
 
@@ -471,7 +479,9 @@ def submission_draft(track, facts):
         else "No final evaluation (D-100); development data only; retention blocked on general:dev; run.command is the "
         "offline Docker scoring command, not rehearsed on a clean node (run.minutes empty, T66)."
     )
-    if track == "ft-gpt-oss":
+    if track == "ft-gpt-oss" and "v2.decision" in facts:
+        _v2_submission(doc, facts)
+    elif track == "ft-gpt-oss":
         doc["title"] = "Verifier-gated SFT of gpt-oss-20b: in-distribution gains, adverse held-out result"
         doc["description"] = (
             "LoRA SFT of gpt-oss-20b on oracle-verified research-code trajectories plus licensed replay. The preregistered "
@@ -757,7 +767,52 @@ def _v2_slice(block, facts, prefix, contrasts=("raw-base", "prompted-base")):
         _v2_contrast(block["contrasts"][name], facts, f"{prefix}.vs_{short}")
 
 
-def _v2_train_facts(prefix, runtime, state, lock):
+# The v2 recipe stages: the committed recipe a lock names, and its run directory under <drive>/v2.
+V2_STAGES = {
+    "grpo-online-gpt-oss-20b-v2-h1b.yaml": "h1b",
+    "grpo-online-gpt-oss-20b-v2-p3-6fam.yaml": "v2-p3-6fam",
+}
+# The published replay recipe of each stage; it may differ from the run's runtime.yaml only in these launcher fields.
+V2_RELEASE = {"h1b": "release/grpo-online-gpt-oss-20b-v2-h1b.yaml"}
+V2_RELEASE_FREE = frozenset({"dataset", "rollout_server_configs", "rollout_sync_topology"})
+V2_RELEASE_FREE_ENV = frozenset({"manifest", "train_trajectory_dir"})
+V2_CHECKPOINT = "https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2"
+V2_DATASET = "https://huggingface.co/datasets/0xharryriddle/tread-quant-data"
+V2_TRAJECTORIES = "https://huggingface.co/datasets/0xharryriddle/tread-quant-data/blob/main/trajectories/trajectories-v2-clean.tar.zst"
+V2_EVIDENCE = "https://huggingface.co/datasets/0xharryriddle/tread-quant-data/tree/main/evidence/v2"
+V2_SCORE = (
+    'bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" '
+    '--eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker'
+)
+
+
+def _v2_stage(lock):
+    """The run directory and checkpoint step the lock names: `.../checkpoint-<step>` of a known v2 recipe."""
+    stage = V2_STAGES.get(Path(lock["recipe"]["yaml"]).name)
+    match = re.search(r"checkpoint-(\d+)$", lock["candidate"]["adapter"].rstrip("/"))
+    if stage is None or match is None:
+        raise ValueError("the lock names no known v2 stage and checkpoint; pass runtime= and trainer_state=")
+    return stage, int(match[1])
+
+
+def _v2_release_check(stage, run):
+    """The published replay recipe equals the run's pinned recipe outside the launcher's own fields."""
+    name = V2_RELEASE.get(stage)
+    if name is None:
+        return {}
+    release = YAML(typ="safe").load((ROOT / "tread_quant/configs" / name).read_text(encoding="utf-8"))
+    for key in (release.keys() | run.keys()) - V2_RELEASE_FREE:
+        if key == "environment_kwargs":
+            env = {k: v for k, v in release[key].items() if k not in V2_RELEASE_FREE_ENV}
+            assert env == {k: v for k, v in run[key].items() if k not in V2_RELEASE_FREE_ENV}, (
+                f"{name} environment_kwargs differ from the run's runtime.yaml"
+            )
+        else:
+            assert release.get(key) == run.get(key), f"{name} {key} differs from the run's runtime.yaml"
+    return {"v2.train.release": f"tread_quant/configs/{name}"}
+
+
+def _v2_train_facts(prefix, runtime, state, lock, step=None):
     """Recipe values from the run's pinned runtime.yaml, cross-checked against the locked recipe and trainer_state."""
     safe = YAML(typ="safe")
     run = safe.load(Path(runtime).read_text(encoding="utf-8"))
@@ -771,8 +826,9 @@ def _v2_train_facts(prefix, runtime, state, lock):
     peak = max(h["learning_rate"] for h in state["log_history"] if "learning_rate" in h)
     assert peak == run["learning_rate"], "trainer_state peak learning rate differs from the recipe"
     assert 0 < state["global_step"] <= run["max_steps"], "the checkpoint step is outside the recipe's schedule"
+    assert step is None or state["global_step"] == step, "trainer_state is not the locked checkpoint's"
     groups = run["gradient_accumulation_steps"] * run["per_device_train_batch_size"] / run["num_generations"]
-    return {
+    facts = {
         f"{prefix}.lr": f"{run['learning_rate']:g}",
         f"{prefix}.scheduler": run["lr_scheduler_type"],
         f"{prefix}.warmup": str(run["warmup_steps"]),
@@ -784,20 +840,102 @@ def _v2_train_facts(prefix, runtime, state, lock):
         f"{prefix}.max_steps": str(run["max_steps"]),
         f"{prefix}.steps": str(state["global_step"]),
         f"{prefix}.attn": run["attn_implementation"],
+        f"{prefix}.model": run["model_name_or_path"],
         f"{prefix}.recipe": lock["recipe"]["yaml"],
         f"{prefix}.recipe_sha": lock["recipe"]["sha256"][:8],
+        f"{prefix}.runtime_sha": _sha(runtime)[:8],
     }
+    subset = Path(runtime).parent / "data/subset.json"
+    if subset.is_file():
+        rows = _read(subset)
+        facts[f"{prefix}.families"] = ", ".join(rows["families"])
+        facts[f"{prefix}.n_families"] = str(len(rows["families"]))
+        facts[f"{prefix}.rows"] = str(rows["rows"])
+    return facts, run
 
 
-def gpt_oss_v2_facts(drive=DRIVE, *, analysis=None, general_summary=None, lock=None, runtime=None, trainer_state=None):
+def _v2_selection_facts(lock):
+    """The dev gate the lock was taken on (hash-checked against the lock): dev-warm, LFO-28 and general:dev."""
+    gate = Path(lock["gate"]["path"])
+    assert _sha(gate) == lock["gate"]["sha256"], f"{gate} is not the gate the lock recorded"
+    doc = _read(gate)
+    warm, lfo = doc["dev_warm_trap"], doc["lfo28_trap"]
+    stronger = warm["arms"][warm["stronger_base"]]
+    candidate = warm["arms"]["candidate"]
+    lfo_base = next(arm for name, arm in lfo["arms"].items() if name != "candidate")
+    general = doc["general_dev_d099"]
+    facts = {
+        "v2.select.verdict": doc["binding_verdict"],
+        "v2.select.exception": lock["gate"]["exception"] or "none",
+        "v2.select.trap": f"{candidate['ok']}/{candidate['n_episodes']}",
+        "v2.select.trap.pct": pct(candidate["ok"], candidate["n_episodes"]),
+        "v2.select.base": f"{stronger['ok']}/{stronger['n_episodes']}",
+        "v2.select.base.name": warm["stronger_base"],
+        "v2.select.vs_base": f"{pp(warm['paired_vs_stronger']['diff_pp'])} {interval(warm['paired_vs_stronger']['ci95_pp'])}",
+        "v2.select.lfo": f"{lfo['arms']['candidate']['ok']}/{lfo['arms']['candidate']['n_episodes']}",
+        "v2.select.lfo.base": f"{lfo_base['ok']}/{lfo_base['n_episodes']}",
+        "v2.select.lfo.invalid": str(lfo["arms"]["candidate"]["invalid_episodes"]),
+        "v2.select.lfo.vs_base": f"{pp(lfo['paired_vs_base_bf16']['diff_pp'])} {interval(lfo['paired_vs_base_bf16']['ci95_pp'])}",
+        "v2.select.general.d099": general["d099_verdict"],
+        "v2.select.general.n_critical": str(general["candidate_critical_failures"]),
+        "v2.select.general.macro": f"{pp(general['macro_diff_pp'])} {interval(general['macro_ci95_pp'])}",
+    }
+    return facts
+
+
+def _v2_ablation_facts(v2):
+    """The KL-anchored 6-family continuation's scored checkpoints (dev only), each from its own score file."""
+    facts, steps = {}, []
+    for path in sorted(
+        v2.glob("p3-6fam-ckpt-*/p3_6fam_score.json"), key=lambda p: int(p.parent.name.rsplit("-", 1)[1])
+    ):
+        step = path.parent.name.rsplit("-", 1)[1]
+        doc = _read(path)
+        trap, general = doc["dev_warm_trap"], doc["general_dev_d099"]
+        key = f"v2.ablation.p3.ckpt{step}"
+        facts[f"{key}.trap"] = f"{trap['candidate']['ok']}/{trap['candidate']['n_episodes']}"
+        facts[f"{key}.trap.pct"] = pct(trap["candidate"]["ok"], trap["candidate"]["n_episodes"])
+        facts[f"{key}.vs_raw"] = f"{pp(trap['vs_raw']['diff_pp'])} {interval(trap['vs_raw']['ci95_pp'])}"
+        facts[f"{key}.d099"] = general["d099_verdict"]
+        facts[f"{key}.n_critical"] = str(general["candidate_critical_failures"])
+        steps.append(step)
+    if steps:
+        facts["v2.ablation.p3.checkpoints"] = ", ".join(steps)
+    return facts
+
+
+def _v2_timing_facts(path):
+    """Measured wall clock of each Phase 4 segment, as `run_phase4_fresh.sh` logged it (minutes)."""
+    if not path.is_file():
+        return {}
+    facts = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            row = json.loads(line)
+            facts[f"v2.timing.{row['label']}"] = f"{row['seconds'] / 60:.1f}"
+    return facts
+
+
+def gpt_oss_v2_facts(
+    drive=DRIVE,
+    *,
+    analysis=None,
+    general_summary=None,
+    general_details=None,
+    lock=None,
+    runtime=None,
+    trainer_state=None,
+):
     """Display strings for the v2 candidate from its binding artifacts, every one read from a file under `drive/v2`.
 
-    `analysis` is `fresh_analysis.py` output, `general_summary` the general:locked summary it was built from, `lock`
-    the `lock_candidate.py` lock written before fresh opened, `runtime` the run's pinned runtime.yaml and
-    `trainer_state` the locked checkpoint's trainer_state.json.
+    `analysis` is `fresh_analysis.py` output and `general_summary`/`general_details` the general:locked files it was
+    built from; `lock` is the `lock_candidate.py` lock written before fresh opened. `runtime` and `trainer_state`
+    default to the locked stage's run directory (`h1b/` or `v2-p3-6fam/`): its pinned runtime.yaml and the locked
+    checkpoint's `trainer_state_ckpt<step>.json`.
     """
     v2 = Path(drive) / "v2"
-    report = _read(analysis or v2 / "fresh-binding/fresh_analysis.json")
+    binding = v2 / "fresh-binding"
+    report = _read(analysis or binding / "fresh_analysis.json")
     lock_doc = _read(lock or v2 / "candidate-lock-v2.json")
     assert report["schema"] == V2_ANALYSIS_SCHEMA and report["split"] == "fresh", "not a fresh-split v2 analysis"
     assert report["arms"] == list(V2_ARMS.values()), "the analysis does not hold the four preregistered arms"
@@ -838,11 +976,12 @@ def gpt_oss_v2_facts(drive=DRIVE, *, analysis=None, general_summary=None, lock=N
         facts[f"v2.behaviour.{short}.leak_rate"] = "n/a" if leak is None else f"{leak:.1f}%"
     retention = report["general_locked_retention"]
     assert retention["status"] == "evaluated", "the analysis has no general:locked retention verdict"
-    general = _read(general_summary or v2 / "fresh-binding/general-locked/general_summary.json")
+    general = _read(general_summary or binding / "general-locked/general_summary.json")
+    details = _read(general_details or binding / "general-locked/general_details.json")
     assert general["set"] == "locked" and sorted(general["caps"]["breached"]) == sorted(retention["breached_caps"]), (
         "the general:locked summary is not the one the analysis judged"
     )
-    facts |= _general_facts(general, "v2.general")
+    facts |= _general_facts(general, details, "v2.general")
     facts["v2.general.d099"] = retention["d099_verdict"]
     facts["v2.general.n_critical"] = str(retention["candidate_critical_failures"])
     facts["v2.general.critical"] = ", ".join(f"`{item}`" for item in retention["candidate_critical_items"]) or "none"
@@ -853,13 +992,138 @@ def gpt_oss_v2_facts(drive=DRIVE, *, analysis=None, general_summary=None, lock=N
     facts["v2.lock.gate"] = lock_doc["gate"]["verdict"]
     facts["v2.lock.decisions"] = ", ".join(lock_doc["decisions"])
     facts["v2.lock.commit"] = lock_doc["repo_head"][:8]
-    facts |= _v2_train_facts(
-        "v2.train",
-        runtime or v2 / "v2-p3-6fam/runtime.yaml",
-        trainer_state or v2 / "v2-p3-6fam/trainer_state.json",
-        lock_doc,
-    )
+    step = None
+    if runtime is None or trainer_state is None:
+        stage, step = _v2_stage(lock_doc)
+        runtime = runtime or v2 / stage / "runtime.yaml"
+        trainer_state = trainer_state or v2 / stage / f"trainer_state_ckpt{step}.json"
+        facts["v2.train.stage"] = stage
+    train, run = _v2_train_facts("v2.train", runtime, trainer_state, lock_doc, step)
+    facts |= train
+    facts |= _v2_release_check(facts.get("v2.train.stage"), run)
+    facts |= _v2_selection_facts(lock_doc)
+    facts |= _v2_ablation_facts(v2)
+    facts |= _v2_timing_facts(binding / "timings.jsonl")
     return facts
+
+
+def _v2_title(facts):
+    if facts["v2.decision"] == "superior_and_retained":
+        return "Online GRPO of gpt-oss-20b on an executable-oracle reward: held-out trap gain, retention kept"
+    if facts["v2.primary.vs_raw.interpretation"] == "adverse":
+        return "Online GRPO of gpt-oss-20b on an executable-oracle reward: adverse held-out result"
+    return "Online GRPO of gpt-oss-20b on an executable-oracle reward: held-out claim not shown"
+
+
+def _v2_submission(doc, facts):
+    """The v2 manifest: every measured value from `facts`; final_review stays false and post empty for the owner."""
+    seeds = int(facts["v2.seeds"])
+    doc["title"] = _v2_title(facts)
+    doc["description"] = (
+        f"Online environmental GRPO (Halo) of gpt-oss-20b from its BF16 conversion, binary oracle reward, "
+        f"{facts.get('v2.train.n_families', 'the')} trap families, {facts['v2.train.steps']} steps (the locked "
+        f"checkpoint). Fresh eval-out traps: v2 {facts['v2.primary.trained']} vs raw base {facts['v2.primary.raw']} "
+        f"({facts['v2.primary.vs_raw']}) and prompted base {facts['v2.primary.prompted']} "
+        f"({facts['v2.primary.vs_prompted']}); general:locked D-099 {facts['v2.general.d099']}; decision "
+        f"{facts['v2.decision']}."
+    )
+    run = doc["run"]
+    run["command"] = S(V2_SCORE)
+    run["hardware"] = Q("H200")
+    run["gpus"] = 1
+    run["minutes"] = None
+    measured = facts.get("v2.timing.v2-trained-3seeds-client")
+    run.yaml_add_eol_comment(
+        "not measured: Phase 4 timed the HF Jobs fresh clients, not run.command"
+        + (f" (v2-trained, {seeds} seeds in parallel: {measured} min)" if measured else ""),
+        "minutes",
+    )
+    result = doc["result"]
+    result["metric"] = "research_correct pass rate on fresh eval-out traps (preregistered primary)"
+    result["unit"] = "percent of episodes"
+    result["baseline"] = float(facts["v2.primary.raw.num"])
+    result["value"] = float(facts["v2.primary.trained.num"])
+    result["repeats"] = seeds
+    result["seed"] = 0
+    result["conditions"] = (
+        f"fresh split, {facts['v2.primary.items']} eval-out trap items, seeds 0-{seeds - 1} with per-request seeding, "
+        "four arms (raw MXFP4 base, BF16 base, prompted base, v2) under one sandbox and grader contract, oracle-only "
+        f"reward; decision {facts['v2.decision']}."
+    )
+    points = [
+        _point(
+            f"fresh eval-out {family}",
+            facts[f"v2.family.{family}.raw"],
+            facts[f"v2.family.{family}.trained"],
+            int(facts[f"v2.family.{family}.items"]) * seeds,
+        )
+        for family in FAMILIES
+    ]
+    points.append(
+        _point(
+            "fresh eval-in, all items, trained families in new worlds",
+            facts["v2.eval_in.all.raw.passes"],
+            facts["v2.eval_in.all.trained.passes"],
+            facts["v2.eval_in.all.raw"].split("/")[1],
+        )
+    )
+    if len(result["points"]) == len(points):  # edit in place: the section 4 banner trails the last entry
+        for old, new in zip(result["points"], points, strict=True):
+            old.update(new)
+    else:
+        result["points"] = points
+    finetune = doc["finetune"]
+    finetune["checkpoint"] = Q(V2_CHECKPOINT)
+    finetune["recipe"] = Q(facts.get("v2.train.release", facts["v2.train.recipe"]))
+    finetune["command"] = S(
+        f"python -m scripts.tread.retrain --track ft-gpt-oss --recipe {finetune['recipe']} "
+        '--out "${HALO_SCRATCH:?}/oss-v2-retrain" --execute'
+    )
+    finetune["dataset"] = Q(V2_DATASET)
+    finetune["dataset_code"] = Q("tread_quant/generate.py")
+    finetune["generated_with"] = []
+    # The template's key comment sits in the block-sequence slot; left there, an empty flow list eats the newline of
+    # every later line. As an end-of-line comment it prints after the `[]`.
+    comment = finetune.ca.items.get("generated_with")
+    if comment and comment[2] is not None:
+        finetune.ca.items["generated_with"] = [None, None, comment[2], None]
+    finetune["eval_command"] = S(V2_SCORE)
+    finetune["eval_data"] = Q(V2_DATASET)
+    doc["partner"]["used"] = (
+        "modal: v2 online-GRPO episode sandboxes and the fresh and general evaluation sandboxes, plus v1 SFT, export "
+        "and scoring; nebius: gpt-oss-120b teacher rows for the v1 SFT ablation and two reference-ladder rows; "
+        "openrouter: two frontier reference-ladder rows (v1 final, 90 eval-out traps, seed 0)."
+    )
+    trajectories = list(doc["trajectories"] or [])
+    if V2_TRAJECTORIES not in trajectories:
+        doc["trajectories"] = [*trajectories, Q(V2_TRAJECTORIES)]
+    artifacts = list(doc["artifacts"] or [])
+    if V2_EVIDENCE not in artifacts:
+        doc["artifacts"] = [*artifacts, Q(V2_EVIDENCE)]
+    ablation = facts.get("v2.ablation.p3.checkpoints")
+    doc["notes"] = (
+        f"v2 locks H1b checkpoint {facts['v2.train.steps']} (gate {facts['v2.select.verdict']}, exception "
+        f"{facts['v2.select.exception']})"
+        + (
+            f"; the KL-anchored 6-family continuation's checkpoints {ablation} were not locked (general:dev D-099 "
+            + ", ".join(f"{facts[f'v2.ablation.p3.ckpt{s}.d099']}" for s in ablation.split(", "))
+            + ")"
+            if ablation
+            else ""
+        )
+        + ". v1 SFT stays the reported ablation on final, never rescored (D-103)."
+    )
+    adverse = facts["v2.decision"] != "superior_and_retained"
+    doc["limitations"] = (
+        ("Preregistered held-out claim not shown on fresh; " if adverse else "")
+        + f"one online run with no training-seed replicates ({facts['v2.train.groups_per_step']} groups of "
+        f"{facts['v2.train.generations']} per step, {facts['v2.train.steps']} steps); the locked checkpoint passed the "
+        f"dev-warm gate but not the LFO point-estimate rule (binding verdict {facts['v2.select.verdict']}); run.command "
+        "is the offline Docker scoring command, not rehearsed on a clean node (run.minutes empty), and it does not run on "
+        "the unmodified base commit; an online retrain needs a trainer GPU, a vLLM rollout GPU and Modal credentials "
+        "(or --sandbox-backend bubblewrap)."
+    )
+    doc["final_review"] = False
 
 
 def main():
@@ -882,7 +1146,11 @@ def main():
         target = ROOT / f"competition/drafts/submission.{track}.yaml"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(submission_draft(track, facts), encoding="utf-8")
-    for source, target in OUTPUTS.items():
+    outputs = OUTPUTS
+    if args.v2:
+        replaced = set(V2_OUTPUTS.values())
+        outputs = {src: dst for src, dst in OUTPUTS.items() if dst not in replaced} | V2_OUTPUTS
+    for source, target in outputs.items():
         track = "ft-hf" if "ft-hf" in source else "ft-gpt-oss"
         text = render((ROOT / source).read_text(encoding="utf-8"), facts | figure_facts(track, facts), ladder)
         out = ROOT / target

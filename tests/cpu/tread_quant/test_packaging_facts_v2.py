@@ -5,12 +5,16 @@ import shutil
 from datetime import UTC, datetime
 
 import pytest
+import torch
+import yaml as pyyaml
 from ruamel.yaml import YAML
+from safetensors.torch import save_file
 
 from scripts.tread import fresh_analysis as fa
-from scripts.tread import lock_candidate
+from scripts.tread import lock_candidate, retrain
+from scripts.tread import packaging_facts as pf
 from scripts.tread.eval_matrix import ROOT
-from scripts.tread.packaging_facts import _v2_contrast, gpt_oss_v2_facts, render
+from scripts.tread.packaging_facts import _v2_contrast, gpt_oss_v2_facts, render, submission_draft
 from tests.cpu.tread_quant.test_fresh_analysis import (
     _build_fresh_manifest,
     _populate_arm,
@@ -20,48 +24,104 @@ from tests.cpu.tread_quant.test_fresh_analysis import (
 
 pytestmark = pytest.mark.cpu
 
-RECIPE = ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-p3-6fam.yaml"
+RECIPE = ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1b.yaml"
+RELEASE = ROOT / "tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml"
+
+
+def _gate():
+    """A go_gate.json in the evaluate_go_gate.py shape: the dev evidence a v2 lock is taken on."""
+
+    def arm(ok, n, invalid=0):
+        return {"ok": ok, "n_episodes": n, "invalid_episodes": invalid}
+
+    return {
+        "binding_verdict": "PIVOT",
+        "dev_warm_trap": {
+            "stronger_base": "dev-warm-raw",
+            "arms": {"dev-warm-raw": arm(31, 144), "dev-warm-prompted": arm(27, 144), "candidate": arm(46, 144)},
+            "paired_vs_stronger": {"n_items": 48, "diff_pp": 10.42, "ci95_pp": [0.69, 20.83]},
+        },
+        "lfo28_trap": {
+            "arms": {"p1b_base_bf16": arm(31, 224), "candidate": arm(28, 224, 40)},
+            "paired_vs_base_bf16": {"n_items": 28, "diff_pp": -1.34, "ci95_pp": [-7.14, 4.02]},
+        },
+        "general_dev_d099": {
+            "d099_verdict": "pass",
+            "candidate_critical_failures": 0,
+            "macro_diff_pp": 3.12,
+            "macro_ci95_pp": [0.0, 6.25],
+        },
+    }
+
+
+def _ablation(ok, critical):
+    return {
+        "dev_warm_trap": {
+            "candidate": {"ok": ok, "n_episodes": 144},
+            "vs_raw": {"n_items": 48, "diff_pp": 7.64, "ci95_pp": [-1.39, 16.67]},
+        },
+        "general_dev_d099": {"d099_verdict": "block" if critical else "pass", "candidate_critical_failures": critical},
+    }
 
 
 @pytest.fixture(scope="module")
 def drive(tmp_path_factory):
-    """`<drive>/v2` as the Phase 4 operator leaves it, with the candidate locked before fresh opened."""
+    """`<drive>/v2` as the Phase 4 operator leaves it, with H1b checkpoint-12 locked before fresh opened."""
     root = tmp_path_factory.mktemp("drive")
-    v2 = root / "v2"
-    work = root / "work"
-    export, adapter = work / "export", work / "adapter"
+    v2, work = root / "v2", root / "work"
+    export, adapter = work / "merged-12", work / "training/checkpoint-12"
     export.mkdir(parents=True)
-    adapter.mkdir()
-    (export / "config.json").write_text(json.dumps({"_name_or_path": "/outputs/v2-h1b/merged-12"}))
+    adapter.mkdir(parents=True)
+    (export / "config.json").write_text(json.dumps({"architectures": ["GptOssForCausalLM"]}))
     (adapter / "adapter_model.safetensors").write_bytes(b"adapter")
-    recipe = work / "recipe.yaml"
-    shutil.copyfile(RECIPE, recipe)
     gate = work / "go_gate.json"
-    gate.write_text(json.dumps({"binding_verdict": "GO"}))
+    gate.write_text(json.dumps(_gate()))
     lock = lock_candidate.build(
-        export, adapter, recipe, "c" * 40, gate, ["D-140"], None, now=datetime(2026, 12, 1, tzinfo=UTC)
+        export, adapter, RECIPE, "c" * 40, gate, ["D-141"], "D-141", now=datetime(2026, 12, 1, tzinfo=UTC)
     )
     v2.mkdir()
     (v2 / "candidate-lock-v2.json").write_text(json.dumps(lock))
 
-    run = v2 / "v2-p3-6fam"
-    run.mkdir()
+    run = v2 / "h1b"
+    (run / "data").mkdir(parents=True)
     yaml = YAML(typ="safe")
-    runtime = yaml.load(recipe)
-    # The launcher rewrites the servers and the trajectory directory; no training field changes.
-    runtime["rollout_server_configs"] = [{"url": "http://vllm-1:8000", "group_host": "trainer"}]
-    runtime["environment_kwargs"]["train_trajectory_dir"] = "/outputs/v2-p3-6fam/trajectories"
+    runtime = yaml.load(RELEASE)
+    # What the launcher wrote around the release recipe's training fields.
+    runtime["dataset"] = "/outputs/v2-h1b/rows.jsonl"
+    runtime["rollout_server_configs"] = [{"group_host": "trainer", "url": "http://vllm-1:8000"}]
+    runtime["rollout_sync_topology"] = "per_server"
+    runtime["environment_kwargs"]["manifest"] = "data/tread_quant/train.manifest.jsonl"
+    runtime["environment_kwargs"]["train_trajectory_dir"] = "/outputs/v2-h1b/trajectories"
     yaml.dump(runtime, run / "runtime.yaml")
-    history = [
-        {"learning_rate": 5e-6, "step": 1},
-        {"learning_rate": 1e-5, "step": 2},
-        {"learning_rate": 1e-5, "step": 10},
-    ]
-    (run / "trainer_state.json").write_text(json.dumps({"global_step": 10, "log_history": history}))
+    families = ["holdout-selection", "no-edge", "return-algebra", "survivorship"]
+    (run / "data/subset.json").write_text(json.dumps({"families": families, "rows": 320}))
+    history = [{"learning_rate": 0.0}, {"learning_rate": 1e-5}, {"learning_rate": 7e-6}]
+    (run / "trainer_state_ckpt12.json").write_text(json.dumps({"global_step": 12, "log_history": history}))
+    for step, ok, critical in ((5, 40, 2), (10, 42, 1)):
+        (v2 / f"p3-6fam-ckpt-{step}").mkdir()
+        (v2 / f"p3-6fam-ckpt-{step}/p3_6fam_score.json").write_text(json.dumps(_ablation(ok, critical)))
 
+    binding = v2 / "fresh-binding"
     manifest = work / "fresh.manifest.jsonl"
     records = _build_fresh_manifest(manifest)
-    summary, details = _write_general_locked(v2 / "fresh-binding/general-locked", cand_crit=0, base_crit=1)
+    summary, details = _write_general_locked(binding / "general-locked", cand_crit=0, base_crit=1)
+    # Every general:locked stratum the real summary pairs, with its discordance in the details.
+    strata = ("python", "instruction", "math_knowledge", "tools", "math", "knowledge", "macro")
+    paired = json.loads(summary.read_text())
+    paired["paired"] = [
+        {
+            "stratum": name,
+            "n_items": 192 if name == "macro" else 48,
+            "diff_pp": 1.04,
+            "ci_lo_pp": -1.56,
+            "ci_hi_pp": 3.65,
+        }
+        for name in strata
+    ]
+    summary.write_text(json.dumps(paired))
+    detail = json.loads(details.read_text())
+    detail["paired"] = [{"stratum": name, "wins": 3, "losses": 2, "ties": 43} for name in strata]
+    details.write_text(json.dumps(detail))
     for arm in fa.ARMS:
         _populate_arm(work / "matrix" / arm, records, layout="per_seed", rule_fn=_winning_rule(arm))
     report = fa.analyze_fresh(
@@ -70,8 +130,9 @@ def drive(tmp_path_factory):
         general_summary=summary,
         general_details=details,
     )
-    (v2 / "fresh-binding").mkdir(exist_ok=True)
-    (v2 / "fresh-binding/fresh_analysis.json").write_text(json.dumps(report))
+    (binding / "fresh_analysis.json").write_text(json.dumps(report))
+    timing = {"label": "v2-trained-3seeds-client", "start_epoch": 0, "end_epoch": 1500, "seconds": 1500}
+    (binding / "timings.jsonl").write_text(json.dumps(timing) + "\n")
     return root
 
 
@@ -81,10 +142,8 @@ def test_v2_facts_are_read_from_the_binding_report_lock_and_run(drive):
     assert facts["v2.seeds"] == "3" and facts["v2.primary.items"] == "90" and facts["v2.filtered"] == "no"
     assert (facts["v2.primary.trained"], facts["v2.primary.raw"]) == ("162/270", "27/270")
     assert facts["v2.primary.trained.pct"] == "60.0%" and facts["v2.primary.trained.invalid"] == "0"
-    assert facts["v2.primary.vs_raw"].startswith("+50.00 pp [") and facts["v2.primary.vs_raw.interpretation"] == (
-        "positive"
-    )
-    assert facts["v2.primary.vs_prompted.interpretation"] == "positive"
+    assert facts["v2.primary.vs_raw"].startswith("+50.00 pp [")
+    assert facts["v2.primary.vs_raw.interpretation"] == facts["v2.primary.vs_prompted.interpretation"] == "positive"
     assert facts["v2.seed.trained"] == "54/54/54"
     families = {"corporate-actions", "purged-cross-validation", "timestamp-alignment"}
     assert {key.split(".")[2] for key in facts if key.startswith("v2.family.")} == families
@@ -93,10 +152,44 @@ def test_v2_facts_are_read_from_the_binding_report_lock_and_run(drive):
     assert facts["v2.behaviour.trained.accuracy_given_final"] == "75.0%"
     assert facts["v2.general.d099"] == "pass" and facts["v2.general.n_critical"] == "0"
     assert facts["v2.general.critical"] == "none" and facts["v2.general.macro"].startswith("+1.04 pp")
-    assert (facts["v2.train.beta"], facts["v2.train.lr"], facts["v2.train.groups_per_step"]) == ("0.02", "1e-05", "4")
-    assert (facts["v2.train.steps"], facts["v2.train.max_steps"], facts["v2.train.attn"]) == ("10", "15", "eager")
-    assert facts["v2.lock.gate"] == "GO" and facts["v2.lock.decisions"] == "D-140"
+    # The locked stage is found from the lock: H1b, checkpoint 12, its runtime and trainer_state.
+    assert (facts["v2.train.stage"], facts["v2.train.steps"], facts["v2.train.max_steps"]) == ("h1b", "12", "25")
+    assert (facts["v2.train.beta"], facts["v2.train.lr"], facts["v2.train.groups_per_step"]) == ("0", "1e-05", "4")
+    assert facts["v2.train.n_families"] == "4" and facts["v2.train.rows"] == "320"
+    assert facts["v2.train.release"] == "tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml"
+    assert facts["v2.lock.gate"] == facts["v2.select.verdict"] == "PIVOT" and facts["v2.select.exception"] == "D-141"
+    assert facts["v2.select.trap"] == "46/144" and facts["v2.select.vs_base"].startswith("+10.42 pp")
+    assert facts["v2.select.lfo"] == "28/224" and facts["v2.select.lfo.invalid"] == "40"
+    assert facts["v2.ablation.p3.checkpoints"] == "5, 10"
+    assert (facts["v2.ablation.p3.ckpt5.d099"], facts["v2.ablation.p3.ckpt10.n_critical"]) == ("block", "1")
+    assert facts["v2.timing.v2-trained-3seeds-client"] == "25.0"
     assert render("{{fact:v2.primary.trained}} vs {{fact:v2.primary.raw}}", facts) == "162/270 vs 27/270"
+
+
+def test_v2_manifest_draft_takes_every_measured_value_from_the_facts(drive):
+    facts = gpt_oss_v2_facts(drive)
+    doc = pyyaml.safe_load(submission_draft("ft-gpt-oss", facts))
+    assert doc["title"].endswith("held-out trap gain, retention kept")
+    assert facts["v2.primary.vs_raw"] in doc["description"] and "162/270" in doc["description"]
+    run = doc["run"]
+    assert run["hardware"] == "H200" and run["gpus"] == 1 and run["minutes"] is None
+    assert "--split fresh" in run["command"] and "${FRESH_DATA:?}" in run["command"]
+    result = doc["result"]
+    assert (result["baseline"], result["value"], result["repeats"], result["seed"]) == (10.0, 60.0, 3, 0)
+    assert [p["label"].split(" (")[0] for p in result["points"]] == [
+        "fresh eval-out purged-cross-validation",
+        "fresh eval-out corporate-actions",
+        "fresh eval-out timestamp-alignment",
+        "fresh eval-in, all items, trained families in new worlds",
+    ]
+    assert all(isinstance(p["baseline"], float) and isinstance(p["value"], float) for p in result["points"])
+    finetune = doc["finetune"]
+    assert finetune["recipe"] == "tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml"
+    assert finetune["recipe"] in finetune["command"] and finetune["eval_command"] == run["command"]
+    assert finetune["generated_with"] == [] and finetune["post"] == ""
+    assert finetune["checkpoint"] == pf.V2_CHECKPOINT and doc["trajectories"][-1] == pf.V2_TRAJECTORIES
+    assert doc["final_review"] is False and doc["extra"]["model"] == "openai/gpt-oss-20b"
+    assert "checkpoints 5, 10 were not locked" in doc["notes"] and "PIVOT" in doc["limitations"]
 
 
 def _rewrite(path, change):
@@ -112,15 +205,18 @@ def _rewrite(path, change):
         ("final_split", "not a fresh-split"),
         ("three_arms", "four preregistered arms"),
         ("runtime_beta", "runtime beta differs"),
-        ("recipe_changed", "is not the locked recipe"),
+        ("release_drift", "differs from the run's runtime.yaml"),
         ("other_general", "not the one the analysis judged"),
         ("lr_peak", "peak learning rate"),
+        ("other_checkpoint", "not the locked checkpoint's"),
+        ("gate_changed", "not the gate the lock recorded"),
     ],
 )
 def test_v2_facts_refuse_artifacts_that_do_not_belong_together(drive, tmp_path, tamper, reason):
     copy = tmp_path / "drive"
     shutil.copytree(drive, copy)
     v2 = copy / "v2"
+    runtime = v2 / "h1b/runtime.yaml"
     if tamper == "lock_after_fresh":
         _rewrite(v2 / "candidate-lock-v2.json", lambda d: d.update(created_utc="2999-01-01T00:00:00+00:00"))
     elif tamper == "final_split":
@@ -128,20 +224,62 @@ def test_v2_facts_refuse_artifacts_that_do_not_belong_together(drive, tmp_path, 
     elif tamper == "three_arms":
         _rewrite(v2 / "fresh-binding/fresh_analysis.json", lambda d: d.update(arms=d["arms"][:3]))
     elif tamper == "runtime_beta":
-        runtime = v2 / "v2-p3-6fam/runtime.yaml"
-        runtime.write_text(runtime.read_text().replace("beta: 0.02", "beta: 0.0"))
-    elif tamper == "recipe_changed":
-        edited = tmp_path / "recipe.yaml"
-        edited.write_text(RECIPE.read_text() + "# edited after the lock\n")
-        _rewrite(v2 / "candidate-lock-v2.json", lambda d: d["recipe"].update(yaml=str(edited)))
+        runtime.write_text(runtime.read_text().replace("beta: 0.0", "beta: 0.02"))
+    elif tamper == "release_drift":
+        runtime.write_text(runtime.read_text().replace("episode_timeout: 1800.0", "episode_timeout: 900.0"))
     elif tamper == "other_general":
         _rewrite(
             v2 / "fresh-binding/general-locked/general_summary.json", lambda d: d["caps"].update(breached=["tools"])
         )
+    elif tamper == "lr_peak":
+        _rewrite(v2 / "h1b/trainer_state_ckpt12.json", lambda d: d["log_history"].append({"learning_rate": 2e-5}))
+    elif tamper == "other_checkpoint":
+        _rewrite(v2 / "h1b/trainer_state_ckpt12.json", lambda d: d.update(global_step=18))
     else:
-        _rewrite(v2 / "v2-p3-6fam/trainer_state.json", lambda d: d["log_history"].append({"learning_rate": 2e-5}))
+        gate = tmp_path / "gate.json"
+        gate.write_text(json.dumps({**_gate(), "binding_verdict": "GO"}))
+        _rewrite(v2 / "candidate-lock-v2.json", lambda d: d["gate"].update(path=str(gate)))
     with pytest.raises(AssertionError, match=reason):
         gpt_oss_v2_facts(copy)
+
+
+def test_an_unknown_stage_needs_explicit_run_files(drive, tmp_path):
+    copy = tmp_path / "drive"
+    shutil.copytree(drive, copy)
+    _rewrite(copy / "v2/candidate-lock-v2.json", lambda d: d["candidate"].update(adapter="/outputs/x/final"))
+    with pytest.raises(ValueError, match="no known v2 stage"):
+        gpt_oss_v2_facts(copy)
+    facts = gpt_oss_v2_facts(
+        copy,
+        runtime=copy / "v2/h1b/runtime.yaml",
+        trainer_state=copy / "v2/h1b/trainer_state_ckpt12.json",
+    )
+    assert "v2.train.stage" not in facts and "v2.train.release" not in facts and facts["v2.train.steps"] == "12"
+
+
+def test_the_release_recipe_replays_through_retrain(tmp_path, capsys):
+    """The published recipe passes retrain.py's online checks once its rows and starting checkpoint are staged."""
+    model = tmp_path / "oss-base-bf16"
+    model.mkdir()
+    (model / "config.json").write_text('{"model_type":"gpt_oss"}')
+    (model / "tokenizer_config.json").write_text("{}")
+    (model / "tokenizer.json").write_text("{}")
+    save_file({"a.weight": torch.ones(1, dtype=torch.bfloat16)}, model / "model.safetensors")
+    rows, manifest = tmp_path / "rows.jsonl", tmp_path / "train.manifest.jsonl"
+    rows.write_text('{"item_id":"tq-0","prompt":[{"role":"user","content":"Compute it"}]}\n')
+    manifest.write_text('{"item_id":"tq-0","family":"no-edge"}\n')
+    yaml = YAML(typ="safe")
+    recipe = yaml.load(RELEASE)
+    recipe.update(model_name_or_path=str(model), dataset=str(rows))
+    recipe["environment_kwargs"]["manifest"] = str(manifest)
+    staged = tmp_path / "recipe.yaml"
+    yaml.dump(recipe, staged)
+    out = tmp_path / "rerun"
+    args = ["--track", "ft-gpt-oss", "--recipe", str(staged), "--out", str(out), "--hub-cache", str(tmp_path / "hub")]
+    assert retrain.main(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert "scripts/training/grpo/environmental.py" in plan["argv"] and plan["sandbox_backend"] == "modal"
+    assert not out.exists()
 
 
 def test_an_incomplete_contrast_prints_no_effect():
@@ -158,3 +296,25 @@ def test_an_incomplete_contrast_prints_no_effect():
         "v2.x.interpretation": "incomplete",
         "v2.x.wl": "3 wins, 1 losses",
     }
+
+
+def test_v2_templates_name_only_facts_the_build_produces(drive):
+    """Every v2 placeholder resolves: v2 keys from gpt_oss_v2_facts, v1 keys only where a v1 template already uses them."""
+    facts = gpt_oss_v2_facts(drive)
+    placeholder = pf._PLACEHOLDER
+    v1 = {
+        m[2].strip()
+        for path in (ROOT / "competition/templates").glob("*.md")
+        for m in placeholder.finditer(path.read_text())
+    }
+    assert set(pf.V2_OUTPUTS.values()) <= set(pf.OUTPUTS.values()), "a v2 page has no v1 counterpart to replace"
+    for source in pf.V2_OUTPUTS:
+        text = (ROOT / source).read_text(encoding="utf-8")
+        keys = {m[2].strip() for m in placeholder.finditer(text) if m[1] == "fact"}
+        assert any(key.startswith("v2.") for key in keys), f"{source} renders no v2 fact"
+        unknown = {key for key in keys if key.startswith("v2.")} - facts.keys()
+        assert not unknown, f"{source} names v2 facts the build does not produce: {sorted(unknown)}"
+        foreign = {key for key in keys if not key.startswith("v2.")} - v1
+        assert not foreign, f"{source} names facts no v1 template uses: {sorted(foreign)}"
+        stub = {key: "x" for key in keys if not key.startswith("v2.")}
+        assert "{{fact:" not in render(text, facts | stub)
