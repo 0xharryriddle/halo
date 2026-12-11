@@ -127,6 +127,18 @@ def test_docker_mounts_local_model_read_only(tmp_path):
     ]
 
 
+def test_docker_mounts_hf_cache_root_for_a_snapshot(tmp_path):
+    hub = tmp_path / "hub"
+    snapshot = hub / "models--org--name" / "snapshots" / "rev"
+    (snapshot.parent.parent / "blobs").mkdir(parents=True)
+    snapshot.mkdir(parents=True)
+    plan = score_model.build_server("docker", str(snapshot), "qwen", 9001, tmp_path, tmp_path / "hf")
+    assert plan.env["VLLM_MODEL"] == "/tread-model/models--org--name/snapshots/rev"
+    assert plan.override["services"]["vllm-server"]["volumes"] == [
+        {"type": "bind", "source": str(hub), "target": "/tread-model", "read_only": True}
+    ]
+
+
 def test_run_output_cannot_be_inside_checkout(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()

@@ -167,6 +167,20 @@ def resolve_engine(requested: str, env: dict[str, str], family: str = "qwen") ->
     raise RuntimeError(ENGINE_ERROR)
 
 
+def model_mount(model: str) -> tuple[Path, str]:
+    """Map a local model directory to its bind source and in-container path.
+
+    A Hugging Face cache snapshot holds symlinks into ../../blobs. Mounting only
+    the snapshot leaves those links dangling, so a cache snapshot mounts its
+    cache root and the server points at the snapshot inside it.
+    """
+    path = Path(model).absolute()
+    if path.parent.name == "snapshots" and (path.parent.parent / "blobs").is_dir():
+        root = path.parent.parent.parent
+        return root, f"/tread-model/{path.relative_to(root).as_posix()}"
+    return path, "/tread-model"
+
+
 def build_server(
     engine: str, model: str, family: str, port: int, output: Path, cache: Path, *, offline: bool = False
 ) -> ServerPlan:
@@ -191,10 +205,11 @@ def build_server(
         str(output / "compose.json"),
     ]
     local = Path(model).is_absolute()
+    mount_source, container_model = model_mount(model) if local else (None, model)
     parser = argv[argv.index("--tool-call-parser") + 1]
     env = {
         "VLLM_IMAGE": VLLM_IMAGE,
-        "VLLM_MODEL": "/tread-model" if local else model,
+        "VLLM_MODEL": container_model,
         "VLLM_TOOL_PARSER": parser,
         "VLLM_PORT": str(port),
         "VLLM_CUDA_DEVICES": "0",
@@ -226,7 +241,12 @@ def build_server(
         volumes.append({"type": "bind", "source": source, "target": str(HARMONY_TOOL_PLUGIN), "read_only": True})
     if local:
         volumes.append(
-            {"type": "bind", "source": model.replace("$", "$$"), "target": "/tread-model", "read_only": True}
+            {
+                "type": "bind",
+                "source": str(mount_source).replace("$", "$$"),
+                "target": "/tread-model",
+                "read_only": True,
+            }
         )
     if volumes:
         service["volumes"] = volumes

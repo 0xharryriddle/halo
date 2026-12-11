@@ -36,6 +36,8 @@ Scoring on the submitted checkout:
 bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
 ```
 
+The scorer accepts either a self-contained model directory or a Hugging Face cache snapshot; for a cache snapshot it mounts the cache root, so the snapshot's `../../blobs` links resolve inside the container.
+
 ## What it builds on
 
 Halo, `OpenAssistant/oasst1` (Apache-2.0), hosted `openai/gpt-oss-120b` teacher outputs via Nebius Token Factory (Nebius terms).
