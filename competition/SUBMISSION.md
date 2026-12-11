@@ -36,7 +36,7 @@ Scoring on the submitted checkout:
 bash scripts/tread/score_model.sh --track ft-gpt-oss --model "${MODEL:?}" --eval-data "${FINAL_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
 ```
 
-The scorer accepts either a self-contained model directory or a Hugging Face cache snapshot; for a cache snapshot it mounts the cache root, so the snapshot's `../../blobs` links resolve inside the container.
+The scorer accepts either a self-contained model directory or a Hugging Face cache snapshot; for a cache snapshot it mounts the selected `models--…` directory, so the snapshot's `../../blobs` links resolve without exposing other cached models.
 
 ## What it builds on
 

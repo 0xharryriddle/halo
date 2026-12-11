@@ -175,9 +175,9 @@ def model_mount(model: str) -> tuple[Path, str]:
     cache root and the server points at the snapshot inside it.
     """
     path = Path(model).absolute()
-    if path.parent.name == "snapshots" and (path.parent.parent / "blobs").is_dir():
-        root = path.parent.parent.parent
-        return root, f"/tread-model/{path.relative_to(root).as_posix()}"
+    repo = path.parent.parent
+    if path.parent.name == "snapshots" and repo.name.startswith("models--") and (repo / "blobs").is_dir():
+        return repo, f"/tread-model/snapshots/{path.name}"
     return path, "/tread-model"
 
 

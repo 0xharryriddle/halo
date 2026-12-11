@@ -133,9 +133,20 @@ def test_docker_mounts_hf_cache_root_for_a_snapshot(tmp_path):
     (snapshot.parent.parent / "blobs").mkdir(parents=True)
     snapshot.mkdir(parents=True)
     plan = score_model.build_server("docker", str(snapshot), "qwen", 9001, tmp_path, tmp_path / "hf")
-    assert plan.env["VLLM_MODEL"] == "/tread-model/models--org--name/snapshots/rev"
+    assert plan.env["VLLM_MODEL"] == "/tread-model/snapshots/rev"
     assert plan.override["services"]["vllm-server"]["volumes"] == [
-        {"type": "bind", "source": str(hub), "target": "/tread-model", "read_only": True}
+        {"type": "bind", "source": str(hub / "models--org--name"), "target": "/tread-model", "read_only": True}
+    ]
+
+
+def test_non_hf_snapshot_directory_is_mounted_itself(tmp_path):
+    snapshot = tmp_path / "snapshots" / "rev"
+    (tmp_path / "blobs").mkdir()
+    snapshot.mkdir(parents=True)
+    plan = score_model.build_server("docker", str(snapshot), "qwen", 9001, tmp_path, tmp_path / "hf")
+    assert plan.env["VLLM_MODEL"] == "/tread-model"
+    assert plan.override["services"]["vllm-server"]["volumes"] == [
+        {"type": "bind", "source": str(snapshot), "target": "/tread-model", "read_only": True}
     ]
 
 
