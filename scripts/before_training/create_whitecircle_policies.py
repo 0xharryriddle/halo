@@ -50,10 +50,12 @@ def _rules(spec: dict) -> list[Rule]:
     ]
 
 
-def _selectors() -> list:
-    """Every policy reads the text of messages, whole or streamed, from any role; no tool call is selected."""
+def _selectors(spec: dict) -> list:
+    """A policy reads the text of messages, whole or streamed, from any role, unless its spec lists ``event_selectors``
+    (``type`` and ``field`` pairs, such as a tool call's ``arguments``) for the events it reads."""
     selector_cls = require_whitecircle().EventSelector
-    return [selector_cls(type="message", field=field) for field in ("content", "delta")]
+    chosen = spec.get("event_selectors") or [{"type": "message", "field": field} for field in ("content", "delta")]
+    return [selector_cls(**selector) for selector in chosen]
 
 
 def _scope(selectors: Sequence, roles: Sequence) -> tuple[list[tuple], list[str]]:
@@ -64,7 +66,7 @@ def _matches(policy: Policy, spec: dict) -> bool:
     """The deployed policy reads the file's rules, from the file's selectors and roles."""
     return _rule_texts(policy.rules) == _rule_texts(_rules(spec)) and _scope(
         policy.event_selector_list, policy.role_list
-    ) == _scope(_selectors(), [])
+    ) == _scope(_selectors(spec), [])
 
 
 def _rule_texts(rules: Sequence[Rule]) -> list[tuple[str, str]]:
@@ -149,7 +151,7 @@ def sync(
             created = client.policies.create(
                 name=spec["name"],
                 rules=_rules(spec),
-                event_selector_list=_selectors(),
+                event_selector_list=_selectors(spec),
                 role_list=[],
                 mode="prod",
             )

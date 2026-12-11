@@ -58,7 +58,8 @@ def test_matrix_uses_same_items_and_seeds_with_a_prompt_on_one_arm(tmp_path):
     assert len(plan["servers"]) == 3
     for server in plan["servers"]:
         assert server["argv"][:2] == ["vllm", "serve"]
-        assert [json.loads(run["env"]["HALO_EVAL_EXTRA_BODY"])["seed"] for run in server["runs"]] == [0, 1, 2]
+        assert [eval_matrix.option(run["argv"], "--seed") for run in server["runs"]] == ["0", "1", "2"]
+        assert not any("seed" in json.loads(run["env"]["HALO_EVAL_EXTRA_BODY"]) for run in server["runs"])
         for run in server["runs"]:
             argv = run["argv"]
             assert argv[0] == sys.executable
@@ -253,7 +254,7 @@ def test_modal_general_retention_serves_one_named_arm_over_the_dev_panel_only(tm
         "10",
     )
     assert [float(option(f"--{k}")) for k in ("temperature", "top_p", "max_tokens")] == [0, 1, 8192]
-    assert json.loads(env["HALO_EVAL_EXTRA_BODY"]) == {"seed": 1729}
+    assert json.loads(env["HALO_EVAL_EXTRA_BODY"]) == {} and option("--seed") == "1729"
     assert not any("locked" in arg for arg in argv)
     arm = json.loads((output / "arm.json").read_text())
     assert arm["schema"] == modal_app.GENERAL_ARM_SCHEMA != modal_app.ARM_SCHEMA
@@ -1333,7 +1334,7 @@ def test_modal_rollout_serves_the_checkpoint_under_its_own_name_and_reads_train_
     for seed, (argv, env) in enumerate(commands):
         option = lambda name: argv[argv.index(name) + 1]  # noqa: E731
         assert (option("--split"), option("--model"), option("--num_samples")) == ("train", str(export), "1")
-        assert json.loads(env["HALO_EVAL_EXTRA_BODY"])["seed"] == seed
+        assert option("--seed") == str(seed) and "seed" not in json.loads(env["HALO_EVAL_EXTRA_BODY"])
         assert "--keep_reasoning" in argv and "--prompt" not in argv
         assert option("--save_trajectories").endswith(f"seed-{seed}.jsonl")
         contract = yaml.safe_load((output / "eval-contract.yaml").read_text())
@@ -1386,3 +1387,72 @@ def test_direct_modal_launch_is_also_guarded(offline_launcher):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+@pytest.mark.parametrize(
+    "gpu,attn,image,flavors,resource,compute",
+    [
+        ("h200", "eager", "halo:hopper-1.3.0", ["h200", "h200"], "H200", "0.30"),
+        (
+            "rtx-pro-6000",
+            "flash_attention_4",
+            "halo:blackwell-1.3.0",
+            ["rtx-pro-6000", "rtx-pro-6000"],
+            "RTX PRO 6000",
+            "0.30",
+        ),
+    ],
+)
+def test_hf_gpt_oss_runs_one_trainer_and_one_server_on_the_chosen_gpu(
+    gpu, attn, image, flavors, resource, compute, offline_launcher, monkeypatch, capsys
+):
+    """The v2 topology: one trainer GPU beside one vLLM server, priced per GPU type, the attention kernel patched into
+    the runtime config the trainer reads."""
+    payload = _pricing("hf-online-grpo")
+    payload["rates"][0]["resource"] = resource
+    price = offline_launcher.with_name("pricing.json")
+    price.write_text(json.dumps(payload))
+    submitted = []
+    monkeypatch.setattr(hf.subprocess, "run", lambda argv, **kwargs: submitted.append(argv))
+    monkeypatch.setattr(hf, "os", SimpleNamespace(environ=dict.fromkeys((hf.GIT_SECRET, *hf.SANDBOX_SECRETS), "x")))
+    args = [*_hf_args(offline_launcher, "gpt-oss"), "--gpu", gpu, "--attn-implementation", attn]
+    _run_launcher(
+        monkeypatch,
+        hf,
+        args,
+        "--trainer-gpus",
+        "1",
+        "--servers",
+        "1",
+        "--execute",
+        "--max-usd",
+        "0.35",
+        "--pricing",
+        str(price),
+    )
+    receipt = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert sum(map(Decimal, receipt["allocations_usd"].values())) == Decimal(compute)
+    assert [eval_matrix.option(argv, "--flavor") for argv in submitted] == flavors
+    trainer = submitted[-1]
+    assert image in trainer[trainer.index("--") - 1]
+    patch = json.loads(next(arg.split("=", 1)[1] for arg in trainer if arg.startswith("TREAD_RL_PATCH=")))
+    assert patch == {"attn_implementation": attn}
+
+
+def test_hf_refuses_fa4_for_gpt_oss_on_hopper_unless_overridden(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "environment_type": "tread_quant",
+                "environment_kwargs": {"sandbox_backend": "modal"},
+                "model_name_or_path": "/outputs/oss-base-bf16",
+                "attn_implementation": "flash_attention_4",
+            }
+        )
+    )
+    kwargs = {"root": tmp_path, "family": "gpt-oss", "origin": ORIGIN, "commit": PIN, "group": "g", "bucket": "org/b"}
+    with pytest.raises(ValueError, match="has no FlashAttention-4"):
+        hf.build_jobs(config, **kwargs)
+    jobs = hf.build_jobs(config, attn_implementation="eager", trainer_gpus=1, servers=1, **kwargs)
+    assert [job["alias"] for job in jobs] == ["vllm-1", "trainer"]

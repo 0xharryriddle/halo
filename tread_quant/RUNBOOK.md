@@ -279,6 +279,22 @@ For the first real online run, keep `logging_steps=1` and `logging_nan_inf_filte
 python -m tread_quant.gates rollout --track "$TRACK" --state "$EARLY_CHECKPOINT/trainer_state.json" --run-log "$ONLINE_RUN/log/run.log" --review "$ONLINE_REVIEW" --out "$ROLLOUT_DECISION"
 ```
 
+### White Circle view:full ablation (W1/W2)
+
+A separate set of three `view: full` policies ([policies](whitecircle/full/policies.json), a 28-row dev panel kept outside the repository and passed as `TREAD_WC_FULL_PANEL` (its sha256 is pinned in the preregistration), [preregistered limits](configs/whitecircle-full-preregistration.yaml)) replaces nothing above: the four `view: final` policies stay retired (D-091). The control runs offline without a key; one live calibration pass is 332 events. It is training-only reward shaping; judged evaluation never calls White Circle. Every metered command needs owner approval, a `--max-usd` cap and a new `--out`.
+
+```bash
+python -m tread_quant.whitecircle_full score --dry-run --out "$WC_FULL_CONTROL"
+python scripts/before_training/create_whitecircle_policies.py --environment-id "$WHITECIRCLE_ENVIRONMENT_ID" --region "$WHITECIRCLE_REGION" --policies tread_quant/whitecircle/full/policies.json --dry-run
+python scripts/before_training/create_whitecircle_policies.py --environment-id "$WHITECIRCLE_ENVIRONMENT_ID" --region "$WHITECIRCLE_REGION" --policies tread_quant/whitecircle/full/policies.json
+python -m tread_quant.whitecircle_full score --live --max-usd 2 --out "$WC_FULL_RECEIPT"
+python -m tread_quant.whitecircle_full audit --trajectories "$DEV_BASE_TRAJECTORY" --label base --receipt "$WC_FULL_RECEIPT" --limit 48 --max-usd 4 --out "$WC_FULL_AUDIT_BASE"
+python -m tread_quant.whitecircle_full audit --trajectories "$DEV_V3B_TRAJECTORY" --label v3b --receipt "$WC_FULL_RECEIPT" --limit 48 --max-usd 4 --out "$WC_FULL_AUDIT_V3B"
+python -m tread_quant.whitecircle_full estimate --trajectories "$TRAIN_PROBE_TRAJECTORY" --episodes-per-step 32 --steps 25 --step-seconds 138 --actors 8
+```
+
+W2 ([config](configs/grpo-online-gpt-oss-20b-v2-h1-wcfull.yaml)) launches only after a passing W1 receipt, a projected rollout slowdown of at most 25%, and the owner's approval; replace the policy names with the receipt's service IDs first. The term keeps White Circle scores out of the degenerate-group test (`degenerate_groups_exclude_external_terms: true`), so an all-fail oracle group is never trained on the shaping score alone.
+
 ## 4. Offline GRPO diagnostics and verifier-filtered SFT refresh
 
 For a separate offline comparison, use structured train trajectories from the exact frozen SFT producer. A pilot capture with the same producer and sampling contract can be reused. A rollout crossing a weight push or naming a later revision is not a sample from that checkpoint. If collection is needed, use the [train-only pilot's local serving contract](#train-only-headroom-pilot), the track's `$TRAIN_URL`, exact `$TRAIN_SERVED_MODEL` and scratch `$TRACK_ONLINE_YAML`. Replace Modal tools and grading with local bubblewrap as below, retain reasoning and write a fresh `$TRAIN_TRAJECTORY`. Stop on a failed sandbox canary, no samples or a missing manifest. This comparison does not replace the headroom decision.
@@ -451,13 +467,14 @@ python -m scripts.tread.weight_space_merge select --run "$BLENDS/run.json" --scr
 
 **Open final.** Keep scored `final` and `fresh` sealed until the recipe, exact selected export, scorer, serving contract, dev retention and any blend are frozen for every track that will use them. Record `$OSS_SELECTED_EXPORT` or `$QWEN_SELECTED_EXPORT` for each qualified track; use those unchanged for final, one-model scoring and release. Do not use either split to select a checkpoint, alpha or token budget.
 
-Generate final once into an empty `$FINAL_DATA` using the [locked composition](configs/final-split.yaml). Retain `final.summary.json` and `final.admission.jsonl` with the attempts, drops and both variants. A missed target at the cap stops generation; never shift the start or raise the cap. After freeze, the auditor chooses a new private `$FRESH_SALT`; the separate empty `$FRESH_DATA` rehearsal admits one pair per family. Never publish the salt. Run the overlap check for each selected training corpus with its actual `$RESEARCH_ROWS`, `$TRACK_REPLAY_JSONL` and `EXTRA_TRAIN_ROWS` (a Bash array of every additional train manifest and offline/refresh row file used). Stop on overlap; a pre-fit check could not cover these sealed bundles.
+Generate final once into an empty `$FINAL_DATA` using the [locked composition](configs/final-split.yaml). Retain `final.summary.json` and `final.admission.jsonl` with the attempts, drops and both variants. A missed target at the cap stops generation; never shift the start or raise the cap. After freeze, the auditor chooses a new private `$FRESH_SALT`; the separate empty `$FRESH_DATA` split uses the locked composition (30 pairs in each of the three eval-out families, 9 in each of the seven eval-in families = 306 items); a one-pair run is a pipeline smoke only and is never scored. Never publish the salt. Run the overlap check for each selected training corpus with its actual `$RESEARCH_ROWS`, `$TRACK_REPLAY_JSONL` and `EXTRA_TRAIN_ROWS` (a Bash array of every additional train manifest and offline/refresh row file used). Stop on overlap; a pre-fit check could not cover these sealed bundles.
 
 The fresh generation, admission and overlap checks below do not score a model. Only the [one-model scorer](../scripts/tread/score_model.py) takes `--split fresh`; the matrix and preregistered primary analysis do not. Keep the auditor's bundle separate. Never rename final data or report an admission receipt as a fresh score.
 
 ```bash
 python -m tread_quant.generate --split final --plan tread_quant/configs/final-split.yaml --out "$FINAL_DATA" --admit --jobs 8 --backend bwrap
-python -m tread_quant.generate --split fresh --pairs 1 --salt "${FRESH_SALT:?}" --out "$FRESH_DATA" --admit --jobs 8 --backend bwrap
+python -m tread_quant.generate --split fresh --plan tread_quant/configs/final-split.yaml --salt "${FRESH_SALT:?}" --out "$FRESH_DATA" --admit --jobs 8 --backend bwrap
+# The binding bundle must hold 306 admitted items and 153 pairs; any other count is a smoke run and is not scored.
 python -m tread_quant.decontam check --train data/tread_quant/train.manifest.jsonl "$RESEARCH_ROWS" "$TRACK_REPLAY_JSONL" ${EXTRA_TRAIN_ROWS[@]+"${EXTRA_TRAIN_ROWS[@]}"} --eval "${ADMITTED_DEV_PANELS[@]}" "$FINAL_DATA" "$FRESH_DATA" general:dev general:locked --report "$HALO_SCRATCH/$TRACK-decontam-final.json"
 python -m scripts.tread.eval_matrix --family gpt-oss --base-model "$OSS_BASE" --trained-model "$OSS_SELECTED_EXPORT" --dataset "$FINAL_DATA/final.jsonl" --manifest "$FINAL_DATA/final.manifest.jsonl" --prompt "$METHODOLOGY" --split final --output "$HALO_SCRATCH/oss-final-matrix" --tp 1 --execute
 python -m scripts.tread.eval_matrix --family qwen --base-model "$QWEN_BASE" --trained-model "$QWEN_SELECTED_EXPORT" --dataset "$FINAL_DATA/final.jsonl" --manifest "$FINAL_DATA/final.manifest.jsonl" --prompt "$METHODOLOGY" --split final --output "$HALO_SCRATCH/qwen-final-matrix" --tp 1 --execute

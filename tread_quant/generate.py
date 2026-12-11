@@ -20,7 +20,7 @@ from typing import Any
 from ruamel.yaml import YAML, YAMLError
 
 from tread_quant.families import FAMILIES, get_family
-from tread_quant.items import CLEAN_TWIN, CONTRACT_VERSION, DEV, FINAL, SPLITS, TRAP, Item
+from tread_quant.items import CLEAN_TWIN, CONTRACT_VERSION, DEV, FINAL, FRESH, SPLITS, TRAP, Item
 from tread_quant.sandbox import build_executor
 from tread_quant.selfcheck import admit
 from tread_quant.store import allowed, build_item, read_jsonl, write_jsonl
@@ -144,25 +144,32 @@ def generate(
         raise ValueError("--panel requires --split dev --plan")
     composition = None
     extra = 0
+    if split == FRESH and not salt:
+        raise ValueError("--split fresh requires --salt; it is the only input that keeps the split unseen")
     if plan is not None:
         if (
-            split not in (DEV, FINAL)
+            split not in (DEV, FINAL, FRESH)
             or not run_admission
             or pairs is not None
             or families is not None
-            or salt
+            or (split != FRESH and salt)
             or (start is not None and start < 0)
         ):
-            required_split = FINAL if split == FINAL else "dev or final"
+            required_split = {FINAL: FINAL, FRESH: FRESH}.get(split, "dev, final or fresh")
             raise ValueError(
                 f"--plan requires --split {required_split} --admit and a nonnegative --start; "
-                "no pairs, family or salt override"
+                "no pairs or family override; the salt is required for fresh and refused for dev and final"
             )
-        if split == FINAL:
+        if split in (FINAL, FRESH):
             final = load_final_split(plan)
             targets = final.eval_in | final.eval_out
             extra = final.max_extra_worlds_per_family
-            composition = {"eval-in": final.eval_in, "eval-out": final.eval_out, "max_extra_worlds_per_family": extra}
+            composition = {
+                "split": split,
+                "eval-in": final.eval_in,
+                "eval-out": final.eval_out,
+                "max_extra_worlds_per_family": extra,
+            }
         else:
             if panel is None:
                 raise ValueError("--split dev --plan requires --panel")

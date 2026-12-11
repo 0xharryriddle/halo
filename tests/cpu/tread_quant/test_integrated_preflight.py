@@ -86,6 +86,12 @@ if cases and "/" in model and not Path(model).is_dir():
     (snapshot / "config.json").write_text("{}")
     (snapshot / "tokenizer_config.json").write_text(json.dumps({"chat_template": "fixture-native"}))
 
+# Each request carries a seed derived from the run seed, row, sample and request (Halo #335,
+# eval_runner.resolve_request_seed); recover the run seed. The fixture runs without the repository on its path.
+import hashlib
+derive = lambda *key: int.from_bytes(hashlib.sha256(":".join(map(str, key)).encode()).digest()[:4], "big") >> 1
+RUN_SEED = {derive(run, row, 0, n): run for run in (0, 1, 2, 17) for row in range(64) for n in range(16)}
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, value, status=200):
         raw = json.dumps(value).encode()
@@ -125,7 +131,7 @@ class Handler(BaseHTTPRequestHandler):
             system, user = messages[:2]
             case = cases[user["content"]]
             prompted = system["content"].endswith(cases["method"])
-            seed = body["seed"]
+            seed = RUN_SEED[body["seed"]]
             arm = "trained" if model == "fixture/trained" else "prompted-base" if prompted else "raw-base"
             succeeds = (arm == "trained" and (case["world"] == 0 or seed != 2)) or (
                 arm == "prompted-base" and case["variant"] == "trap" and seed == 0

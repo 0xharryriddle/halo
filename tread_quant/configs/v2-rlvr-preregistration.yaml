@@ -1,0 +1,87 @@
+# v2 RLVR preregistration (DRAFT, written 2026-12-09 before any v2 probe, fit or score exists).
+# v1 (oss-sft-v3b-export) stays the reported baseline/ablation on final (D-103); final is never rescored,
+# reselected or used to choose a v2 recipe, family or checkpoint. Retrospective diagnosis of v1 is allowed.
+version: 1
+status: binding  # owner approved Phase 2 (Approval Card #2, 2026-12-09; stage-8 report §7); amendments below
+evaluation_contract:
+  # Unchanged from v1 (budget-preregistration.yaml): same turns, tool calls and token budgets for every arm.
+  max_turns: 8
+  max_tool_calls_per_turn: 1
+  rollout_max_tokens: 2560
+  rollout_max_episode_tokens: 9216
+  reasoning_effort: medium
+  seeding: per-request  # --seed derives one seed per row, sample and request (Halo #335 port); no seed in HALO_EVAL_EXTRA_BODY
+probes:
+  headroom:  # Probe 1B, before any v2 training
+    model: pinned T65 BF16 conversion of openai/gpt-oss-20b@6cee5e81ee83917806bbde320786a8fb61efebee
+    train_items: 32 rows sampled with seed 20261209 from the five RL training families (train split)
+    lfo_items: the 28 trap items of the v5 LFO panels (warm-start + exploration, signal-timing and point-in-time-fundamentals)
+    samples: 8
+    gate_1b:
+      h1_primary: pass@8 >= 0.40 on the train items and mixed share >= 0.50
+      shootout: 0.20 <= pass@8 < 0.40 (run H1 and H2)
+      investigate_or_pivot: pass@8 < 0.15 on train and LFO after harness bugs are ruled out
+recipe_selection:
+  # Dev only: dev panels, LFO holdout families and general:dev. No final, no fresh.
+  rl_training_families: [holdout-selection, missing-required-data, no-edge, return-algebra, survivorship]
+  lfo_holdout_families: [signal-timing, point-in-time-fundamentals]  # never trained on during selection
+  arms: [raw-base, base-bf16, prompted-base, h1-grpo, h2-sft-grpo]
+  h1: online environmental GRPO from the BF16 base, binary oracle reward, tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1.yaml
+  h2: light SFT (<= 1 epoch, lr <= 1e-5, no v1 template scripts, >= 50% multi-turn tool and abstention replay) then the H1 recipe
+  h2_entry_gate: general:dev PASS and inspect-before-write >= the base's rate before any RL on the H2 fit
+  go_rule: >-
+    The better of H1/H2 beats the stronger of raw-base and prompted-base by >= 10 pp on dev-warm-start trap
+    research_correct (paired 95% lower bound above 0), improves the LFO holdout traps at the point estimate,
+    and passes general:dev (<= 5 pp per stratum, <= 3 pp macro, no candidate critical or protocol failure).
+  pivot_rule: if no arm meets go_rule by 2026-12-10 22:00 CET, gpt-oss stops and the remaining HF credit moves to ft-hf.
+  checkpoint_selection: dev-warm-start and LFO only; the selected checkpoint is written to candidate-lock-v2.json before fresh opens
+behaviour_metrics:  # reported, not selection criteria
+  - inspect_before_write  # a data-touching call (list_files, read_file, or bash/python naming data) before the first write_file or run_solution
+  - reads_per_episode
+  - turn_cap_share
+  - output_budget_share
+  - accuracy_given_final_answer
+  - witnessed_leaks
+binding_evaluation:
+  split: fresh
+  salt: chosen privately by the owner; never printed, committed or shown to agents
+  composition: tread_quant/configs/final-split.yaml targets
+  arms: [raw-base, base-bf16, prompted-base, v2-trained]
+  seeds: [0, 1, 2]
+  primary: eval-out trap research_correct, v2-trained against raw-base and prompted-base, item weighted,
+    interval and fallback rules of primary-preregistration.yaml
+  report_separately: [fresh-world generalisation (eval-in families), unseen-family transfer (eval-out families)]
+  retention: general:locked, all 192 items; PASS = <= 3 pp macro drop, <= 5 pp per stratum, no candidate critical or protocol failure
+  decontamination: every v2 SFT row and every RL prompt and rollout row against fresh (world, lineage and text) before any fresh arm is scored; stop on any overlap
+  reselection: none; a failing candidate is reported as failing
+amendments:
+  - date: 2026-12-09
+    when: after Probe 1B, before any H1 step metric or checkpoint score was read (H1 launched 14:08 UTC)
+    approved_by: owner, Approval Card #2
+    changes:
+      rl_training_families: >-
+        H1 drops missing-required-data (train pass@8 0.00 on 7 items x 8 samples: no gradient). The decision used
+        train items only.
+      h1_schedule: 25 steps, warmup_steps 3, checkpoints every 8 steps
+    governing_rule: >-
+      recipe_selection.go_rule above is unchanged and decides GO. Card #2 also stated "best checkpoint >= 5 pp over
+      base on dev or LFO and general:dev within 3 pp". That threshold is weaker than go_rule; it is recorded as an
+      exploratory continue signal and never as GO. If the two disagree, go_rule governs, and the report states both.
+  - date: 2026-12-11
+    when: after Qwen3-14B ft-hf pivot probe failed headroom (2/32 thinking ON, 1/256 thinking OFF) and before any Phase 3 job launches
+    approved_by: owner, D-140 (2026-12-11)
+    changes:
+      track_focus: >-
+        100% focus remains on ft-gpt-oss after ft-hf pivot proved non-viable; Modal stop cap tracks actual grant
+        credits (<= $228 of $230 grant) rather than gross metered cost including free_storage.
+      phase3_recipe: >-
+        Continue online environmental GRPO from qualified H1b merged-12 (+10.42 pp dev-warm trap, +3.12 pp general:dev,
+        0 candidate criticals) on the 6-family clean curriculum p3-6fam-clean.jsonl (323 unique items adding legal
+        train families point-in-time-fundamentals and signal-timing; 0 decontam findings against dev:192 + final:306
+        + general:dev + general:locked), with beta: 0.02, max_length_cutoff_recoveries: 2, lr: 1e-5, 15 steps,
+        save_steps: 5 (grpo-online-gpt-oss-20b-v2-p3-6fam.yaml).
+      checkpoint_selection: >-
+        Because point-in-time-fundamentals and signal-timing enter Phase 3 training, LFO-28 becomes in-family.
+        Checkpoint lock requires general:dev D-099 PASS (0 candidate criticals, tools >= -5 pp, macro >= -3 pp)
+        and highest dev-warm trap score. Binding unseen-family transfer remains untouched on unopened fresh eval-out
+        traps (purged-cross-validation, corporate-actions, timestamp-alignment) plus general:locked (192 items).

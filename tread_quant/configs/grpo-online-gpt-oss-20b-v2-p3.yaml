@@ -1,0 +1,102 @@
+# v2 Phase 3: continue H1b from its selected checkpoint (dev-warm-start/LFO-28/general:dev only, D-103).
+# The selected H1b adapter is folded into the BF16 base (scripts/after_training/merge_peft_adapters.py, uploaded with
+# `hf buckets sync`, never cp through the bucket mount: C-124) and a fresh LoRA trains on top of that fold. Resuming
+# the H1b trainer state instead would replay its 25-step cosine schedule, which had decayed to 2e-7.
+# Changes from H1b: model, constant learning rate after a 2-step warmup, save_steps 8 with save_total_limit 2 (bucket
+# quota, C-124), output_dir. Everything else, the 0/1 reward and the eval contract (8 turns, 2560/9216) are unchanged.
+# dataset is the H1b-evidence curriculum: its 61 items with a mixed group (0 of 8 < solved < 8 of 8) first, then the
+# 228 items H1b never drew; the 31 items H1b drew that were always solved or never solved carry no advantage and are
+# dropped. Built from v2-h1b/trajectories + completions by the exact-transcript join (h1b/curriculum-receipt.json).
+# Manifest and rows cover the same 289 items, so the decontamination receipt for Phase 4 matches what trains.
+# Launch: as grpo-online-gpt-oss-20b-v2-h1b.yaml, with this config and --max-steps from the approval card.
+
+model_name_or_path: /outputs/v2-h1b/merged-12  # the qualified checkpoint: 0 candidate criticals (ckpt-24 blocks, D-124)
+attn_implementation: eager  # sink-carrying on Hopper; the launcher can switch it to flex_attention
+reset_sinks: false
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+expert_parallel_size: 1
+fsdp_reshard_after_forward: false
+moe_balancing: none
+fp32_grad_reduce: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_up_proj, down_proj]
+merge_expert_lora_on_save: false
+
+environment_type: tread_quant
+max_turns: 8
+context_fields: [item_id]
+dataset: data/tread_quant/p3-curriculum-clean.jsonl
+eval_strategy: "no"
+environment_kwargs:
+  manifest: data/tread_quant/p3.manifest-clean.jsonl  # 285 items: 4 rows removed for exact collisions with the dev-warm panel (C-132, D-126); decontam against dev-warm, LFO-28 and general:dev/locked reports 0 findings
+  sandbox_backend: modal
+  grader_backend: sandbox  # fresh Modal session for each oracle replay, not the agent's session
+  sandbox_options:
+    cpu: 1.0  # initial value, unmeasured
+    memory_mb: 2048  # initial value, unmeasured
+  reasoning_effort: medium
+  carry_reasoning: current_turn
+  # max_length_cutoff_recoveries stays unset: None already means "every unproductive turn in the 8-turn budget", and
+  # H1b measured 0.28-0.78 of episodes hitting the length cut. A cap of 2 would end those sooner (cheaper, less wasted
+  # gradient) but also abandon the third retry unmeasured; the maxrl variant carries it for a pilot, not this run.
+
+rewards:
+  - source: environment
+
+rollout_backend: vllm
+rollout_server_configs:
+  - {url: "http://localhost:8000", group_port: 51216}
+  - {url: "http://localhost:8001", group_port: 51217}
+rollout_actor_budget: 8  # initial value, unmeasured
+rollout_connection_timeout: 180.0
+request_timeout: 600.0  # initial value, unmeasured
+max_retries: 1
+episode_timeout: 1800.0  # initial value, unmeasured
+rollout_stop_tokens: ["<|call|>"]
+rollout_max_tokens: 2560
+rollout_max_episode_tokens: 9216
+max_train_row_tokens: 16384  # tool output is not bounded by the episode budget; eager attention is O(L^2)
+use_chunked_grpo_logprobs: true
+routing_replay: rollout
+enable_prefetch: true
+rollout_temperature: 1.0
+temperature: 1.0
+rollout_top_p: 1.0
+max_prompt_length: 4096  # initial value, unmeasured
+
+loss_type: dapo
+beta: 0.0  # KL-free; IS bands are the trust region. Fallback if general:dev tools drifts: 0.02
+isr_geo_band_min: 0.95
+isr_geo_band_max: 1.05
+isr_veto_min: 1.0e-4
+isr_opsm_delta: 0.05
+skip_update_masked_frac: 0.4
+truncation_alarm_rate: 0.8  # base truncates ~74% of eval episodes; warn only on a rise past that
+early_stop_on_skipped_updates: true
+num_generations: 8
+scale_rewards: batch
+scale_rewards_std_floor: 0.2
+balance_token_mass: true  # failures run longer than solves; keeps entropy from drifting
+top_entropy_quantile: 1.0  # train every token, tool-format tokens included
+drop_degenerate_groups: true
+early_stop_logratio_gap: 0.015
+log_phase_times: true
+mask_truncated_completions: false
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 32  # 4 generation groups per step on one trainer GPU
+learning_rate: 1.0e-05  # H1b: train reward 0.305 -> 0.445 between steps 1-8 and 9-16 at peak 1e-5
+lr_scheduler_type: constant_with_warmup
+warmup_steps: 2
+max_steps: 24  # the launcher's --max-steps overrides
+seed: 42
+save_steps: 8
+save_total_limit: 2
+logging_steps: 1
+report_to: none
+output_dir: checkpoints/grpo-online-gpt-oss-20b-v2-p3

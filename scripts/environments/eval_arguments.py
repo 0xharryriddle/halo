@@ -61,3 +61,10 @@ def add_eval_args(parser: argparse.ArgumentParser) -> None:
         help="Write each assistant turn's reasoning into the trajectories, for building supervised traces from "
         "them. Off by default: trajectory files get shared, and the reasoning stays out of them.",
     )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Seed every request from this run seed, the row, the sample and the request, so a k-sample eval draws the "
+        "same samples again where the server's seeding is deterministic. Off by default: no request sends a seed.",
+    )

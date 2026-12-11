@@ -28,6 +28,8 @@ Reporting order, fixed by D-103: the adverse held-out result comes first (eval-o
 
 `run.command|config|hardware|minutes` (blocked on T66, no approved command for the base commit), `result.seed` (three seeds 0-2 are in `conditions`), `finetune.checkpoint|dataset|eval_data|post`, `partner.used|url|video`, `trajectories`, `builds_on`, `writeup`, `artifacts`, `agents`, `final_review` (`true` only in the last pushed commit). `finetune.recipe` still names the SFT recipe: the submitted candidate is the epoch-2 export locked in `oss-final/candidate-lock.json` (recipe sha256 recorded there); the manifest recipe is a path, so say so in `notes` if you keep it.
 
+**Engine note (2026-12-10, T66).** `--engine docker` hard-fails on a host without a working Docker daemon; `--engine auto` on `gpt-oss` falls back to the image's Halo vLLM instead (`score_model.resolve_engine`, pinned by `test_gpt_oss_auto_falls_back_to_the_halo_vllm_when_the_daemon_is_dead`). Rehearse the exact submitted form on the judge image before freeze; if Docker is not guaranteed there, submit `--engine auto`.
+
 The `ft-hf` draft is built from the `ft-hf` branch's manifest (`git show ft-hf:competition/submission.yaml`); the `ft-hf` branch must contain the work before a public push (earlier finding: the named branch can hold only the track-selection commit).
 
 ## Secret scan (trufflehog 3.100.1 at `~/.local/bin/trufflehog`)
@@ -47,3 +49,7 @@ The `ft-hf` draft is built from the `ft-hf` branch's manifest (`git show ft-hf:c
 ## Checks before any push
 
 `bash tread/verify.sh`, `python3 tread/verify_vi.py --require-all`, `ruff format --check . && ruff check .` and the scoped tests (`tests/cpu/tread_quant/test_dashboard.py`, `test_packaging_facts.py`, `python3 -B tread/banners/test_render_banner.py`) in halo-private, the secret scan above, and a re-render so every number still matches the artifacts.
+
+**Retrain note (2026-12-10, v2).** `python -m scripts.tread.retrain --recipe <online GRPO yaml>` refuses by design: `expected the track's SFT/refresh or offline-GRPO fields; cannot replay online RL`. An online-RL candidate therefore ships an **offline-GRPO replay recipe** built from its captured rollouts (`advantage_method` present, staged JSONL named by `dataset`, the folded checkpoint as warm start), exactly the shape `tread_quant/configs/grpo-offline-gpt-oss-20b-lora.yaml` has; `retrain.py` previews it and writes `recipe.yaml` only with `--execute`. Also verified: `trufflehog git file://$PWD --branch v2-rl --since-commit f4f0d4d0 --results=verified` reports 0 verified and 0 unverified secrets over 30 chunks.
+
+**Replay-producer note (2026-12-10, v2).** `tread_quant.offline_rows` takes one exact `--producer` and refuses a group whose episodes record different policies. H1b's 768 episodes record four: `/outputs/oss-base-bf16` (64) and `/outputs/v2-h1b/trajectories#sync-1..3` (32 each). A v2 replay recipe is therefore built from the segments that share a producer — likely the final weight-sync segment — and the submission must name that corpus; generate it after P3 from the run's own `trajectories/` and keep the tool's `--report` receipt.

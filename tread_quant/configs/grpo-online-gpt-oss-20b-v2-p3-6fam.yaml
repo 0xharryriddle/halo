@@ -1,0 +1,98 @@
+# v2 Phase 3 (D-140): continue H1b from qualified merged-12 (+10.42 pp dev-warm trap, +3.12 pp general:dev, 0 crit)
+# on the 6-family clean curriculum (323 unique items, adding legal train families point-in-time-fundamentals and
+# signal-timing; 0 decontam findings against dev:192 + final:306 + general:dev + general:locked).
+# Key upgrades from H1b:
+#   - beta: 0.02 (PEFT disable_adapter reference against merged-12; zero extra VRAM; prevents ckpt-24 ifeval drift)
+#   - max_length_cutoff_recoveries: 2 (cuts hopeless truncation tails cleanly)
+#   - max_train_row_tokens: 16384, early_stop_logratio_gap: 0.015, log_phase_times: true
+#   - 6-family stratified clean curriculum (47.7% temporal/as-of, 38.1% survivorship/holdout, 14.2% mixed anchors)
+#   - 15 steps, save_steps: 5, save_total_limit: 3 (retains ckpt-5, ckpt-10, ckpt-15 within bucket quota)
+
+model_name_or_path: /outputs/v2-h1b/merged-12
+attn_implementation: eager
+reset_sinks: false
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+expert_parallel_size: 1
+fsdp_reshard_after_forward: false
+moe_balancing: none
+fp32_grad_reduce: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_up_proj, down_proj]
+merge_expert_lora_on_save: false
+
+environment_type: tread_quant
+max_turns: 8
+context_fields: [item_id]
+dataset: data/tread_quant/p3-6fam-clean.jsonl
+eval_strategy: "no"
+environment_kwargs:
+  manifest: data/tread_quant/p3-6fam-clean.manifest.jsonl
+  sandbox_backend: modal
+  grader_backend: sandbox
+  sandbox_options:
+    cpu: 1.0
+    memory_mb: 2048
+  reasoning_effort: medium
+  carry_reasoning: current_turn
+  max_length_cutoff_recoveries: 2
+
+rewards:
+  - source: environment
+
+rollout_backend: vllm
+rollout_server_configs:
+  - {url: "http://localhost:8000", group_port: 51216}
+  - {url: "http://localhost:8001", group_port: 51217}
+rollout_actor_budget: 8
+rollout_connection_timeout: 180.0
+request_timeout: 600.0
+max_retries: 1
+episode_timeout: 1800.0
+rollout_stop_tokens: ["<|call|>"]
+rollout_max_tokens: 2560
+rollout_max_episode_tokens: 9216
+max_train_row_tokens: 16384
+use_chunked_grpo_logprobs: true
+routing_replay: rollout
+enable_prefetch: true
+rollout_temperature: 1.0
+temperature: 1.0
+rollout_top_p: 1.0
+max_prompt_length: 4096
+
+loss_type: dapo
+beta: 0.02
+isr_geo_band_min: 0.95
+isr_geo_band_max: 1.05
+isr_veto_min: 1.0e-4
+isr_opsm_delta: 0.05
+skip_update_masked_frac: 0.4
+truncation_alarm_rate: 0.8
+early_stop_on_skipped_updates: true
+num_generations: 8
+scale_rewards: batch
+scale_rewards_std_floor: 0.2
+balance_token_mass: true
+top_entropy_quantile: 1.0
+drop_degenerate_groups: true
+early_stop_logratio_gap: 0.015
+log_phase_times: true
+mask_truncated_completions: false
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 32
+learning_rate: 1.0e-05
+lr_scheduler_type: constant_with_warmup
+warmup_steps: 2
+max_steps: 15
+seed: 42
+save_steps: 5
+save_total_limit: 3
+logging_steps: 1
+report_to: none
+output_dir: checkpoints/grpo-online-gpt-oss-20b-v2-p3-6fam

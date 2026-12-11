@@ -37,10 +37,26 @@ from scripts.tread.launch_spend import (
 from tread_quant.budgets import load_budget_preregistration
 from tread_quant.subset import require_families
 
-TRAIN_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 ROLLOUT_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
+# HF Jobs GPU types: flavor stem, trainer image, pricing resource. The Halo images build for SM90 (Hopper) and
+# SM100/SM103 (B200/B300); the RTX PRO 6000 is SM120, an unsupported target whose FA4 kernels do not run
+# (agent-docs/optimization/flash-attention.md), so it is listed for the Probe 1A check only.
+GPUS = {
+    "h200": ("h200", "public.ecr.aws/whitecircle/halo:hopper-1.3.0", "H200"),
+    "rtx-pro-6000": ("rtx-pro-6000", "public.ecr.aws/whitecircle/halo:blackwell-1.3.0", "RTX PRO 6000"),
+}
+# Sink-carrying implementations without FA4 (agent-docs/models/gpt-oss.md, live sinks).
+HOPPER_ATTN = ("eager", "flex_attention")
 PORT = 8000
 GIT_SECRET = "TREAD_GIT_TOKEN"
+# A git bundle of the pinned commit in the job's bucket replaces the GitHub fetch, so no git credential enters the job.
+BUNDLE_ORIGIN = re.compile(r"/outputs/src/[0-9a-f]{40}\.bundle")
+
+
+def git_secrets(origin: str) -> tuple[str, ...]:
+    return () if BUNDLE_ORIGIN.fullmatch(origin) else (GIT_SECRET,)
+
+
 SANDBOX_SECRETS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 HARMONY_TEMPLATE = "jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
 WHITECIRCLE_SECRET = "WHITECIRCLE_API_KEY"
@@ -51,7 +67,7 @@ set +x
 set -euo pipefail
 unset GIT_TRACE GIT_TRACE_PACKET GIT_TRACE_CURL GIT_CURL_VERBOSE GIT_TRACE2 GIT_TRACE2_EVENT GIT_TRACE2_PERF
 export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-: "${TREAD_GIT_TOKEN:?HF Jobs secret TREAD_GIT_TOKEN is required}"
+case {origin} in /outputs/src/*.bundle) ;; *) : "${TREAD_GIT_TOKEN:?HF Jobs secret TREAD_GIT_TOKEN is required}" ;; esac
 checkout=$(mktemp -d /tmp/tread-halo.XXXXXXXX)
 git init --quiet "$checkout"
 cd "$checkout"
@@ -85,6 +101,8 @@ config['environment_kwargs']['train_trajectory_dir'] = str(Path(dst).parent / 't
 patch = json.loads(os.environ.get('TREAD_RL_PATCH') or '{}')
 if 'max_steps' in patch:
     config['max_steps'] = patch['max_steps']
+if 'attn_implementation' in patch:
+    config['attn_implementation'] = patch['attn_implementation']
 if patch.get('families'):
     from tread_quant.gate_policy import write_receipt
     from tread_quant.subset import select_families
@@ -169,6 +187,7 @@ def _job(
     env: dict[str, str],
     secrets: tuple[str, ...],
     namespace: str | None,
+    gpu: str = "h200",
 ) -> dict:
     argv = [
         "hf",
@@ -178,7 +197,7 @@ def _job(
         "--name",
         f"{group}-{alias}",
         "--flavor",
-        "h200" if gpus == 1 else f"h200x{gpus}",
+        GPUS[gpu][0] if gpus == 1 else f"{GPUS[gpu][0]}x{gpus}",
         "--timeout",
         timeout,
         "--network-group",
@@ -223,11 +242,20 @@ def build_jobs(
     bounded_rewards: bool = False,
     families: list[str] | None = None,
     max_steps: int | None = None,
+    gpu: str = "h200",
+    attn_implementation: str | None = None,
+    trainer_gpus: int | None = None,
+    servers: int | None = None,
 ) -> list[dict]:
     require_commit(commit)
     require_run_name(group)
-    if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git", origin):
-        raise ValueError("origin must be a credential-free https://github.com/OWNER/REPO.git URL")
+    if not (
+        re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git", origin)
+        or BUNDLE_ORIGIN.fullmatch(origin)
+    ):
+        raise ValueError(
+            "origin must be a credential-free https://github.com/OWNER/REPO.git URL or /outputs/src/<sha>.bundle"
+        )
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", bucket):
         raise ValueError("bucket must be OWNER/BUCKET")
     if family not in FAMILIES:
@@ -249,9 +277,15 @@ def build_jobs(
     revision = model_revision or (cfg.get("model_revision") if model is None else None)
     if revision is not None and (not isinstance(revision, str) or not revision or revision.startswith("-")):
         raise ValueError("model revision must be a non-empty Hub revision")
-    if family == "gpt-oss" and cfg.get("attn_implementation") == "flash_attention_4":
+    if gpu not in GPUS:
+        raise ValueError(f"unknown HF Jobs GPU type: {gpu}")
+    if attn_implementation is not None and attn_implementation not in (*HOPPER_ATTN, "flash_attention_4"):
+        raise ValueError(f"unsupported attention implementation: {attn_implementation}")
+    attn = attn_implementation or cfg.get("attn_implementation")
+    if family == "gpt-oss" and gpu == "h200" and attn == "flash_attention_4":
         raise ValueError(
-            "HF Jobs uses H200/Hopper, not FlashAttention-4; use the single-node Blackwell GPT-OSS recipe"
+            "H200 (Hopper) has no FlashAttention-4; pass --attn-implementation eager or flex_attention, the "
+            "sink-carrying kernels there (examples/grpo/environmental/gptoss/vllm/gptoss-20b-code-contests-lora-ep1.yaml)"
         )
     template = cfg.get("chat_template") or (HARMONY_TEMPLATE if family == "gpt-oss" else None)
     if template is not None and (
@@ -260,9 +294,12 @@ def build_jobs(
         raise ValueError("chat_template must point to a file in the pinned checkout")
     checkout = _CHECKOUT.replace("{origin}", shlex.quote(origin)).replace("{commit}", commit)
     net_env = {"NCCL_IB_DISABLE": "1", "NCCL_NET": "Socket"}
-    shared_secrets = (GIT_SECRET, "HF_TOKEN") if with_hf_secret else (GIT_SECRET,)
-    gpus = 2 if family == "gpt-oss" else 1
-    aliases = [f"vllm-{index + 1}" for index in range(gpus)]
+    shared_secrets = (*git_secrets(origin), "HF_TOKEN") if with_hf_secret else git_secrets(origin)
+    gpus = trainer_gpus or (2 if family == "gpt-oss" else 1)
+    n_servers = servers or gpus
+    if gpus < 1 or n_servers < 1:
+        raise ValueError("trainer GPUs and servers must be positive")
+    aliases = [f"vllm-{index + 1}" for index in range(n_servers)]
     window = load_budget_preregistration().raise_rule.serving_window
     servers = []
     for index, alias in enumerate(aliases):
@@ -286,6 +323,7 @@ def build_jobs(
                 env=server_env,
                 secrets=shared_secrets,
                 namespace=namespace,
+                gpu=gpu,
             )
         )
     output = Path("/outputs") / group
@@ -317,13 +355,18 @@ def build_jobs(
         if max_steps < 1:
             raise ValueError("--max-steps must be positive")
         patch["max_steps"] = max_steps
+    if attn_implementation is not None:
+        patch["attn_implementation"] = attn_implementation
     trainer_env = {
         **net_env,
         **whitecircle_env,
         **({"TREAD_RL_PATCH": json.dumps(patch, separators=(",", ":"))} if patch else {}),
         "DIST_NCCL_TIMEOUT_MINUTES": "60",
         "HF_HOME": "/outputs/hf",
-        "HF_DATASETS_CACHE": "/outputs/hf/datasets",
+        # Local disk, not the bucket mount: worker processes write and mmap the cache files there. Few workers: with
+        # 17, a worker died in the prompt filter on an H200 node (v2 P1A, Dec 9).
+        "HF_DATASETS_CACHE": "/tmp/hf-datasets",
+        "HALO_DATASET_NUM_PROC": "4",
         "HALO_DATA_ROOT": "/outputs",
         "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -365,13 +408,14 @@ def build_jobs(
             alias="trainer",
             gpus=gpus,
             offset=0,
-            image=TRAIN_IMAGE,
+            image=GPUS[gpu][1],
             timeout=trainer_timeout,
             bucket=bucket,
             script=checkout + trainer_setup + trainer,
             env=trainer_env,
             secrets=(*shared_secrets, *SANDBOX_SECRETS, *reward_secrets),
             namespace=namespace,
+            gpu=gpu,
         ),
     ]
 
@@ -416,11 +460,11 @@ def _spend_admission(
     allocations = {}
     for job in jobs:
         argv = job["argv"]
-        flavor = re.fullmatch(r"h200(?:x([248]))?", option(argv, "--flavor", None) or "")
+        flavor = re.fullmatch(r"(h200|rtx-pro-6000)(?:x([248]))?", option(argv, "--flavor", None) or "")
         if flavor is None or option(argv, "--namespace", None) != primary[1]:
             raise ValueError("each HF Jobs allocation must match the approved GPU flavor and namespace")
         allocations[job["alias"]] = Allocation(
-            "H200", int(flavor[1] or 1), _billed_seconds(option(argv, "--timeout", None))
+            GPUS[flavor[1]][2], int(flavor[2] or 1), _billed_seconds(option(argv, "--timeout", None))
         )
     return require_launch_spend(
         cap, pricing, route="hf-online-grpo", primary=primary, allocations=allocations, scopes=scopes
@@ -431,7 +475,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, type=Path, help="YAML file in the pinned checkout")
     parser.add_argument("--commit", required=True, help="Full SHA already available on the private origin")
-    parser.add_argument("--origin", required=True, help="Private GitHub origin URL without credentials")
+    parser.add_argument(
+        "--origin",
+        required=True,
+        help="Private GitHub origin URL without credentials, or /outputs/src/<sha>.bundle in the bucket",
+    )
     parser.add_argument("--family", required=True, choices=FAMILIES, help="Model family; picks the server recipe")
     parser.add_argument(
         "--group", required=True, help="Unique network group and output name; do not reuse across runs"
@@ -449,6 +497,14 @@ def main() -> None:
     parser.add_argument(
         "--max-steps", type=int, help="Override the config's max_steps so the run ends inside its caps"
     )
+    parser.add_argument("--gpu", default="h200", choices=sorted(GPUS), help="HF Jobs GPU type for every job")
+    parser.add_argument(
+        "--attn-implementation",
+        choices=(*HOPPER_ATTN, "flash_attention_4"),
+        help="Override the config's attention kernel (gpt-oss on H200 needs eager or flex_attention)",
+    )
+    parser.add_argument("--trainer-gpus", type=int, help="GPUs in the trainer job (default 2 for gpt-oss, else 1)")
+    parser.add_argument("--servers", type=int, help="One-GPU vLLM server jobs (default: one per trainer GPU)")
     parser.add_argument("--trainer-timeout", default="4h", help="HF Jobs timeout of the trainer job")
     parser.add_argument("--server-timeout", default="5h", help="Leave headroom over the trainer's timeout")
     parser.add_argument("--calibration-receipt", type=Path, help="passing live receipt for White Circle rewards only")

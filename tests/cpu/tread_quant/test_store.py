@@ -1,6 +1,7 @@
 """The trusted store: split-disjoint worlds, held-out families, and refusal of a generator that drifted."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -87,3 +88,11 @@ def test_the_fresh_split_never_writes_its_salt(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_the_fresh_split_reuses_the_final_composition_and_refuses_to_run_unsalted(tmp_path):
+    plan = Path(__file__).resolve().parents[3] / "tread_quant/configs/final-split.yaml"
+    with pytest.raises(ValueError, match="fresh requires --salt"):
+        generate(tmp_path, "fresh", plan=plan, run_admission=True)
+    with pytest.raises(ValueError, match="--admit"):
+        generate(tmp_path, "fresh", plan=plan, salt="after-freeze")

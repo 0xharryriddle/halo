@@ -184,6 +184,7 @@ def write_eval_outputs(
         # The env's resolved cap, not a flag: an omitted --max_turns leaves the env class's own value.
         "max_turns": env.max_turns,
         "keep_reasoning": args.keep_reasoning,
+        "seed": args.seed,
         "rollout": asdict(rollout),
         "training_config": args.training_config,
         "num_samples": num_samples,

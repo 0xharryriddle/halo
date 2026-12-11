@@ -696,13 +696,182 @@ def render(text, facts, ladder=None):
     return _PLACEHOLDER.sub(fill, text)
 
 
+# v2 (online GRPO) facts. Separate from the v1 SFT facts above, which stay the reported ablation on `final`.
+V2_ARMS = {"raw": "raw-base", "bf16": "base-bf16", "prompted": "prompted-base", "trained": "v2-trained"}
+V2_ANALYSIS_SCHEMA = "tread-fresh-analysis/1"
+V2_LOCK_SCHEMA = "tread-candidate-lock/2"
+# Recipe fields the facts quote; the locked recipe and the run's pinned runtime.yaml must agree on every one.
+V2_TRAIN_KEYS = (
+    "learning_rate",
+    "lr_scheduler_type",
+    "warmup_steps",
+    "max_steps",
+    "save_steps",
+    "beta",
+    "lora_r",
+    "lora_alpha",
+    "num_generations",
+    "gradient_accumulation_steps",
+    "per_device_train_batch_size",
+    "loss_type",
+    "attn_implementation",
+    "seed",
+)
+V2_BEHAVIOUR = (
+    ("inspect_before_write_pct", "inspect", "{:.1f}%"),
+    ("reads_per_episode", "reads", "{:.2f}"),
+    ("turn_cap_share_pct", "turn_cap", "{:.1f}%"),
+    ("output_budget_share_pct", "output_budget", "{:.1f}%"),
+    ("accuracy_given_final_answer_pct", "accuracy_given_final", "{:.1f}%"),
+)
+
+
+def _v2_arms(block, facts, prefix):
+    """Passes over scheduled item-seeds per arm; infra-invalid episodes count as scheduled, never as passes."""
+    for short, name in V2_ARMS.items():
+        arm = block["arms"][name]
+        facts[f"{prefix}.{short}"] = count(arm)
+        facts[f"{prefix}.{short}.pct"] = pct(arm["passes"], arm["scheduled"])
+        facts[f"{prefix}.{short}.num"] = f"{100 * arm['passes'] / arm['scheduled']:.2f}"
+        facts[f"{prefix}.{short}.passes"] = str(arm["passes"])
+        facts[f"{prefix}.{short}.invalid"] = str(arm["infra_invalid"])
+
+
+def _v2_contrast(block, facts, prefix):
+    """An incomplete contrast prints as such: no effect is written that the analysis did not estimate."""
+    cell = block["item_weighted"]
+    if cell["effect_pp"] is None:
+        facts[prefix] = "incomplete"
+    else:
+        facts[prefix] = f"{pp(cell['effect_pp'])} {interval(cell['ci95_pp'])}"
+    facts[f"{prefix}.method"] = cell["interval_method"] or "none"
+    facts[f"{prefix}.interpretation"] = block.get("interpretation", "incomplete")
+    discordance = block["discordance"]
+    facts[f"{prefix}.wl"] = f"{discordance['wins']} wins, {discordance['losses']} losses"
+
+
+def _v2_slice(block, facts, prefix, contrasts=("raw-base", "prompted-base")):
+    _v2_arms(block, facts, prefix)
+    for name in contrasts:
+        short = next(k for k, v in V2_ARMS.items() if v == name)
+        _v2_contrast(block["contrasts"][name], facts, f"{prefix}.vs_{short}")
+
+
+def _v2_train_facts(prefix, runtime, state, lock):
+    """Recipe values from the run's pinned runtime.yaml, cross-checked against the locked recipe and trainer_state."""
+    safe = YAML(typ="safe")
+    run = safe.load(Path(runtime).read_text(encoding="utf-8"))
+    recipe = Path(lock["recipe"]["yaml"])
+    recipe = recipe if recipe.is_absolute() else ROOT / recipe
+    assert _sha(recipe) == lock["recipe"]["sha256"], f"{recipe} is not the locked recipe"
+    locked = safe.load(recipe.read_text(encoding="utf-8"))
+    for field in V2_TRAIN_KEYS:
+        assert locked.get(field) == run.get(field), f"runtime {field} differs from the locked recipe"
+    state = _read(state)
+    peak = max(h["learning_rate"] for h in state["log_history"] if "learning_rate" in h)
+    assert peak == run["learning_rate"], "trainer_state peak learning rate differs from the recipe"
+    assert 0 < state["global_step"] <= run["max_steps"], "the checkpoint step is outside the recipe's schedule"
+    groups = run["gradient_accumulation_steps"] * run["per_device_train_batch_size"] / run["num_generations"]
+    return {
+        f"{prefix}.lr": f"{run['learning_rate']:g}",
+        f"{prefix}.scheduler": run["lr_scheduler_type"],
+        f"{prefix}.warmup": str(run["warmup_steps"]),
+        f"{prefix}.beta": f"{run['beta']:g}",
+        f"{prefix}.rank": str(run["lora_r"]),
+        f"{prefix}.alpha": str(run["lora_alpha"]),
+        f"{prefix}.generations": str(run["num_generations"]),
+        f"{prefix}.groups_per_step": f"{groups:g}",
+        f"{prefix}.max_steps": str(run["max_steps"]),
+        f"{prefix}.steps": str(state["global_step"]),
+        f"{prefix}.attn": run["attn_implementation"],
+        f"{prefix}.recipe": lock["recipe"]["yaml"],
+        f"{prefix}.recipe_sha": lock["recipe"]["sha256"][:8],
+    }
+
+
+def gpt_oss_v2_facts(drive=DRIVE, *, analysis=None, general_summary=None, lock=None, runtime=None, trainer_state=None):
+    """Display strings for the v2 candidate from its binding artifacts, every one read from a file under `drive/v2`.
+
+    `analysis` is `fresh_analysis.py` output, `general_summary` the general:locked summary it was built from, `lock`
+    the `lock_candidate.py` lock written before fresh opened, `runtime` the run's pinned runtime.yaml and
+    `trainer_state` the locked checkpoint's trainer_state.json.
+    """
+    v2 = Path(drive) / "v2"
+    report = _read(analysis or v2 / "fresh-binding/fresh_analysis.json")
+    lock_doc = _read(lock or v2 / "candidate-lock-v2.json")
+    assert report["schema"] == V2_ANALYSIS_SCHEMA and report["split"] == "fresh", "not a fresh-split v2 analysis"
+    assert report["arms"] == list(V2_ARMS.values()), "the analysis does not hold the four preregistered arms"
+    assert lock_doc["schema"] == V2_LOCK_SCHEMA and lock_doc["selection_frozen"] is True, "not a frozen v2 lock"
+    assert lock_doc["created_utc"] < report["created_utc"], "the candidate was locked after the fresh analysis"
+    facts = {
+        "v2.decision": report["decision"],
+        "v2.primary_decision": report["primary_decision"],
+        "v2.retention_verdict": report["retention_verdict"],
+        "v2.seeds": str(len(report["seeds"])),
+        "v2.filtered": "yes" if report["filtered"] else "no",
+        "v2.prereg_sha": (report["v2_preregistration_sha256"] or "")[:8],
+        "v2.primary_prereg_sha": report["primary_preregistration_sha256"][:8],
+        "v2.split_sha": report["final_split_sha256"][:8],
+    }
+    primary = report["primary_unseen_family_transfer"]
+    facts["v2.primary.items"] = str(primary["scheduled_items"])
+    _v2_slice(primary, facts, "v2.primary")
+    _v2_contrast(primary["precision_control_bf16_vs_raw"], facts, "v2.primary.bf16_vs_raw")
+    for short, name in V2_ARMS.items():
+        facts[f"v2.seed.{short}"] = primary["per_seed_passes"][name]
+    for family, block in primary["by_family"].items():
+        facts[f"v2.family.{family}"] = " / ".join(str(block["arms"][name]["passes"]) for name in V2_ARMS.values())
+        facts[f"v2.family.{family}.items"] = str(block["scheduled_items"])
+        for short, name in V2_ARMS.items():
+            facts[f"v2.family.{family}.{short}"] = str(block["arms"][name]["passes"])
+    generalisation = report["fresh_world_generalisation"]
+    _v2_slice(generalisation["eval_in_all"], facts, "v2.eval_in.all")
+    _v2_slice(generalisation["eval_in_trap"], facts, "v2.eval_in.trap")
+    _v2_slice(report["secondary"]["clean_twin"], facts, "v2.clean_twin")
+    _v2_slice(report["secondary"]["pooled"], facts, "v2.pooled")
+    for short, name in V2_ARMS.items():
+        metrics = report["behaviour"]["eval_out_trap"][name]
+        for key, label, fmt in V2_BEHAVIOUR:
+            value = metrics[key]
+            facts[f"v2.behaviour.{short}.{label}"] = "n/a" if value is None else fmt.format(value)
+        leak = metrics["witnessed_leaks"]["leak_rate_pct"]
+        facts[f"v2.behaviour.{short}.leak_rate"] = "n/a" if leak is None else f"{leak:.1f}%"
+    retention = report["general_locked_retention"]
+    assert retention["status"] == "evaluated", "the analysis has no general:locked retention verdict"
+    general = _read(general_summary or v2 / "fresh-binding/general-locked/general_summary.json")
+    assert general["set"] == "locked" and sorted(general["caps"]["breached"]) == sorted(retention["breached_caps"]), (
+        "the general:locked summary is not the one the analysis judged"
+    )
+    facts |= _general_facts(general, "v2.general")
+    facts["v2.general.d099"] = retention["d099_verdict"]
+    facts["v2.general.n_critical"] = str(retention["candidate_critical_failures"])
+    facts["v2.general.critical"] = ", ".join(f"`{item}`" for item in retention["candidate_critical_items"]) or "none"
+    candidate = lock_doc["candidate"]
+    facts["v2.lock.export"] = candidate["export"]
+    facts["v2.lock.export_tree"] = candidate["export_tree_sha256"].removeprefix("tree-sha256:")[:12]
+    facts["v2.lock.adapter_sha"] = candidate["adapter_sha256"][:8]
+    facts["v2.lock.gate"] = lock_doc["gate"]["verdict"]
+    facts["v2.lock.decisions"] = ", ".join(lock_doc["decisions"])
+    facts["v2.lock.commit"] = lock_doc["repo_head"][:8]
+    facts |= _v2_train_facts(
+        "v2.train",
+        runtime or v2 / "v2-p3-6fam/runtime.yaml",
+        trainer_state or v2 / "v2-p3-6fam/trainer_state.json",
+        lock_doc,
+    )
+    return facts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--drive", type=Path, default=DRIVE)
     parser.add_argument("--ladder", type=Path, help="ladder summary.json: fill {{LADDER:<model-key>}} rows")
     parser.add_argument("--facts", action="store_true", help="print the fact table and exit")
+    parser.add_argument("--v2", action="store_true", help="add the v2 online-GRPO facts read from <drive>/v2")
     args = parser.parse_args()
     facts = load_facts(args.drive)
+    if args.v2:
+        facts |= gpt_oss_v2_facts(args.drive)
     if args.ladder:
         facts |= spend_facts(args.drive, args.ladder)
     if args.facts:

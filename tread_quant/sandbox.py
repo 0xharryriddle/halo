@@ -96,7 +96,7 @@ class BwrapExecutor:
     """One unprivileged bubblewrap jail per run. Memory is capped with ``RLIMIT_AS`` inside the jail; a process
     count cap needs a cgroup, which an unprivileged jail cannot create, so none is claimed."""
 
-    python: str = sys.executable
+    python: str = os.path.abspath(sys.executable)  # a literal `..` in argv[0] cannot be exec'd inside the jail
     bwrap: str | None = None
     cpu_seconds: int = 120
     memory_bytes: int = 4 * 1024**3

@@ -278,7 +278,8 @@ def test_relocated_modal_arms_bind_checkpoint_prompt_manifest_and_seed_bytes(tmp
         if "-c" in argv:
             system += "\n\n" + Path(argv[3]).read_text()
             kwargs["system_prompt"] = system
-        seed = json.loads(env[eval_matrix.EXTRA_BODY_VARIABLE])["seed"]
+        assert "seed" not in json.loads(env[eval_matrix.EXTRA_BODY_VARIABLE])
+        seed = int(option(argv, "--seed"))
         alias = option(argv, "--model")
         rows = [
             {

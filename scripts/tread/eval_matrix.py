@@ -236,8 +236,10 @@ def eval_env_kwargs(family: str, manifest: Path, sandbox: str) -> dict:
     return kwargs
 
 
-def eval_extra_body(family: str, seed: int) -> str:
-    extra_body: dict[str, int | list[int]] = {"seed": seed}
+def eval_extra_body(family: str) -> str:
+    """No ``seed`` here: ``--seed`` derives one per row, sample and request (Halo #335). A seed in the body went out on
+    every request of the run, so every item drew the same sampling noise (D-112)."""
+    extra_body: dict[str, list[int]] = {}
     if family == "gpt-oss":
         # The evaluator can run without model files (e.g. in a separate CPU image).
         extra_body["stop_token_ids"] = [HARMONY_CALL_TOKEN_ID]
@@ -299,6 +301,8 @@ def build_eval_run(
             "0",
             "--num_samples",
             "1",
+            "--seed",
+            str(seed),
             "--max_workers",
             str(max_workers),
             "--training_config",
@@ -315,7 +319,7 @@ def build_eval_run(
         "seed": seed,
         "trajectory": str(trajectory),
         "argv": argv,
-        "env": {EXTRA_BODY_VARIABLE: eval_extra_body(family, seed)},
+        "env": {EXTRA_BODY_VARIABLE: eval_extra_body(family)},
     }
 
 
@@ -495,7 +499,11 @@ def build_arm_receipt(
             key: contract[f"rollout_{key}"]
             for key in ("temperature", "top_p", "top_k", "min_p", "repetition_penalty", "max_tokens")
         }
-        | {"seeds": [body["seed"] for body in overlays], "stop_token_ids": overlays[0].get("stop_token_ids", [])},
+        | {
+            "seeds": [int(option(entry["argv"], "--seed")) for entry in runs],
+            "seeding": "per-request",
+            "stop_token_ids": overlays[0].get("stop_token_ids", []),
+        },
         "budgets": {
             "max_turns": int(option(run, "--max_turns")),
             "max_tool_calls_per_turn": env["max_tool_calls_per_turn"],
