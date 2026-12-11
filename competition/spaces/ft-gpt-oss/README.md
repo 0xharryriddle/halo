@@ -125,6 +125,7 @@ A rehearsal fresh split (throwaway salt, never scored) produced the registered 1
 | Method | LoRA SFT only; no GRPO stage in this candidate |
 | LoRA | r=32, α=64 |
 | Optimiser | LR 3e-05, 2 epochs, 758 steps |
+| Hardware | SFT retrain needs B200/Blackwell: the recipe pins `flash_attention_4`, and H100/H200 have no FA4; scoring was measured on H100 |
 | Data | 790 first-party references (`LicenseRef-Halo`), 173 teacher rows (Nebius Token Factory terms), 639 `oasst1` replay rows (Apache-2.0) |
 | Candidate | final-epoch export, adapter sha256 `f09f8c49…`, locked before the final was opened (D-101) |
 | Reward and gate | oracle pass/fail only; White Circle not used (D-091) |
