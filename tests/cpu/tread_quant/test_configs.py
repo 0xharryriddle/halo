@@ -171,3 +171,31 @@ def test_the_phase3_maxrl_config_is_p3_with_maxrl_cutoff_recovery_and_mixed_data
     }
     assert env_diff == {"max_length_cutoff_recoveries": 2}
     parser_for("grpo/environmental.py").parse_yaml_file(str(path))
+
+
+def test_the_phase3_6fam_config_is_p3_with_kl_anchor_cutoff_recovery_and_6fam_dataset():
+    p3 = _load_yaml(str(REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-p3.yaml"))
+    path = REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-p3-6fam.yaml"
+    cfg = _load_yaml(str(path))
+    changed = {key: cfg.get(key) for key in p3.keys() | cfg.keys() if p3.get(key) != cfg.get(key)}
+    assert set(changed) == {
+        "dataset",
+        "environment_kwargs",
+        "beta",
+        "max_steps",
+        "save_steps",
+        "save_total_limit",
+        "output_dir",
+    }
+    assert changed["beta"] == 0.02
+    assert changed["max_steps"] == 15
+    assert changed["save_steps"] == 5
+    assert changed["save_total_limit"] == 3
+    assert changed["dataset"] == "data/tread_quant/p3-6fam-clean.jsonl"
+    assert changed["output_dir"] == "checkpoints/grpo-online-gpt-oss-20b-v2-p3-6fam"
+    assert cfg["environment_kwargs"] == {
+        **p3["environment_kwargs"],
+        "manifest": "data/tread_quant/p3-6fam-clean.manifest.jsonl",
+        "max_length_cutoff_recoveries": 2,
+    }
+    parser_for("grpo/environmental.py").parse_yaml_file(str(path))

@@ -67,3 +67,21 @@ amendments:
       recipe_selection.go_rule above is unchanged and decides GO. Card #2 also stated "best checkpoint >= 5 pp over
       base on dev or LFO and general:dev within 3 pp". That threshold is weaker than go_rule; it is recorded as an
       exploratory continue signal and never as GO. If the two disagree, go_rule governs, and the report states both.
+  - date: 2026-12-11
+    when: after Qwen3-14B ft-hf pivot probe failed headroom (2/32 thinking ON, 1/256 thinking OFF) and before any Phase 3 job launches
+    approved_by: owner, D-140 (2026-12-11)
+    changes:
+      track_focus: >-
+        100% focus remains on ft-gpt-oss after ft-hf pivot proved non-viable; Modal stop cap tracks actual grant
+        credits (<= $228 of $230 grant) rather than gross metered cost including free_storage.
+      phase3_recipe: >-
+        Continue online environmental GRPO from qualified H1b merged-12 (+10.42 pp dev-warm trap, +3.12 pp general:dev,
+        0 candidate criticals) on the 6-family clean curriculum p3-6fam-clean.jsonl (323 unique items adding legal
+        train families point-in-time-fundamentals and signal-timing; 0 decontam findings against dev:192 + final:306
+        + general:dev + general:locked), with beta: 0.02, max_length_cutoff_recoveries: 2, lr: 1e-5, 15 steps,
+        save_steps: 5 (grpo-online-gpt-oss-20b-v2-p3-6fam.yaml).
+      checkpoint_selection: >-
+        Because point-in-time-fundamentals and signal-timing enter Phase 3 training, LFO-28 becomes in-family.
+        Checkpoint lock requires general:dev D-099 PASS (0 candidate criticals, tools >= -5 pp, macro >= -3 pp)
+        and highest dev-warm trap score. Binding unseen-family transfer remains untouched on unopened fresh eval-out
+        traps (purged-cross-validation, corporate-actions, timestamp-alignment) plus general:locked (192 items).
