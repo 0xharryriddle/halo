@@ -308,6 +308,35 @@ def _build(
         if options is None or verdict.get("oracle_sha256", oracle_sha) != oracle_sha:
             drops["stage rejected or stale oracle digest"] += 1
             continue
+        if renderer is not None and budget is not None:
+            # Count a budget breach before a duplicate or per-item cap hides it: the frozen-budget
+            # report is what the SFT recipe is audited against, and a duplicate row can still breach it.
+            try:
+                provisional = supervised_messages(messages, drop_reasoning=renderer.chat_template is None)
+            except ValueError:
+                drops["tool arguments or analysis annotations cannot be rendered"] += 1
+                continue
+            try:
+                checked = render_check(
+                    [{"messages": provisional, "tools": tools, "item_id": item_id}],
+                    renderer.model,
+                    renderer.chat_template,
+                    renderer.marker,
+                    renderer.packing,
+                    renderer=renderer,
+                    budget=budget,
+                )
+            except (TemplateError, TypeError, ValueError) as exc:
+                drops[f"unrenderable episode: {type(exc).__name__}"] += 1
+                continue
+            if checked["problems"] or checked["tokens"]["max"] > MAX_SFT_TOKENS:
+                drops["episode failed track mask, prefix or length check"] += 1
+                continue
+            if checked["budget_dropped"]:
+                drops["episode exceeded frozen generation budget"] += 1
+                for reason, count in checked["budget_drops"].items():
+                    budget_drops[reason] += count
+                continue
         if digest in kept_per_item[item_id] or len(kept_per_item[item_id]) >= per_item:
             drops["duplicate solution or per-item cap reached"] += 1
             continue
