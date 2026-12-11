@@ -1,7 +1,7 @@
 ---
 license: other
 license_name: mixed
-license_link: LICENSES.md
+license_link: https://huggingface.co/datasets/0xharryriddle/tread-quant-data/blob/main/LICENSES.md
 task_categories: [text-generation]
 tags: [tread-quant, halo-competition, agentic, tool-use, quant-research, reinforcement-learning]
 ---
