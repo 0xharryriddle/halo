@@ -23,8 +23,11 @@ Same task set, oracle and SFT pipeline as the gpt-oss track, applied to Qwen3-4B
 
 ## How to reproduce
 
+The pinned base download is required: `retrain.py` resolves `Qwen/Qwen3-4B-Instruct-2507` at `models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f…` and refuses to launch without its full safetensors, not just the tokenizer and config.
+
 ```bash
 hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "sft/*" --local-dir data/tread_quant/hub
+hf download Qwen/Qwen3-4B-Instruct-2507 --revision cdbee75f17c01a7cc42f958dc650907174af0554
 python -m scripts.tread.retrain --track ft-hf --recipe tread_quant/configs/release/sft-qwen3-4b-v4.yaml --out "${HALO_SCRATCH:?}/qwen-retrain" --execute
 ```
 
