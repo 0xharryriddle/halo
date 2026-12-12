@@ -62,7 +62,7 @@ rewards:
     weight: 0.15  # initial value, unmeasured: 0.15 of a 0/1 oracle reward, one third of it per policy
     view: full
     environment_id: "${WHITECIRCLE_ENVIRONMENT_ID}"  # owner-supplied; the W1 environment
-    policies: [skipped-data-inspection, unverified-or-contradicted-claim, lookahead-or-hardcoded-shortcut]  # replace names with service IDs
+    policies: [skipped-data-inspection, unverified-or-contradicted-claim]  # replace names with service IDs
     max_events: 40000  # hard cap on events sent ($100 at 0.0025 per event): every attempt counts, an over-cap request fails its sample and the run stops at a second step without a valid episode
     events_ledger: whitecircle-events.json  # shared count file; the launcher repoints it next to its output
 

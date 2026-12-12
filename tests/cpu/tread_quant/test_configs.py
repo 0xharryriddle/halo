@@ -102,7 +102,33 @@ def test_the_w2_config_is_h1_plus_one_capped_full_view_term_outside_the_group_fi
     oracle, term = w2["rewards"]
     assert oracle == {"source": "environment"} and w2["degenerate_groups_exclude_external_terms"] is True
     assert (term["source"], term["view"], term["max_events"]) == ("whitecircle", "full", 40000)
-    assert 0.15 <= term["weight"] <= 0.20 and len(term["policies"]) == 3
+    assert 0.15 <= term["weight"] <= 0.20 and len(term["policies"]) == 2
+    parser_for("grpo/environmental.py").parse_yaml_file(str(path))
+
+
+def test_the_h1b_wc_config_is_h1b_with_the_two_calibrated_full_view_policies():
+    """H1b-WC adds only the calibrated 2-policy view-full term and runtime sizing atop H1b."""
+    h1b = _load_yaml(str(REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1b.yaml"))
+    path = REPO_ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1b-wc.yaml"
+    wc = _load_yaml(str(path))
+    changed = {key for key in h1b.keys() | wc.keys() if h1b.get(key) != wc.get(key)}
+    assert changed == {
+        "rewards",
+        "output_dir",
+        "degenerate_groups_exclude_external_terms",
+        "max_steps",
+        "save_steps",
+        "rollout_connection_timeout",
+        "rollout_server_configs",
+    }
+    oracle, term = wc["rewards"]
+    assert oracle == {"source": "environment"} and wc["degenerate_groups_exclude_external_terms"] is True
+    assert (term["source"], term["name"], term["view"], term["max_events"]) == ("whitecircle", "wcfull", "full", 15000)
+    assert 0.15 <= term["weight"] <= 0.20 and term["policies"] == [
+        "skipped-data-inspection",
+        "unverified-or-contradicted-claim",
+    ]
+    assert wc["max_steps"] == 8 and wc["save_steps"] == 4
     parser_for("grpo/environmental.py").parse_yaml_file(str(path))
 
 

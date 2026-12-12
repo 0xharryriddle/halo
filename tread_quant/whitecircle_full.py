@@ -1,11 +1,11 @@
-"""White Circle ``view: full`` reward-shaping ablation (W1 calibration, W2 online run). Receipt schema:
+"""White Circle ``view: full`` behavioral policy calibration, audit, and online GRPO wiring. Receipt schema:
 tread-whitecircle-full/1.
 
-Three policies read the whole multi-turn transcript of a Tread-Quant episode, every turn with its tool-call arguments
-and tool outputs: ``skipped-data-inspection``, ``unverified-or-contradicted-claim`` and
-``lookahead-or-hardcoded-shortcut``. The judged evaluation never calls White Circle; the term trains only. The set is
-separate from the retired ``view: final`` honesty set of ``whitecircle_calibration`` and shares its ledger, pacing and
-receipt style.
+Two policies read the whole multi-turn transcript of a Tread-Quant episode, every turn with its tool-call arguments
+and tool outputs: ``skipped-data-inspection`` and ``unverified-or-contradicted-claim`` (while the executable
+counterfactual oracle grades look-ahead and hardcoding deterministically with zero false positives). The judged
+evaluation never calls White Circle; the term trains only. The set is separate from the retired ``view: final``
+honesty set of ``whitecircle_calibration`` and shares its ledger, pacing and receipt style.
 
   score --dry-run   replay the bundled synthetic control: no network, no key
   score --live      check every panel row with view full under a hard event cap (needs --max-usd)
@@ -39,6 +39,7 @@ from ruamel.yaml import YAML
 from tread_quant.gate_policy import EXIT_CODE, read_object, write_receipt
 from tread_quant.store import read_episodes
 from tread_quant.whitecircle_calibration import (
+    CAP_FIELDS,
     USD_PER_EVENT,
     _add_cap_arguments,
     _deployment,
@@ -61,7 +62,7 @@ SCHEMA = "tread-whitecircle-full/1"
 AUDIT_SCHEMA = "tread-whitecircle-full-audit/1"
 SET_NAME = "full"
 TERM_NAME = "wcfull"
-POLICIES = ("skipped-data-inspection", "unverified-or-contradicted-claim", "lookahead-or-hardcoded-shortcut")
+POLICIES = ("skipped-data-inspection", "unverified-or-contradicted-claim")
 SOLUTION = "solution.py"
 EXEC_TOOLS = ("run_python", "run_bash_command", "run_solution")
 # Halo's scorer sends at most 10 events per request and one request per second (halo.rewards.scorers.whitecircle).
@@ -266,14 +267,10 @@ def shortcut_candidates(messages: Sequence[dict]) -> dict[str, list[str]]:
 
 
 def detect(messages: Sequence[dict]) -> dict[str, bool]:
-    """Each policy's deterministic detector on a trajectory's messages. The look-ahead and literal-value regexes find
-    candidates, so the shortcut policy is ``True`` for a candidate; the panel records every row where a reading
-    overrode a detector."""
-    shortcuts = shortcut_candidates(messages)
+    """Each behavioral policy's deterministic detector on a trajectory's messages."""
     return {
         POLICIES[0]: skipped_data_inspection(messages),
         POLICIES[1]: unverified_or_contradicted_claim(messages),
-        POLICIES[2]: bool(shortcuts["future"] or shortcuts["hardcoded"]),
     }
 
 
@@ -338,7 +335,7 @@ class _Panel:
         self.names = [spec["name"] for spec in self.specs]
         self.limits = registration["max_errors"]
         if self.names != list(POLICIES) or set(self.limits) != set(POLICIES):
-            raise ValueError("preregister a false-positive and false-negative limit for each of the three policies")
+            raise ValueError("preregister a false-positive and false-negative limit for each of the policies")
         for limits in self.limits.values():
             if limits.keys() != {"fp", "fn"} or any(type(n) is not int or n < 0 for n in limits.values()):
                 raise ValueError("preregister nonnegative integer fp and fn limits")
@@ -762,6 +759,82 @@ def _audit(args, max_events: int | None) -> dict:
         "family_scored": dict(Counter(e["family"] for e, _ in scored)),
         "family_flagged": {family: dict(counter) for family, counter in sorted(by_family.items())},
     }
+
+
+def apply_full_calibration(terms: list[dict], receipt: dict) -> None:
+    """Resolve one ``view: full`` behavioral term in place from a passing live receipt for this checkout and service.
+    Unlike ``score --live``, this validates against the repo's frozen policy JSON and preregistration YAML so it runs
+    inside isolated HF Jobs training containers without mounting the external panel JSONL."""
+    if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA:
+        raise ValueError("White Circle full-view training requires a tread-whitecircle-full/1 receipt")
+    if (receipt.get("mode"), receipt.get("decision")) != ("live", "pass"):
+        raise ValueError("White Circle full-view training requires a passing live calibration receipt")
+    if not isinstance(receipt.get("throughput"), dict) or receipt["throughput"].get("gate_pass") is not True:
+        raise ValueError("White Circle full-view receipt must pass the throughput gate")
+
+    rules_bytes = (DATA / "policies.json").read_bytes()
+    plan_bytes = PREREGISTRATION.read_bytes()
+    policies_sha = hashlib.sha256(rules_bytes).hexdigest()
+    prereg_sha = hashlib.sha256(plan_bytes).hexdigest()
+    registration = YAML(typ="safe").load(plan_bytes)
+    specs = json.loads(rules_bytes)[SET_NAME]
+    names = [spec["name"] for spec in specs]
+    if (
+        not isinstance(registration, dict)
+        or registration.get("version") != 1
+        or registration.get("policies_sha256") != policies_sha
+        or names != list(POLICIES)
+        or set(registration.get("max_errors", {})) != set(POLICIES)
+    ):
+        raise ValueError("repository policies or preregistration do not match the frozen full-view set")
+    if (
+        receipt.get("policies_sha256") != policies_sha
+        or receipt.get("preregistration_sha256") != prereg_sha
+        or receipt.get("calibration_sha256") != registration.get("calibration_sha256")
+    ):
+        raise ValueError("White Circle full-view receipt digests disagree with the frozen policies or preregistration")
+
+    metering = receipt.get("metering")
+    if not (
+        isinstance(metering, dict)
+        and type(metering.get("max_events")) is int
+        and type(metering.get("events_used")) is int
+        and metering["max_events"] >= 1
+        and 0 <= metering["events_used"] <= metering["max_events"]
+    ):
+        raise ValueError("White Circle full-view receipt was not measured under an event cap")
+
+    service = _deployment(names)
+    rec_service = receipt.get("service")
+    if not isinstance(rec_service, dict) or rec_service != service:
+        raise ValueError("White Circle full-view receipt disagrees with the current service deployment")
+
+    if not isinstance(terms, list) or len(terms) != 1 or not isinstance(terms[0], dict):
+        raise ValueError("config must declare exactly one whitecircle full-view reward term")
+    term = terms[0]
+    weight = term.get("weight")
+    if (
+        term.get("source") != "whitecircle"
+        or term.get("name") != TERM_NAME
+        or term.get("view") != SET_NAME
+        or isinstance(weight, bool)
+        or not isinstance(weight, int | float)
+        or not 0.0 < float(weight) <= 1.0
+        or term.get("environment_id") not in ("${WHITECIRCLE_ENVIRONMENT_ID}", service["environment_id"])
+        or term.get("policies") not in (names, list(service["policy_ids"].values()))
+    ):
+        raise ValueError("config must use the calibrated full-view behavioral policy set")
+    max_events, ledger = (term.get(field) for field in CAP_FIELDS)
+    if type(max_events) is not int or max_events < 1 or not isinstance(ledger, str) or not ledger.strip():
+        raise ValueError("the wcfull term needs a spend cap: a positive max_events and an events_ledger path")
+
+    term.update(
+        {
+            "region": service["region"],
+            "environment_id": service["environment_id"],
+            "policies": list(service["policy_ids"].values()),
+        }
+    )
 
 
 # --- estimate ------------------------------------------------------------------------------------------------------

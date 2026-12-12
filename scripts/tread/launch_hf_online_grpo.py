@@ -119,9 +119,12 @@ if template:
     config['force_chat_template'] = True
 if terms := [term for term in config.get('rewards', []) if term.get('source') == 'whitecircle']:
     from tread_quant.gate_policy import write_receipt
-    from tread_quant.whitecircle_calibration import apply_calibration
     receipt = json.loads(os.environ['TREAD_WHITECIRCLE_RECEIPT'])
-    apply_calibration(terms, receipt)
+    if receipt.get('schema') == 'tread-whitecircle-full/1':
+        from tread_quant.whitecircle_full import apply_full_calibration as _apply_wc
+    else:
+        from tread_quant.whitecircle_calibration import apply_calibration as _apply_wc
+    _apply_wc(terms, receipt)
     terms[0]['events_ledger'] = str(Path(dst).with_name('whitecircle-events.json'))
     write_receipt(Path(dst).with_name('whitecircle-calibration.json'), receipt)
 yaml.dump(config, Path(dst))
@@ -341,11 +344,16 @@ def build_jobs(
         # Oracle-only previews do not need the calibration dependencies or credentials.
         from tread_quant.gate_policy import read_object  # noqa: PLC0415
         from tread_quant.whitecircle_calibration import SERVICE_SETTINGS, apply_calibration  # noqa: PLC0415
+        from tread_quant.whitecircle_full import SCHEMA as FULL_WC_SCHEMA  # noqa: PLC0415
+        from tread_quant.whitecircle_full import apply_full_calibration  # noqa: PLC0415
 
         if calibration_receipt is None:
             raise ValueError("--calibration-receipt is required for White Circle rewards")
         receipt = read_object(calibration_receipt)
-        apply_calibration(whitecircle_terms, receipt)
+        if isinstance(receipt, dict) and receipt.get("schema") == FULL_WC_SCHEMA:
+            apply_full_calibration(whitecircle_terms, receipt)
+        else:
+            apply_calibration(whitecircle_terms, receipt)
         whitecircle_env = {name: os.environ[name] for name in SERVICE_SETTINGS if name in os.environ}
         whitecircle_env["TREAD_WHITECIRCLE_RECEIPT"] = json.dumps(receipt, separators=(",", ":"))
     patch = {}

@@ -799,6 +799,37 @@ def test_hf_paid_dependencies_require_their_own_billing_scope(dependency, offlin
     assert Decimal(receipt["reserved_usd"]) == Decimal("0.45")
 
 
+def test_hf_launcher_dispatches_full_view_calibration_receipt(offline_launcher, monkeypatch, capsys):
+    with offline_launcher.open("a") as config:
+        config.write("rewards: [{source: whitecircle}]\n")
+    calibration = offline_launcher.with_name("calibration-full.json")
+    calibration.write_text(json.dumps({"schema": "tread-whitecircle-full/1"}))
+    called = []
+    monkeypatch.setattr(
+        hf,
+        "os",
+        SimpleNamespace(
+            environ={
+                "WHITECIRCLE_ENVIRONMENT_ID": "env-test",
+                "WHITECIRCLE_POLICY_IDS": "pid-1,pid-2",
+                "WHITECIRCLE_REGION": "us",
+                "WHITECIRCLE_API_KEY": "wc-test",
+            }
+        ),
+    )
+    from tread_quant import whitecircle_full  # noqa: PLC0415
+
+    monkeypatch.setattr(whitecircle_full, "apply_full_calibration", lambda terms, rec: called.append(rec["schema"]))
+    price = offline_launcher.with_name("pricing.json")
+    payload = _pricing("hf-online-grpo")
+    payload["ceilings"].append(_ceiling("whitecircle", "env-test", 0.10, "reward:us"))
+    price.write_text(json.dumps(payload))
+    args = [*_hf_args(offline_launcher), "--calibration-receipt", str(calibration)]
+    _run_launcher(monkeypatch, hf, args, "--max-usd", "0.45", "--pricing", str(price))
+    receipt = json.loads(capsys.readouterr().out)
+    assert called == ["tread-whitecircle-full/1"] and receipt["jobs"]
+
+
 def test_hf_reservation_never_rounds_down_a_budget_comparison(offline_launcher, monkeypatch, capsys):
     payload = _pricing("hf-online-grpo")
     payload["rates"][0]["usd_per_hour"] = "6.00000000000000000000000000001"
