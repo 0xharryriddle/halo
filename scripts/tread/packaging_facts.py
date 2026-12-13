@@ -1335,7 +1335,7 @@ def _v2_submission(doc, facts):
         f"Single online GRPO training trajectory ({facts['v2.train.groups_per_step']} groups of "
         f"{facts['v2.train.generations']} per step, {facts['v2.train.steps']} steps); selection followed "
         f"development exception {facts['v2.select.exception']} ahead of fresh locking; offline scoring "
-        "(`--engine auto`) runs on the submitted checkout on Docker Compose hosts or inside the Halo container; "
+        "(`--engine auto`) runs on the submitted checkout on Docker Compose hosts or a combined Halo+vLLM container; "
         "online retraining uses a trainer GPU, a vLLM GPU, and Modal or local --sandbox-backend bubblewrap; "
         "synthetic market environments evaluate point-in-time backtesting discipline."
     )

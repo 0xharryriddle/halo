@@ -188,7 +188,7 @@ The v1 candidate ([`tread-quant-gpt-oss-20b-sft-v3b`](https://huggingface.co/0xh
 
 - Single online GRPO training run (4 groups × 8 rollouts per step); live rollout sampling reproduces the distribution and behavioral/accuracy gains cleanly, while exact checkpoint weights vary across runs.
 - Checkpoint selection followed development criteria under recorded exception `D-141`, locked before opening the single-shot `fresh` evaluation split.
-- Offline scoring (`run.command`, `--engine auto`) runs cleanly on Docker Compose hosts or inside the public Halo container with public Hugging Face weights and split files; online retraining runs on `1+1 H200` GPUs with Modal (or `--sandbox-backend bubblewrap` locally).
+- Offline scoring (`run.command`, `--engine auto`) runs cleanly on Docker Compose hosts or in a combined Halo+vLLM container with public Hugging Face weights and split files; online retraining runs on `1+1 H200` GPUs with Modal (or `--sandbox-backend bubblewrap` locally).
 - Synthetic quant research worlds test point-in-time backtest discipline and counterfactual invariance rather than live market execution.
 
 ## Reproduce
@@ -221,7 +221,7 @@ python scripts/after_training/merge_peft_adapters.py \
 
 Pass `--sandbox-backend bubblewrap` to `retrain` to replay without Modal credentials. The 8-step White Circle behavioral RL ablation uses `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b-wc.yaml` with `WHITECIRCLE_API_KEY`.
 
-**3. Stage the `fresh` split and score offline on the submitted checkout (`--engine auto` works on Docker Compose hosts and inside the public Halo container):**
+**3. Stage the `fresh` split and score offline on the submitted checkout (`--engine auto` works on Docker Compose hosts and in a combined Halo+vLLM container):**
 
 ```bash
 hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "fresh/*" --local-dir "${HALO_SCRATCH:?}/tread-quant-data"

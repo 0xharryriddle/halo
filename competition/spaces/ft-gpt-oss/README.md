@@ -206,7 +206,7 @@ Selection used development criteria (`dev-warm` traps 46/144 vs `dev-warm-raw` 3
 
 1. Single online GRPO training run (4 groups × 8 rollouts per step); live rollout sampling reproduces the distribution and behavioral/accuracy gains reliably, while exact weights vary across runs.
 2. Development selection followed documented exception `D-141` ahead of fresh locking; the 8-step White Circle behavioral RL ablation shares identical hyperparameters plus calibrated full-trajectory guardrails.
-3. Offline scoring executes cleanly from the submitted commit via `--offline --engine auto` (both on Docker Compose hosts and inside the public Halo container); online retraining runs on `1+1 H200` with Modal (or `--sandbox-backend bubblewrap` locally).
+3. Offline scoring executes cleanly from the submitted commit via `--offline --engine auto` (both on Docker Compose hosts and in a combined Halo+vLLM container); online retraining runs on `1+1 H200` with Modal (or `--sandbox-backend bubblewrap` locally).
 4. Synthetic market environments evaluate point-in-time quantitative discipline and counterfactual invariance rather than live market execution.
 
 ## How to reproduce
@@ -237,7 +237,7 @@ python scripts/after_training/merge_peft_adapters.py \
 
 The first `retrain` call prints the vLLM rollout server command to start first; pass `--sandbox-backend bubblewrap` to replay without Modal credentials. The 8-step White Circle behavioral RL ablation uses the companion release recipe `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b-wc.yaml` with `WHITECIRCLE_API_KEY`.
 
-**3. Stage the `fresh` split and score offline (`--engine auto` works on Docker Compose hosts and inside the public Halo container):**
+**3. Stage the `fresh` split and score offline (`--engine auto` works on Docker Compose hosts and in a combined Halo+vLLM container):**
 
 ```bash
 hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "fresh/*" --local-dir "${HALO_SCRATCH:?}/tread-quant-data"
@@ -251,9 +251,9 @@ Full commands in `competition/SUBMISSION.md`. Code: <https://github.com/0xharryr
 
 Base model `openai/gpt-oss-20b` (Apache-2.0). The v2 RL prompts are first-party; the v1 SFT ablation archive uses `oasst1` (Apache-2.0) and Nebius-hosted `gpt-oss-120b` teacher rows (Nebius terms, see the dataset card). Halo code is under the Halo License.
 
-## Compute footprint & competition platforms
+## Platforms used & compute footprint
 
-Reproducing the shipped 12-step model, the 8-step White Circle behavioral RL run, and the 4,056-run sealed evaluation takes **6.8 Hopper H200 GPU-hours** in total (**3.2 GPU-hours** for the shipped model alone), all inside official competition partner grants (**$0 out of pocket**).
+Built for the **White Circle Halo Competition 2026** (**Team lead: `@0xharryriddle`**). Reproducing the shipped 12-step model, the 8-step White Circle behavioral RL run, and the 4,056-run sealed evaluation takes **6.8 Hopper H200 GPU-hours** in total (**3.2 GPU-hours** for the shipped model alone), all inside official competition partner grants (**$0 out of pocket**).
 
 ![Compute footprint and partner grant efficiency](figures/F10-compute-and-efficiency.png)
 

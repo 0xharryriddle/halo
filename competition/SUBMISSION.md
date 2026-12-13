@@ -72,11 +72,13 @@ python scripts/after_training/merge_peft_adapters.py \
 
 The recorded episode sandbox is Modal and needs `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`; `--sandbox-backend bubblewrap` replays without them. The companion 8-step White Circle `view: full` behavioral RL ablation is reproduced with `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b-wc.yaml` (requires `WHITECIRCLE_API_KEY`, `WHITECIRCLE_ENVIRONMENT_ID`, and `WHITECIRCLE_POLICY_IDS`).
 
-**3. Stage the `fresh` split and score offline on the submitted checkout (`--engine auto` works on Docker Compose hosts and inside the public Halo container):**
+**3. Stage the `fresh` split and local checkpoint, then score offline on the submitted checkout (`--engine auto` works on Docker Compose hosts with pre-pulled `halo:vllm-0.32.0` + `halo:hopper-1.3.0`/`blackwell-1.3.0` images or in a combined Halo+vLLM container):**
 
 ```bash
 hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "fresh/*" --local-dir "${HALO_SCRATCH:?}/tread-quant-data"
 export FRESH_DATA="${HALO_SCRATCH:?}/tread-quant-data/fresh"
+hf download 0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2 --exclude "adapters/*" --local-dir "${HALO_SCRATCH:?}/v2-ckpt12"
+export MODEL="${HALO_SCRATCH:?}/v2-ckpt12"   # or "$OSS_SNAPSHOT" for the raw MXFP4 base
 bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" --eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine auto
 ```
 
@@ -88,7 +90,7 @@ Halo, `openai/gpt-oss-20b` (Apache-2.0), Modal sandboxes, and White Circle `view
 
 ## Scope and reproducibility notes
 
-Single online GRPO training trajectory (4 groups × 8 rollouts per step); live rollout sampling reproduces the training distribution and verified gains cleanly, while exact weights depend on live rollout trajectories. Development selection followed exception `D-141` ahead of fresh locking; offline scoring runs on the submitted commit via `--offline --engine auto` (supporting both Docker Compose hosts and execution inside the public Halo container), and online retraining runs on `1+1 H200` with Modal (or `--sandbox-backend bubblewrap` for local execution without Modal credentials). Synthetic quant research environments measure point-in-time backtesting hygiene and invariance rather than live market execution.
+Single online GRPO training trajectory (4 groups × 8 rollouts per step); live rollout sampling reproduces the training distribution and verified gains cleanly, while exact weights depend on live rollout trajectories. Development selection followed exception `D-141` ahead of fresh locking; offline scoring runs on the submitted commit via `--offline --engine auto` (supporting Docker Compose hosts or a combined Halo+vLLM container), and online retraining runs on `1+1 H200` with Modal (or `--sandbox-backend bubblewrap` for local execution without Modal credentials). Synthetic quant research environments measure point-in-time backtesting hygiene and invariance rather than live market execution.
 
 ## Acknowledgment
 
