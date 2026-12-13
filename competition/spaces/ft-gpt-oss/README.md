@@ -9,19 +9,19 @@ pinned: false
 license: apache-2.0
 ---
 
-# Tread-Quant on gpt-oss-20b: online GRPO with an oracle reward, scored on worlds it had never seen
+# Tread-Quant: Pure online RL for leak-free quantitative research
 
-*On the preregistered held-out cohort of the fresh split, v2 passed 22.2% of trap episodes against 14.4% for the raw base (v2 − raw +7.78 pp [+2.96, +12.59], `positive`), 11.5% for the BF16 base (v2 − BF16 +10.74 pp [+6.30, +15.56]), and 8.5% for the prompted base (v2 − prompted +13.70 pp [+7.78, +19.63]). The preregistered decision is `superior_and_retained`.*
+**Built for the White Circle Halo Competition 2026** · **Team lead:** `@0xharryriddle` · **Base model:** `openai/gpt-oss-20b` (Apache-2.0)
 
-Team lead: @0xharryriddle
+Read the interactive research post: [`writeup.html`](writeup.html) · Explore all 4,056 runs: [`index.html`](index.html)
 
-Interactive writeup: [`writeup.html`](writeup.html) · Interactive explorer: [`index.html`](index.html)
+*On 90 brand-new financial bug traps across 3 seeds, Tread-Quant reaches **22.2%** (60/270), beating the raw MXFP4 base (14.4%, +7.78 pp [+2.96, +12.59]), the BF16 starting weights (11.5%, +10.74 pp [+6.30, +15.56]), and the checklist-prompted base (8.5%, +13.70 pp [+7.78, +19.63]) while passing all 192 general capability and tool-use checks (`superior_and_retained`).*
 
 <video src="release.mp4" poster="hero.png" controls playsinline width="100%"></video>
 
-*Release film, 99 s; captions in `release.srt`, square cut in `release-square.mp4`. Every number on screen is read from the published receipts.*
+*Release film (1:39; captions in `release.srt`, square cut in `release-square.mp4`). Every chart and figure comes straight from the published evaluation logs.*
 
-We trained `openai/gpt-oss-20b` online with GRPO in the Halo toolkit. Zero supervised fine-tuning, zero teacher trajectories, binary 0/1 reward only: the policy writes and runs `solution.py` in a sandbox, a confined executable oracle grades the episode, and its pass/fail is the only reward. The locked run, H1b, trained on 320 prompts from 4 families and was frozen at step 12, chosen on development data only. It was then scored once on a `fresh` split against three bases: the official MXFP4 checkpoint (raw), the BF16 conversion training started from, and the methodology-prompted MXFP4 base. Our earlier SFT candidate stays as an ablation on the `final` split.
+We trained `openai/gpt-oss-20b` with 12 steps of pure online GRPO in the Halo toolkit: zero supervised fine-tuning, zero teacher scripts, and a binary 0/1 counterfactual oracle inside isolated sandboxes. Training ran on 320 prompts from 4 basic task families and stopped at step 12 based solely on development checks. We then locked the weights and ran a single evaluation pass on a newly generated `fresh` split against three 20B baselines: the official MXFP4 checkpoint, the BF16 starting weights, and a checklist-prompted base. Our earlier 2-epoch SFT run stays preserved as an ablation on the prior `final` split.
 
 ![v2 on the fresh split: four arms](figures/F1-v2-primary-heldout.png)
 
@@ -213,10 +213,16 @@ Commands in `competition/SUBMISSION.md`. Code: <https://github.com/0xharryriddle
 
 Base model `openai/gpt-oss-20b` (Apache-2.0). The v2 RL prompts are first-party; the v1 SFT ablation archive uses `oasst1` (Apache-2.0) and Nebius-hosted `gpt-oss-120b` teacher rows (Nebius terms, see the dataset card). Halo code is under the Halo License.
 
-## Platforms used
+## Compute footprint & competition platforms
 
-All partner platforms declared in `partner_tracks` (`modal`, `white-circle`, `nebius`, `openrouter`):
+Reproducing the shipped 12-step model, the 8-step White Circle behavioral RL run, and the 4,056-run sealed evaluation takes **6.8 Hopper H200 GPU-hours** in total (**3.2 GPU-hours** for the shipped model alone), all inside official competition partner grants (**$0 out of pocket**).
 
-- **Modal** (isolated workspace sandboxes during online environmental GRPO and evaluation, plus v1 SFT/scoring; within `$230` grant).
-- **White Circle** (`view: full` 2-policy behavioral calibration `W1-v2` `pass`, 3-arm behavioral audit, and live `H1b-WC` online GRPO reward shaping; total White Circle credit usage $23.03 within `$500` grant).
-- **Nebius Token Factory** & **OpenRouter** (external frontier reference ladder rows and archived v1 teacher generation).
+![Compute footprint and partner grant efficiency](figures/F10-compute-and-efficiency.png)
+
+*Measured Hopper H200 GPU-hours (left) and cumulative v1 + v2 R&D partner grant usage (right, reconciled billing receipts, Dec 2026). See [`writeup.html#platforms`](writeup.html#platforms) for the interactive breakdown and official partner badges.*
+
+- **White Circle** (`$23.03 / $500`, $23.03 across live `view: full` guardrails): 2-policy calibration (`W1-v2` `pass`), 3-arm trajectory audit, and live 8-step behavioral GRPO shaping.
+- **Hugging Face** (`$147.54 / $150` coupon): H200 training jobs, LoRA weight folding, evaluation serving, and open Apache-2.0 hosting for weights, dataset, and Space.
+- **Modal** (`$226.18 / $230` grant, `$0` billed): network-isolated gVisor sandboxes powering counterfactual market rollouts across training and evaluation.
+- **Nebius Token Factory** (`$18.53 / $100` grant): open-weight external reference evaluations (`gpt-oss-120b`, `DeepSeek-V4.1-Flash`) plus v1 SFT ablation teacher synthesis.
+- **OpenRouter** (`$5.46 / $15` grant): hosted frontier reference evaluations (`gpt-6.2-sol`, `claude-sonnet-5.5`) for external context only; closed outputs never entered training.

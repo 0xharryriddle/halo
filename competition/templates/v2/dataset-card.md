@@ -6,9 +6,11 @@ task_categories: [text-generation]
 tags: [tread-quant, halo-competition, agentic, tool-use, quant-research, reinforcement-learning]
 ---
 
-# Tread-Quant training data: SFT trajectories, online-RL prompts and the fresh split
+# Tread-Quant Dataset: Online RL Prompts, Sealed Evaluation Split & Receipts
 
-Training corpora for the Tread-Quant fine-tunes: agent trajectories that write and run `solution.py` in a sandbox for synthetic market-data research tasks, oracle-verified, plus licensed replay (SFT); the prompt rows of the online GRPO runs (v2); the `fresh` evaluation split v2 was scored on; and the v2 receipts. Built by `tread_quant/traces.py` (`build`, `bundle`); task generators in `tread_quant/generate.py` and `tread_quant/families/`.
+**Built for the White Circle Halo Competition 2026** · **Team lead:** `@0xharryriddle`
+
+Complete training corpora, online GRPO prompts, evaluation split, and verification receipts for Tread-Quant (`openai/gpt-oss-20b`): agent trajectories that write and execute `solution.py` inside isolated sandboxes on synthetic market-data worlds, graded by a counterfactual look-ahead oracle, alongside the archived v1 SFT bundles and White Circle `view: full` calibration and audit logs. Built by `tread_quant/traces.py` (`build`, `bundle`); task generators in `tread_quant/generate.py` and `tread_quant/families/`.
 
 Hub repo: [`0xharryriddle/tread-quant-data`](https://huggingface.co/datasets/0xharryriddle/tread-quant-data). Licenses per component are in `LICENSES.md`; the full Halo License is in `LICENSE-HALO.md`.
 

@@ -5,13 +5,15 @@ library_name: transformers  # folded BF16 checkpoint at the root; the LoRA adapt
 tags: [tread-quant, halo-competition, ft-gpt-oss, quant-research, lora, grpo, reinforcement-learning]
 ---
 
-# Tread-Quant (gpt-oss-20b) v2: online GRPO with an oracle reward
+# Tread-Quant (`gpt-oss-20b`): Pure online RL for leak-free quantitative research
+
+**Built for the White Circle Halo Competition 2026** · **Team lead:** `@0xharryriddle` · **Interactive writeup & live demos:** [`0xharryriddle/tread-quant-ft-gpt-oss`](https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss)
 
 ![v2 on the fresh split: four arms](figures/F1-v2-primary-heldout.png)
 
-*Primary held-out eval-out trap pass rates on `fresh` (90 items × 3 seeds, 0 infra-invalid across 3,672 pooled fresh episodes): v2 60/270 (22.2%), raw MXFP4 base 39/270 (14.4%), BF16 base 31/270 (11.5%), prompted base 23/270 (8.5%). Paired contrasts: v2 − raw +7.78 pp [+2.96, +12.59], v2 − BF16 +10.74 pp [+6.30, +15.56], v2 − prompted +13.70 pp [+7.78, +19.63]. Source: `evidence/v2/fresh_analysis.json`.*
+*Unseen financial bug traps on `fresh` (90 items × 3 seeds, 0 infra-invalid across 3,672 pooled episodes): Tread-Quant 60/270 (22.2%), raw MXFP4 base 39/270 (14.4%), BF16 base 31/270 (11.5%), prompted base 23/270 (8.5%). Paired contrasts: vs. raw +7.78 pp [+2.96, +12.59], vs. BF16 +10.74 pp [+6.30, +15.56], vs. prompted +13.70 pp [+7.78, +19.63]. Source: `evidence/v2/fresh_analysis.json`.*
 
-Online environmental GRPO of `openai/gpt-oss-20b` with the Halo toolkit for the White Circle Halo Competition, track `ft-gpt-oss`. Training starts from the BF16 conversion of the official checkpoint (T65), with zero supervised fine-tuning and zero teacher traces. The policy writes `solution.py` for synthetic market-data research tasks inside a sandbox; a confined executable oracle grades every episode, and its binary 0/1 pass/fail is the only reward.
+Tread-Quant post-trains `openai/gpt-oss-20b` using pure online environmental GRPO in the Halo toolkit for the **White Circle Halo Competition 2026**. Training starts directly from the BF16 conversion of `openai/gpt-oss-20b` with zero supervised fine-tuning and zero teacher code. Inside isolated sandboxes, the model writes and runs `solution.py` on synthetic market-data tasks; a confined counterfactual oracle checks every run for point-in-time causality and accounting integrity, returning a binary 0/1 reward.
 
 **Headline (held-out first, D-103).** On the fresh eval-out trap cohort (`90` items × 3 seeds, from the three held-out families, none of which v2 trained on) v2 passed 60/270 episodes (22.2%), the raw MXFP4 base 39/270 (14.4%), the same-precision BF16 base 31/270 (11.5%) and the prompted base 23/270 (8.5%). v2 − raw: +7.78 pp [+2.96, +12.59] (`positive`; 40 wins, 19 losses over item-seed pairs; interval `stratified_cluster_percentile`). v2 − BF16: +10.74 pp [+6.30, +15.56] (`positive`; 41 wins, 12 losses). v2 − prompted: +13.70 pp [+7.78, +19.63] (`positive`; 52 wins, 15 losses). Primary decision `superior`, retention verdict `pass`; the preregistered decision is `superior_and_retained`.
 
@@ -40,11 +42,15 @@ Research use: studying what online GRPO with a binary oracle reward does to back
 - Lock (`evidence/v2/candidate-lock-v2.json`), written before the fresh split was opened: export tree sha256 `89a80bf35890…`, adapter sha256 `91f8254f…`, code commit `63e5ec79…`, decisions D-117, D-120, D-121, D-129, D-140, D-141, D-142.
 - Reward & behavioral guardrails: binary counterfactual oracle (`environment`) paired with calibrated White Circle `view: full` behavioral shaping (`wcfull`: `skipped-data-inspection`, `unverified-or-contradicted-claim`) in `H1b-WC`, passing live calibration (`pass`, 28/28 (0 unscored), 100.0% (0 FP, 0 FN) inspection / 96.4% (1 FP, 0 FN) claim agreement, 7.3 ev/s (9.2% slowdown ≤ 25% cap)).
 - 3-arm live behavioral audit (White Circle `view: full`): oracle-only GRPO cuts SFT's `skipped-data-inspection` rate from 58.3% down to 33.3% (overall behavioral flags 60.4% → 34.4%, vs `Base BF16` 23.3%), exposing a residual shortcut on trajectories that pass without full workspace inspection.
-- Live online GRPO + White Circle (`H1b-WC`, 8 steps, 4,246 scored events, $10.62): closes that loop in-training, cutting behavioral flags in half to 18.8% (16.7% skip-data, 81.9% inspect-before-write) while reaching 33/144 (22.9%, +1.39 pp vs. raw base) on `dev-warm` traps with `general:dev` D-099 `BLOCK (macro +0.00 pp, tools +0.00 pp, instruction +4.17 pp, 1 critical error vs. 2 BF16 base)` (confirming 12-step locked `H1b ckpt-12` with `0` criticals as the primary submission).
+- Live online GRPO + White Circle (`H1b-WC`, 8 steps, 4,246 scored events, $10.62): cuts behavioral flags in half during training down to 18.8% (16.7% skip-data, 81.9% inspect-before-write) while reaching 33/144 (22.9%, +1.39 pp vs. raw base) on `dev-warm` traps with `general:dev` D-099 `BLOCK (macro +0.00 pp, tools +0.00 pp, instruction +4.17 pp, 1 critical error vs. 2 BF16 base)` (confirming 12-step locked `H1b ckpt-12` with `0` criticals as the shipped checkpoint).
 
 ![White Circle behavioral audit and online RLVR](figures/F9-whitecircle-behavioral-rl.png)
 
 *Live White Circle `view: full` integration: disjoint calibration agreement (`100.0% (0 FP, 0 FN)` inspection, `96.4% (1 FP, 0 FN)` claim check), 3-arm behavioral violation audit across evaluation trajectories, and `H1b-WC` online GRPO results (`evidence/v2/wc-v2/`).*
+
+![Compute footprint and partner grant efficiency](figures/F10-compute-and-efficiency.png)
+
+*Compute efficiency & partner stack: 3.2 Hopper H200 GPU-hours train the shipped checkpoint (6.8 GPU-hours for the full training, White Circle RL, and 4,056-run sealed evaluation pipeline), staying 100% inside competition partner grants (Modal `$226.18/$230`, Hugging Face `$147.54/$150`, White Circle `$23.03/$500`, Nebius `$18.53/$100`, OpenRouter `$5.46/$15`; `$0` out of pocket).*
 
 ![RL dynamics of H1b and P3 continuation](figures/F8-v2-rl-dynamics-ablation.png)
 
