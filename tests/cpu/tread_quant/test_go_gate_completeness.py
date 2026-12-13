@@ -1,5 +1,7 @@
 """A partial or duplicated LFO rerun must not decide the binding gate."""
 
+import pytest
+
 from scripts.tread.evaluate_go_gate import lfo_completeness
 
 IDS = [f"i{n:02d}" for n in range(28)]
@@ -60,3 +62,7 @@ def test_other_variants_do_not_count() -> None:
     cand = [_ep("a", i) for i in range(4)] + [_ep("a", i, variant="clean_twin") for i in range(4, 8)]
     report = lfo_completeness(cand, _rows(["a"], range(4)), samples=4, expected_ids=["a"], declared_items=1)
     assert report["complete"] is True
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

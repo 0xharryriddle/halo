@@ -811,3 +811,7 @@ def test_config_page_carries_titles_and_the_decision_range(tmp_path):
         {"id": "D-100", "date": "2026-12-07", "title": "First kept."},
         {"id": "D-101", "date": "2026-12-08", "title": "Last kept."},
     ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

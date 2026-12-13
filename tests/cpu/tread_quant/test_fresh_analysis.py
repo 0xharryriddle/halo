@@ -17,8 +17,6 @@ from scripts.tread.eval_matrix import option
 from tread_quant.items import CLEAN_TWIN, CONTRACT_VERSION, FRESH, TRAP
 from tread_quant.sandbox import BwrapExecutor
 
-pytestmark = pytest.mark.cpu
-
 PIN = "b" * 40
 ORIGIN = "/outputs/src/" + PIN + ".bundle"
 
@@ -489,3 +487,7 @@ def test_fresh_analysis_filtered_bundle_and_cli(tmp_path, capsys):
     assert saved["secondary"]["pooled"]["scheduled_items"] == 300
     stdout = capsys.readouterr().out
     assert "OVERALL VERDICT: superior_and_retained" in stdout
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

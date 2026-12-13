@@ -584,3 +584,7 @@ def test_bare_string_parameter_matches_the_environment_rule_for_every_tool(datas
         assert bare_string_parameter({"function": {"name": "run_python", "parameters": {}}}) is None
     finally:
         env.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

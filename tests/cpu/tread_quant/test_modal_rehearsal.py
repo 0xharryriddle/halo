@@ -251,9 +251,10 @@ def test_execute_preserves_the_receipt_without_staging_sealed_blobs(
 
     def add_local_dir(local_path, *, remote_path):
         stage = local_path / "checkout"
+        remote = "halo"
         assert _git(stage, "rev-parse", "HEAD") == commit
         assert _git(stage, "status", "--porcelain") == ""
-        assert _git(stage, "show", "halo/competition:competition/submission.yaml") == "schema: 1"
+        assert _git(stage, "show", f"{remote}/competition:competition/submission.yaml") == "schema: 1"
         assert not (stage / LOCKED).exists()
         result = subprocess.run(["git", "-C", str(stage), "show", f"HEAD:{LOCKED}"], capture_output=True)
         assert result.returncode != 0 and not result.stdout
@@ -338,24 +339,25 @@ def test_execute_preserves_the_receipt_without_staging_sealed_blobs(
 
 def test_check_scope_expands_and_balances_tracked_cpu_files(checkout, tmp_path):
     repo, _, _ = checkout
-    test_root = repo / "tests/cpu"
+    area = "area"
+    test_root = repo / "tests/cpu" / area
     for name in (
-        "area/test_a.py",
-        "area/sub/test_b.py",
-        "area/test_c.py",
-        "area/conftest.py",
+        "test_a.py",
+        "sub/test_b.py",
+        "test_c.py",
+        "conftest.py",
     ):
         path = test_root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
     _git(repo, "add", "tests")
-    (test_root / "area/test_untracked.py").touch()
+    (test_root / "test_untracked.py").touch()
     scope = tmp_path / "scope"
-    scope.write_text("tests/cpu/area\ntests/cpu/area/test_a.py\n")
+    scope.write_text(f"tests/cpu/{area}\ntests/cpu/{area}/test_a.py\n")
 
     assert rehearsal._split_check_scope(repo, scope, 2) == [
-        ["tests/cpu/area/sub/test_b.py", "tests/cpu/area/test_c.py"],
-        ["tests/cpu/area/test_a.py"],
+        [f"tests/cpu/{area}/sub/test_b.py", f"tests/cpu/{area}/test_c.py"],
+        [f"tests/cpu/{area}/test_a.py"],
     ]
     with pytest.raises(ValueError, match="--shards"):
         rehearsal._split_check_scope(repo, scope, 4)
@@ -421,14 +423,15 @@ def test_checks_verdict_requires_clean_guards_and_completed_allowlisted_shards(
 
 def test_check_admission_reserves_each_nonpreemptible_shard(checkout, tmp_path, capsys):
     repo, _, out = checkout
-    test_root = repo / "tests/cpu/area"
+    area = "area"
+    test_root = repo / "tests/cpu" / area
     test_root.mkdir(parents=True)
     for name in ("test_a.py", "test_b.py"):
         (test_root / name).touch()
     _git(repo, "add", "tests")
     _git(repo, "commit", "--quiet", "-m", "Add test scope")
     scope = tmp_path / "scope"
-    scope.write_text("tests/cpu/area\n")
+    scope.write_text(f"tests/cpu/{area}\n")
     args = [
         "--check-scope",
         str(scope),
@@ -462,14 +465,15 @@ def test_check_admission_reserves_each_nonpreemptible_shard(checkout, tmp_path, 
 
 def test_preemptible_checks_bill_the_list_rate(checkout, tmp_path, capsys):
     repo, _, out = checkout
-    test_root = repo / "tests/cpu/area"
+    area = "area"
+    test_root = repo / "tests/cpu" / area
     test_root.mkdir(parents=True)
     for name in ("test_a.py", "test_b.py"):
         (test_root / name).touch()
     _git(repo, "add", "tests")
     _git(repo, "commit", "--quiet", "-m", "Add test scope")
     scope = tmp_path / "scope"
-    scope.write_text("tests/cpu/area\n")
+    scope.write_text(f"tests/cpu/{area}\n")
     price = _pricing(tmp_path, "modal-image-checks", "0.2226", 1, "0.01")
     args = ["--check-scope", str(scope), "--shards", "2", "--commit", _git(repo, "rev-parse", "HEAD")]
     args += ["--out", str(out), "--workspace", WORKSPACE, "--max-usd", "1", "--pricing", price, "--preemptible"]

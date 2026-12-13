@@ -225,3 +225,7 @@ def test_the_phase3_6fam_config_is_p3_with_kl_anchor_cutoff_recovery_and_6fam_da
         "max_length_cutoff_recoveries": 2,
     }
     parser_for("grpo/environmental.py").parse_yaml_file(str(path))
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

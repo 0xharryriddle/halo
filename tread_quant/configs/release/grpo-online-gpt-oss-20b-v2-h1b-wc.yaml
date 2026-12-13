@@ -1,0 +1,113 @@
+# v2 White Circle release recipe: H1b-WC, the 8-step live H200 behavioral RL ablation (checkpoint-8, adapters/h1b-wc/).
+# The run's pinned runtime.yaml (sha256 cca4fb93..., commit 4b015c56) with portable release edits and nothing else:
+# dataset and manifest point at the published rows (tread-quant-data `rl/h1b/`: the exact 320-row four-family subset
+# shared verbatim with H1b, rows sha256 6dc85fc0..., and train.manifest.jsonl), launcher network/output wiring
+# (rollout_server_configs, rollout_sync_topology, train_trajectory_dir, events_ledger) is reset to portable defaults,
+# eval_strategy is written as the quoted string "no", and deployment-specific White Circle UUIDs are restored to
+# `${WHITECIRCLE_ENVIRONMENT_ID}` and the two calibrated policy names (`tread_quant/whitecircle/full/policies.json`).
+#
+# Stage the T65 BF16 conversion at /outputs/oss-base-bf16 (scripts.tread.convert_gpt_oss_bf16) and fetch the rows:
+#   hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "rl/h1b/*" --local-dir data/tread_quant/hub
+# Provision and calibrate the two view:full policies in your White Circle environment (default region: us;
+# see tread_quant/RUNBOOK.md and `python -m tread_quant.whitecircle_full score --live ...`), then export your
+# White Circle API key as WHITECIRCLE_API_KEY (Halo's scorer env var; e.g. `export WHITECIRCLE_API_KEY="${WHITE_CIRCLE_API_KEY:?}"`),
+# along with WHITECIRCLE_ENVIRONMENT_ID, WHITECIRCLE_POLICY_IDS, WHITECIRCLE_REGION=us, MODAL_TOKEN_ID, and MODAL_TOKEN_SECRET.
+# Replay on HF Jobs (2x H200: 1 trainer + 1 vLLM rollout server; preview without --execute, add --execute to submit):
+#   python -m scripts.tread.launch_hf_online_grpo \
+#     --config tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b-wc.yaml \
+#     --family gpt-oss --gpu h200 --attn-implementation eager --trainer-gpus 1 --servers 1 \
+#     --calibration-receipt <passing-w1-v2-receipt.json> --commit <sha> --origin <repo-url-or-bundle> \
+#     --group <run> --bucket <owner/bucket> --namespace <ns> --sandbox-workspace <modal-ws> \
+#     --max-usd <cap> --pricing <pricing.json> --max-steps 8
+# Direct single-node replay (scripts.tread.retrain is oracle-only and refuses external reward terms): start vLLM in the
+# rollout image on port 8000, substitute your deployed environment_id and policy UUIDs into a scratch copy, then run:
+#   torchrun --nproc_per_node=1 scripts/training/grpo/environmental.py <scratch-copy.yaml>
+# Online RL samples at temperature 1.0 against live Modal sandboxes and White Circle: replay reproduces the recipe, not identical weights.
+
+attn_implementation: eager
+balance_token_mass: true
+beta: 0.0
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+context_fields: [item_id]
+dataset: data/tread_quant/hub/rl/h1b/rows.jsonl
+degenerate_groups_exclude_external_terms: true
+drop_degenerate_groups: true
+early_stop_logratio_gap: 0.015
+early_stop_on_skipped_updates: true
+enable_prefetch: true
+environment_kwargs:
+  carry_reasoning: current_turn
+  grader_backend: sandbox
+  manifest: data/tread_quant/hub/rl/h1b/train.manifest.jsonl
+  reasoning_effort: medium
+  sandbox_backend: modal
+  sandbox_options: {cpu: 1.0, memory_mb: 2048}
+environment_type: tread_quant
+episode_timeout: 1800.0
+eval_strategy: "no"
+expert_parallel_size: 1
+force_chat_template: true
+fp32_grad_reduce: true
+fsdp_reshard_after_forward: false
+gradient_accumulation_steps: 32
+gradient_checkpointing_kwargs: {use_reentrant: true}
+isr_geo_band_max: 1.05
+isr_geo_band_min: 0.95
+isr_opsm_delta: 0.05
+isr_veto_min: 0.0001
+learning_rate: 1e-05
+log_phase_times: true
+logging_steps: 1
+lora_alpha: 64
+lora_r: 32
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_up_proj, down_proj]
+loss_type: dapo
+lr_scheduler_type: cosine
+mask_truncated_completions: false
+max_prompt_length: 4096
+max_retries: 1
+max_steps: 8
+max_train_row_tokens: 16384
+max_turns: 8
+merge_expert_lora_on_save: false
+model_name_or_path: /outputs/oss-base-bf16
+moe_balancing: none
+num_generations: 8
+output_dir: checkpoints/grpo-online-gpt-oss-20b-v2-h1b-wc
+per_device_train_batch_size: 1
+report_to: none
+request_timeout: 600.0
+reset_sinks: false
+rewards:
+- {source: environment}
+- source: whitecircle
+  name: wcfull
+  weight: 0.15
+  view: full
+  environment_id: "${WHITECIRCLE_ENVIRONMENT_ID}"
+  policies: [skipped-data-inspection, unverified-or-contradicted-claim]
+  max_events: 15000
+  events_ledger: whitecircle-events.json
+rollout_actor_budget: 8
+rollout_backend: vllm
+rollout_connection_timeout: 900
+rollout_max_episode_tokens: 9216
+rollout_max_tokens: 2560
+rollout_server_configs:
+- {url: "http://localhost:8000", group_port: 51216}
+rollout_stop_tokens: ["<|call|>"]
+rollout_temperature: 1.0
+rollout_top_p: 1.0
+routing_replay: rollout
+save_steps: 4
+save_total_limit: 4
+scale_rewards: batch
+scale_rewards_std_floor: 0.2
+seed: 42
+skip_update_masked_frac: 0.4
+temperature: 1.0
+top_entropy_quantile: 1.0
+truncation_alarm_rate: 0.8
+use_chunked_grpo_logprobs: true
+use_peft: true
+warmup_steps: 3

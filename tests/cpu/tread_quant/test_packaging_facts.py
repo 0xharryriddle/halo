@@ -114,3 +114,7 @@ def test_general_rows_name_intervals_that_rest_on_no_or_few_discordant_items():
     assert "Hoeffding fallback" in facts["g.row.math_knowledge"]
     assert "only 2 discordant items" in facts["g.row.python"]
     assert facts["g.row.tools"].endswith("[\u221231.25, \u22128.33] | \u22125.00 pp | within cap |")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

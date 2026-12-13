@@ -96,3 +96,7 @@ def test_the_fresh_split_reuses_the_final_composition_and_refuses_to_run_unsalte
         generate(tmp_path, "fresh", plan=plan, run_admission=True)
     with pytest.raises(ValueError, match="--admit"):
         generate(tmp_path, "fresh", plan=plan, salt="after-freeze")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

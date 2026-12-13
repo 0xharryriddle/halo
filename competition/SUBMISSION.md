@@ -14,6 +14,19 @@
 
 Tread-Quant post-trains `openai/gpt-oss-20b` on research-code tasks checked by a confined executable oracle. `tread_quant/generate.py` builds trap-and-clean-twin research tasks. The submitted candidate, v2, is online environmental GRPO in Halo: a vLLM server samples episodes from the current policy against the live Tread-Quant environment, and the oracle's pass/fail is the only reward. It starts from the BF16 conversion of the base (T65) and is the H1b run: 4 families (`holdout-selection, no-edge, return-algebra, survivorship`), 320 prompt rows, LoRA r=32/α=64, LR 1e-05 `cosine`, β=0, 4 groups × 8 generations per step, attention `eager` on H200. The locked checkpoint is step 12 of 25. The earlier LoRA SFT candidate (v3b) stays as an ablation on the `final` split and is not rescored.
 
+## Core Halo diff summary (23 files changed vs `base_commit`, 0 Docker image rebuilds)
+
+All changes against `base_commit` (`3a2f14edf675a35eb8330a781918df6909521524`) in core Halo (`docker/` and `halo/`) are strictly opt-in or additive and execute inside the stock Halo container images with zero image rebuilds:
+
+| Core Halo group | Files | Why touched | Compatibility |
+|---|---:|---|---|
+| `docker/vllm/plugins/gpt_oss_text_tool_parser.py` | 1 | Recovers bare-payload Harmony calls on single-string-parameter tools (`run_python`, `run_bash_command`) when the model omits JSON braces | Additive fallback mounted into stock vLLM container; valid JSON calls unchanged |
+| `halo/environments/` (`environment_base.py`, `registry.py`, `episodes/messages.py`, `rollout_config.py`) | 4 | Registers `tread_quant` and `tread_general`, unifies prompt rendering, and supports optional reasoning preservation across SFT, RL, and eval | Strictly opt-in via environment type and explicit config flags |
+| `halo/entrypoints/` & `halo/environments/rollouts/` (`code_contests_eval.py`, `eval_contract.py`, `generic_env_eval.py`, `eval_runner.py`, `ray_actors.py`) | 5 | Derives deterministic per-row/sample/request evaluation seeds (D-112 fix) and preserves per-episode error records in trajectory logs | Backward-compatible defaults; eliminates shared-seed collapse |
+| `halo/environments/sandbox/` (`modal_sandbox.py`, `program_runner.py`, `runner_messages.py`, `runner_session.py`) | 4 | Seals staged fit artifacts before releasing holdout prices and hardens Modal sandbox execution lifecycles | Opt-in via staged-fit environment hooks; standard sandboxes unaffected |
+| `halo/rewards/` (`scorers/whitecircle.py`, `terms.py`) | 2 | Adds `view: full` whole-conversation White Circle trajectory scoring, hard event caps, pacing, event ledgers, and explicit policy selectors | Gated behind `source: whitecircle` reward configs |
+| `halo/trainers/grpo/`, `halo/configs/`, & `halo/data/` (`environmental/step_batch.py`, `offline/{group_rows,pipeline_loss,trainer}.py`, `configs/grpo_{environmental,offline}.py`, `data/collators/offline_grpo.py`) | 7 | Adds opt-in `degenerate_groups_exclude_external_terms` (keeping external guardrails out of oracle-tie group dropping) and assistant-only multi-turn offline GRPO masking | Default config flags preserve stock Halo GRPO behavior verbatim |
+
 ## Result (held-out result first)
 
 On the fresh eval-out trap cohort (90 items × 3 seeds, three held-out families v2 did not train on) v2 passed 60/270 (22.2%) against 39/270 (14.4%) for the raw MXFP4 base, 31/270 (11.5%) for the BF16 base and 23/270 (8.5%) for the prompted base. The preregistered decision is `superior_and_retained` (v2 − raw +7.78 pp [+2.96, +12.59], `positive`; v2 − prompted +13.70 pp [+7.78, +19.63], `positive`). Precision control, BF16 base − raw: −2.96 pp [−8.52, +2.59] (`inconclusive`). Per seed: v2 17/17/26, raw 12/12/15, BF16 5/12/14, prompted 7/6/10 (of 90); seeds are derived per row, sample and request (the D-112 fix).
@@ -23,31 +36,51 @@ On trained families, new worlds (eval-in; not generalisation): v2 93/378 against
 Selection was governed by development criteria (`dev-warm` traps 46/144 vs `dev-warm-raw` 31/144, +10.42 pp [+0.69, +20.83]; `general:dev` D-099 `pass`, 0 candidate criticals) and locked under documented exception `D-141` prior to opening the single-shot `fresh` split (LFO-28: 28/224 vs BF16 31/224, −1.34 pp [−7.14, +4.02]; export tree `89a80bf35890…`, adapter sha256 `91f8254f…`, recipe sha256 `7f64724d…`, release recipe `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml`, decisions D-117, D-120, D-121, D-129, D-140, D-141, D-142).
 
 **White Circle `view: full` behavioral verification & RLVR shaping.** Two complementary multi-turn behavioral policies (`skipped-data-inspection`, `unverified-or-contradicted-claim`) inspect tool arguments and final claims under an execution event cap:
-- Live dev calibration (`W1-v2`, 28 disjoint trajectories): **`pass`**, 28/28 (0 unscored), 100.0% (0 FP, 0 FN) on data inspection, 96.4% (1 FP, 0 FN) on claim verification, 7.3 ev/s (9.2% slowdown ≤ 25% cap).
-- Live 3-arm audit across evaluation trajectories: oracle-only GRPO cuts SFT's `skipped-data-inspection` rate from 58.3% to 33.3% (overall flags 60.4% → 34.4%, vs `Base BF16` 23.3%), exposing a residual shortcut on trajectories that pass without full workspace inspection.
-- Live online GRPO + White Circle `view: full` (`H1b-WC`, 8 steps, 4,246 scored events, $10.62): cuts behavioral shortcutting in half (18.8% any / 16.7% skip-data vs. 34.4% oracle-only H1b, 81.9% inspect-before-write) while reaching 33/144 (22.9%, +1.39 pp vs. raw base) on `dev-warm` traps with `general:dev` D-099 `BLOCK (macro +0.00 pp, tools +0.00 pp, instruction +4.17 pp, 1 critical error vs. 2 BF16 base)` (confirming 12-step locked `H1b ckpt-12` with `0` criticals as the primary submission).
+- Live pre-eval calibration (`W1-v2`, `evidence/v2/wc-v2/calibration.jsonl`, 28 pre-eval runs: 25 dev + 3 train, 0 eval overlap): **`pass`**, 28/28 (0 unscored), 100.0% (0 FP, 0 FN) on data inspection, 96.4% (1 FP, 0 FN) on claim verification, 7.3 ev/s (9.2% slowdown ≤ 25% cap).
+- Live 3-arm audit across evaluation trajectories (3,607 events incl. demos): oracle-only GRPO cuts SFT's `skipped-data-inspection` rate from 58.3% to 33.3% (overall flags 60.4% → 34.4%, vs `Base BF16` 23.3%), exposing a residual shortcut on trajectories that pass without full workspace inspection.
+- Live online GRPO + White Circle `view: full` (`H1b-WC`, release recipe `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b-wc.yaml`, 8 steps, 4,246 live RL events / $10.62; 8,880 full-trace v2 events / $23.03 total across all White Circle phases): cuts behavioral shortcutting in half (18.8% any / 16.7% skip-data vs. 34.4% oracle-only H1b, 81.9% inspect-before-write) while reaching 33/144 (22.9%, +1.39 pp vs. raw base) on `dev-warm` traps with `general:dev` D-099 `BLOCK (macro +0.00 pp, tools +0.00 pp, instruction +4.17 pp, 1 critical error vs. 2 BF16 base)` (confirming 12-step locked `H1b ckpt-12` with `0` criticals as the primary submission).
 
 Ablations: the KL-anchored P3 continuation (checkpoints 5, 10; dev-warm traps 46/144 / 42/144; `general:dev` D-099 `block` / `block`) and v1 SFT baseline (`final` split: 9/270 vs raw 28/270, −7.04 pp [−11.11, −2.96]) confirm why pure on-policy GRPO outperforms SFT on unseen transfer and general retention.
 
 ## How to reproduce
 
+**1. Live CPU counterfactual oracle verification (no GPU or credentials required):**
+
+```bash
+python -m tread_quant.selfcheck --split train --family signal-timing --indices 0 --backend bwrap
+```
+
+Confirms locally in bubblewrap that a `.shift(-1)` leaking mutant fails `future_perturbation` while the causal reference passes `2/2` (trap + matched clean twin).
+
+**2. Stage the BF16 base, retrain online GRPO, and fold `checkpoint-12`:**
+
 The manifest's training command is the online GRPO release recipe; the candidate is the H1b checkpoint locked before the fresh split was opened. `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit. The first `retrain` call previews the run and prints the vLLM server command and image to start first; the second trains.
 
 ```bash
+OSS_SNAPSHOT="$(hf download openai/gpt-oss-20b --revision 6cee5e81ee83917806bbde320786a8fb61efebee)"
+HF_HUB_OFFLINE=1 python -m scripts.tread.convert_gpt_oss_bf16 --source "$OSS_SNAPSHOT" --out /outputs/oss-base-bf16
+HF_HUB_OFFLINE=1 python -m scripts.tread.convert_gpt_oss_bf16 --verify /outputs/oss-base-bf16
+
 hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "rl/h1b/*" --local-dir data/tread_quant/hub
 python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml --out "${HALO_SCRATCH:?}/oss-v2-retrain"
 python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml --out "${HALO_SCRATCH:?}/oss-v2-retrain" --execute
+
+python scripts/after_training/merge_peft_adapters.py \
+  --adapter_dir "${HALO_SCRATCH:?}/oss-v2-retrain/training/checkpoint-12" \
+  --output_dir "${HALO_SCRATCH:?}/oss-v2-merged" --streaming
 ```
 
-The recorded episode sandbox is Modal and needs `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`; `--sandbox-backend bubblewrap` replays without them.
+The recorded episode sandbox is Modal and needs `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`; `--sandbox-backend bubblewrap` replays without them. The companion 8-step White Circle `view: full` behavioral RL ablation is reproduced with `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b-wc.yaml` (requires `WHITECIRCLE_API_KEY`, `WHITECIRCLE_ENVIRONMENT_ID`, and `WHITECIRCLE_POLICY_IDS`).
 
-Scoring on the submitted checkout:
+**3. Stage the `fresh` split and score offline on the submitted checkout (`--engine auto` works on Docker Compose hosts and inside the public Halo container):**
 
 ```bash
-bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" --eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
+hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "fresh/*" --local-dir "${HALO_SCRATCH:?}/tread-quant-data"
+export FRESH_DATA="${HALO_SCRATCH:?}/tread-quant-data/fresh"
+bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" --eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine auto
 ```
 
-Checkpoint: `0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2` (folded BF16 at the root, primary adapter under `adapters/h1b-ckpt12/`, White Circle `view: full` adapter under `adapters/h1b-wc/`). Data, the fresh split and receipts: `0xharryriddle/tread-quant-data` (`rl/h1b/`, `rl/p3-6fam/`, `fresh/`, `evidence/v2/`).
+Checkpoint: `0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2` (folded BF16 at the root, primary adapter under `adapters/h1b-ckpt12/`, White Circle `view: full` adapter under `adapters/h1b-wc/`). Data, fresh split, receipts, and coding-agent trajectories: `0xharryriddle/tread-quant-data` (`rl/h1b/`, `rl/h1b-wc/`, `rl/p3-6fam/`, `fresh/`, `evidence/v2/`, `evidence/v2/wc-v2/calibration.jsonl`, `trajectories/trajectories-v2-clean.tar.zst`, `trajectories/trajectories-v2-antigravity-clean.tar.zst`).
 
 ## What it builds on
 
@@ -55,7 +88,7 @@ Halo, `openai/gpt-oss-20b` (Apache-2.0), Modal sandboxes, and White Circle `view
 
 ## Scope and reproducibility notes
 
-Single online GRPO training trajectory (4 groups × 8 rollouts per step); live rollout sampling reproduces the training distribution and verified gains cleanly, while exact weights depend on live rollout trajectories. Development selection followed exception `D-141` ahead of fresh locking; offline Docker scoring runs on the submitted commit via `--offline --engine docker`, and online retraining runs on `1+1 H200` with Modal (or `--sandbox-backend bubblewrap` for local execution without Modal credentials). Synthetic quant research environments measure point-in-time backtesting hygiene and invariance rather than live market execution.
+Single online GRPO training trajectory (4 groups × 8 rollouts per step); live rollout sampling reproduces the training distribution and verified gains cleanly, while exact weights depend on live rollout trajectories. Development selection followed exception `D-141` ahead of fresh locking; offline scoring runs on the submitted commit via `--offline --engine auto` (supporting both Docker Compose hosts and execution inside the public Halo container), and online retraining runs on `1+1 H200` with Modal (or `--sandbox-backend bubblewrap` for local execution without Modal credentials). Synthetic quant research environments measure point-in-time backtesting hygiene and invariance rather than live market execution.
 
 ## Acknowledgment
 

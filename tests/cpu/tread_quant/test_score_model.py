@@ -37,15 +37,29 @@ def test_cli_requires_model_seed_and_eval_data():
         score_model.parse_args(["--model", "team/result", "--seed", "7"])
     assert exc.value.code == 2
     args = score_model.parse_args(["--model", "team/result", "--seed", "7", "--eval-data", "team/final"])
-    assert (args.model, args.seed, args.eval_data, args.engine, args.track, args.out) == (
+    assert (args.model, args.seed, args.eval_data, args.engine, args.track, args.out, args.evaluator_image) == (
         "team/result",
         7,
         "team/final",
         "auto",
         None,
         None,
+        None,
     )
     assert args.split == "final"
+    custom = score_model.parse_args(
+        [
+            "--model",
+            "team/result",
+            "--seed",
+            "7",
+            "--eval-data",
+            "team/final",
+            "--evaluator-image",
+            "custom/halo:1.3.0",
+        ]
+    )
+    assert custom.evaluator_image == "custom/halo:1.3.0"
     with pytest.raises(SystemExit):
         score_model.parse_args(["--model", "TOY/model", "--seed", "7", "--eval-data", "TOY/data", "--split", "dev"])
     assert score_model.resolve_track("openai/gpt-oss-20b", None) == "ft-gpt-oss"
@@ -167,6 +181,7 @@ def test_environment_strips_tokens_and_disables_telemetry(tmp_path):
     scrubbed = score_model.build_environment(
         {
             "PATH": "/usr/bin",
+            "TREAD_EVALUATOR_IMAGE": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
             "HF_TOKEN": "sentinel",
             "HF_TOKEN_PATH": "/not-used",
             "HUGGING_FACE_HUB_TOKEN": "sentinel",
@@ -185,6 +200,7 @@ def test_environment_strips_tokens_and_disables_telemetry(tmp_path):
         "WANDB_API_KEY",
     ):
         assert key not in scrubbed
+    assert scrubbed["TREAD_EVALUATOR_IMAGE"] == "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
     assert scrubbed["HF_HUB_DISABLE_TELEMETRY"] == scrubbed["HF_HUB_DISABLE_IMPLICIT_TOKEN"] == "1"
     assert scrubbed["VLLM_NO_USAGE_STATS"] == "1"
     assert Path(scrubbed["HF_HOME"]).is_relative_to(tmp_path)
@@ -237,6 +253,172 @@ def test_gpt_oss_auto_falls_back_to_the_halo_vllm_when_the_daemon_is_dead(monkey
     assert score_model.resolve_engine("auto", {"PATH": "/x"}, "gpt-oss") == "vllm"
     with pytest.raises(RuntimeError, match=r"vllm.*Docker Compose"):
         score_model.resolve_engine("docker", {"PATH": "/x"}, "gpt-oss")
+
+
+def test_gpt_oss_auto_picks_docker_on_host_and_falls_back_to_vllm_without_docker(tmp_path, monkeypatch):
+    # On a Docker host with working Compose, gpt-oss auto prefers Docker even if vllm is also on PATH.
+    monkeypatch.setattr(
+        score_model.shutil, "which", lambda name, **kw: f"/x/{name}" if name in ("docker", "vllm") else None
+    )
+    monkeypatch.setattr(score_model.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
+    assert score_model.resolve_engine("auto", {"PATH": "/x"}, "gpt-oss") == "docker"
+
+    # When Docker times out or errors with OSError, gpt-oss auto falls back to verified Halo vLLM.
+    monkeypatch.setattr(score_model, "require_halo_vllm", lambda *a, **kw: None)
+    for exc in (subprocess.TimeoutExpired(["docker", "info"], 15), PermissionError("docker.sock denied")):
+        monkeypatch.setattr(score_model.subprocess, "run", lambda *a, _e=exc, **kw: (_ for _ in ()).throw(_e))
+        assert score_model.resolve_engine("auto", {"PATH": "/x"}, "gpt-oss") == "vllm"
+
+    # Inside a public Halo container (no docker binary at all), gpt-oss auto falls back cleanly to verified Halo vLLM.
+    monkeypatch.setattr(score_model.shutil, "which", lambda name, **kw: f"/x/{name}" if name == "vllm" else None)
+    monkeypatch.setattr(score_model.subprocess, "run", lambda *a, **kw: pytest.fail("must not invoke absent docker"))
+    assert score_model.resolve_engine("auto", {"PATH": "/x"}, "gpt-oss") == "vllm"
+
+    # Without docker, stock unpatched vLLM on PATH is still rejected before loading a model.
+    vllm = tmp_path / "vllm"
+    vllm.write_text(f"#!{sys.executable}\nraise AssertionError('must not launch vLLM')\n")
+    vllm.chmod(0o755)
+    monkeypatch.setattr(score_model.shutil, "which", lambda name, **kw: str(vllm) if name == "vllm" else None)
+    monkeypatch.setattr(score_model, "require_halo_vllm", eval_matrix.require_halo_vllm)
+    monkeypatch.setattr(eval_matrix, "HALO_VLLM_SOURCE_CHECK", tmp_path / "missing.py")
+    with pytest.raises(RuntimeError, match="stock vLLM ignores the Harmony Jinja template"):
+        score_model.resolve_engine("auto", {"PATH": str(tmp_path)}, "gpt-oss")
+
+
+@pytest.mark.parametrize(
+    ("stdout", "expected"),
+    [
+        ("9.0\n", "public.ecr.aws/whitecircle/halo:hopper-1.3.0"),
+        ("9.0\n9.0\n", "public.ecr.aws/whitecircle/halo:hopper-1.3.0"),
+        ("8.9\n", "public.ecr.aws/whitecircle/halo:hopper-1.3.0"),
+        ("10.0\n", "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"),
+        ("10.3\n", "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"),
+        ("12.0\n", "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"),
+        ("", "public.ecr.aws/whitecircle/halo:hopper-1.3.0"),
+        ("N/A\n", "public.ecr.aws/whitecircle/halo:hopper-1.3.0"),
+    ],
+)
+def test_evaluator_image_detects_gpu_arch_with_pinned_halo_tags(stdout, expected, monkeypatch):
+    seen = []
+
+    def fake_smi(argv, **kwargs):
+        seen.append(argv)
+        return SimpleNamespace(stdout=stdout, returncode=0)
+
+    monkeypatch.setattr(score_model.subprocess, "run", fake_smi)
+    assert score_model.EVALUATOR_IMAGE == "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
+    assert score_model.resolve_evaluator_image(None, {}) == expected
+    assert seen == [["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"]]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError("nvidia-smi"),
+        subprocess.CalledProcessError(1, ["nvidia-smi"]),
+        subprocess.TimeoutExpired(["nvidia-smi"], 10),
+    ],
+)
+def test_evaluator_image_falls_back_to_pinned_hopper_when_nvidia_smi_unavailable(error, monkeypatch):
+    monkeypatch.setattr(score_model.subprocess, "run", lambda *a, **kw: (_ for _ in ()).throw(error))
+    assert score_model.resolve_evaluator_image(None, {}) == "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
+
+
+def test_evaluator_image_precedence_and_build_server_wiring(tmp_path, monkeypatch):
+    monkeypatch.setattr(score_model.subprocess, "run", lambda *a, **kw: pytest.fail("override must bypass nvidia-smi"))
+    env = {score_model.EVALUATOR_IMAGE_ENV: "registry.example/halo:env-pin"}
+    assert score_model.resolve_evaluator_image(None, env) == "registry.example/halo:env-pin"
+    assert score_model.resolve_evaluator_image("registry.example/halo:cli-pin", env) == "registry.example/halo:cli-pin"
+    with pytest.raises(ValueError, match="--evaluator-image"):
+        score_model.resolve_evaluator_image("   ", env)
+
+    # Blank env var behaves as unset and falls through to GPU auto-detection.
+    monkeypatch.setattr(score_model.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="12.0\n", returncode=0))
+    assert (
+        score_model.resolve_evaluator_image(None, {score_model.EVALUATOR_IMAGE_ENV: "  "})
+        == "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
+    )
+
+    default_plan = score_model.build_server("docker", "org/model", "gpt-oss", 9001, tmp_path, tmp_path / "hf")
+    assert (
+        default_plan.override["services"]["tread-evaluator"]["image"] == "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
+    )
+    custom_plan = score_model.build_server(
+        "docker",
+        "org/model",
+        "gpt-oss",
+        9001,
+        tmp_path,
+        tmp_path / "hf",
+        evaluator_image="public.ecr.aws/whitecircle/halo:blackwell-1.3.0",
+    )
+    assert (
+        custom_plan.override["services"]["tread-evaluator"]["image"]
+        == "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
+    )
+    with pytest.raises(ValueError, match="evaluator_image"):
+        score_model.build_server(
+            "docker", "org/model", "gpt-oss", 9001, tmp_path, tmp_path / "hf", evaluator_image=" "
+        )
+
+
+@pytest.mark.parametrize(
+    ("extra_argv", "env_override", "smi_cap", "expected"),
+    [
+        ([], None, "9.0\n", "public.ecr.aws/whitecircle/halo:hopper-1.3.0"),
+        ([], None, "10.0\n", "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"),
+        ([], "registry.example/halo:from-env", "10.0\n", "registry.example/halo:from-env"),
+        (
+            ["--evaluator-image", "registry.example/halo:from-cli"],
+            "registry.example/halo:from-env",
+            "10.0\n",
+            "registry.example/halo:from-cli",
+        ),
+    ],
+)
+def test_main_passes_resolved_evaluator_image_to_docker_plan(
+    extra_argv, env_override, smi_cap, expected, tmp_path, monkeypatch
+):
+    source, out = tmp_path / "TOY-final", tmp_path / "out"
+    write_toy_score_bundle(source, "final", 1)
+    out.mkdir()
+    captured = {}
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "nvidia-smi":
+            return SimpleNamespace(stdout=smi_cap, returncode=0)
+        raise AssertionError(f"unexpected subprocess.run: {argv}")
+
+    def fake_serve(plan, worker, endpoint, output, env):
+        captured["image"] = plan.override["services"]["tread-evaluator"]["image"]
+        (output / "seed-7.score.json").write_text('{"schema":"tread-score/1"}\n', encoding="utf-8")
+
+    monkeypatch.setattr(score_model, "resolve_engine", lambda *_: "docker")
+    monkeypatch.setattr(score_model, "checkout_receipt", lambda *_: {"schema": "tread-eval-run/1", "commit": "0" * 40})
+    monkeypatch.setattr(score_model.subprocess, "run", fake_run)
+    monkeypatch.setattr(score_model, "run_server", fake_serve)
+    if env_override is None:
+        monkeypatch.delenv(score_model.EVALUATOR_IMAGE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(score_model.EVALUATOR_IMAGE_ENV, env_override)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "score_model.py",
+            "--model",
+            "openai/gpt-oss-20b",
+            "--seed",
+            "7",
+            "--eval-data",
+            str(source / "final.jsonl"),
+            "--out",
+            str(out),
+            *extra_argv,
+        ],
+    )
+    score_model.main()
+    assert captured["image"] == expected
 
 
 def test_path_gpt_oss_refuses_stock_vllm_before_loading_a_model(tmp_path, monkeypatch):

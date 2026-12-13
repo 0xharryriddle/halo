@@ -137,3 +137,7 @@ def test_a_hallucinated_second_call_is_not_part_of_the_payload(parser_module):
 def test_unrecoverable_calls_stay_unparsed(parser_module, text):
     out = _extract(parser_module, text)
     assert not out.tools_called and out.tool_calls == [] and out.content == text
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

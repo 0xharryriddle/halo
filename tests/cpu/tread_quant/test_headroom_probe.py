@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 
+import pytest
+
 from scripts.tread import launch_hf_headroom as probe
 from scripts.tread.eval_matrix import METHODOLOGY_SHA256, option
 from scripts.tread.launch_hf_online_grpo import _CHECKOUT, git_secrets
@@ -76,3 +78,7 @@ def test_prompted_arm_runs_eval_env_under_the_frozen_methodology_wrapper(tmp_pat
     assert argv[1] == "-c" and argv[3:5] == ["tread_quant/prompts/methodology.txt", METHODOLOGY_SHA256]
     assert argv[5].endswith("eval_env.py") and option(argv, "--num_samples") == "3"
     assert probe.client_argv("dev-warm", "d", "m", "u", tmp_path)[1].endswith("eval_env.py")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

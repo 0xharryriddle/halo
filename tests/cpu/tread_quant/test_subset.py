@@ -166,3 +166,7 @@ def test_hf_job_rewrites_its_config_to_the_family_subset(tmp_path):
     }
     assert kept == set(LFO)
     assert json.loads(out.with_name("subset.json").read_text())["rows"] == 10
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -500,3 +500,7 @@ def test_projection_grows_with_scoring_load_and_stays_under_the_serial_bound():
     assert 0 <= light["slowdown_mean"] < heavy["slowdown_mean"] <= heavy["slowdown_serial_bound"] + 1e-9
     assert light["slowdown_serial_bound"] == pytest.approx(32 / 138)
     assert YAML(typ="safe").load((REPO_ROOT / "tread_quant/configs/whitecircle-full-preregistration.yaml").read_text())
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

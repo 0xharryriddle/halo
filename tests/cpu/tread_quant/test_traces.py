@@ -376,3 +376,7 @@ def test_an_assistant_quoting_a_tool_reply_is_not_a_mask_leak_but_a_trained_repl
     assert checks["tool text trained"] is True
     checks = dict(_row_checks(messages, [reply, answer]))
     assert checks["tool text trained"] is False
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

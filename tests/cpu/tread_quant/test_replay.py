@@ -371,3 +371,7 @@ def test_generation_keeps_accepted_rows_on_a_shortfall_and_drops_the_partial_on_
     assert kept and all(row["source"].startswith("replay:OpenAssistant/oasst1@") for row in kept)
     assert main([*base, "--rows-per-source", "1"]) == 0
     assert len(list(read_jsonl(out))) == 1 and not partial.exists()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

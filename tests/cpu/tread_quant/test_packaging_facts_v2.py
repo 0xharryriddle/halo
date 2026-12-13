@@ -22,8 +22,6 @@ from tests.cpu.tread_quant.test_fresh_analysis import (
     _write_general_locked,
 )
 
-pytestmark = pytest.mark.cpu
-
 RECIPE = ROOT / "tread_quant/configs/grpo-online-gpt-oss-20b-v2-h1b.yaml"
 RELEASE = ROOT / "tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml"
 
@@ -440,3 +438,7 @@ def test_v2_ladder_table_places_v2_grpo_with_hosted_rows_and_excludes_in_dist_fr
     assert "60.0% (162/270)" in v2_row and "\u00b2" in v2_row
     v1_row = next(line for line in lines if "gpt-oss-20b v1 (SFT ablation)" in line)
     assert "**93.4%" not in v1_row and "93.4% (325/348)\u00b2" in v1_row
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

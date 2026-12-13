@@ -51,3 +51,7 @@ def test_the_export_digest_changes_when_a_file_changes(tmp_path):
     (export / "model.safetensors").write_bytes(b"other weights")
     second = build(export, adapter, recipe, "a" * 40, gate, ["D-120"], None)["candidate"]["export_tree_sha256"]
     assert first != second
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

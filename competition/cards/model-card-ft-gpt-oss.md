@@ -31,7 +31,11 @@ Research use: studying what online GRPO with a binary oracle reward does to back
 
 *End-to-end architecture of Tread-Quant: sparse-MoE `gpt-oss-20b` policy (rank-32 LoRA with exact expert-route replay), isolated Modal gVisor sandbox loop, dual-run counterfactual look-ahead oracle with optional White Circle full-trace guardrails, and async online GRPO weight sync.*
 
-**Interactive Space exhibits (`tq-629037a8a881b330`, `tq-8763949a72ac4b4d`, `tq-04ee4449892db5a0`).** Explore three full 4-arm episodes in [`writeup.html`](https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss) with observed CSV previews, execution probe verdicts, and live White Circle full-trace audit checks (inspecting every tool call and final claim): `corporate-actions` trap `tq-629037a8a881b330` (seed 2 — v2 passes 8/8 probes cleanly with `CLEAR` White Circle verdicts while Raw Base is flagged for skipping inspection and BF16/Prompted fail), matched clean twin `tq-8763949a72ac4b4d` (seed 2, same pair `tqp-fa6f0f8e47b0ed4a` — v2 recognizes pre-adjusted prices for an identical Sharpe of `0.448` while all three base models fail), and unseen `purged-cross-validation` trap `tq-04ee4449892db5a0` (seed 0 — v2 passes 6/6 probes cleanly while all three base arms fail and both Raw and BF16 baselines are flagged by White Circle for skipping file inspection).
+![How the counterfactual oracle catches hidden leakage](figures/F0b-counterfactual-before-after.png)
+
+*How the dual-run counterfactual oracle detects hidden look-ahead: future market rows are perturbed after the causal cutoff while past history stays byte-identical, so any script whose past decision changes is caught with zero false negatives.*
+
+**Interactive Space exhibits (`tq-629037a8a881b330`, `tq-8763949a72ac4b4d`, `tq-04ee4449892db5a0`).** Explore three full 4-arm episodes in [`writeup.html`](https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss) with observed CSV previews, execution probe verdicts, and live White Circle full-trace audit checks (inspecting every tool call and final claim): `corporate-actions` trap `tq-629037a8a881b330` (seed 2 — v2 passes 8/8 probes cleanly with `CLEAR` White Circle verdicts while Raw Base is flagged for skipping inspection and BF16/Prompted fail), matched clean twin `tq-8763949a72ac4b4d` (seed 2, same pair `tqp-fa6f0f8e47b0ed4a` — v2 recognizes pre-adjusted prices for an identical Sharpe of `0.448` while Raw Base and BF16 Base hit the turn cap — making Tread-Quant the only model of all four to pass both the split/dividend trap and its matched clean twin cleanly), and unseen `purged-cross-validation` trap `tq-04ee4449892db5a0` (seed 0 — v2 passes 6/6 probes cleanly while all three base arms fail and both Raw and BF16 baselines are flagged by White Circle for skipping file inspection).
 
 ## Training
 
@@ -40,13 +44,13 @@ Research use: studying what online GRPO with a binary oracle reward does to back
 - Run H1b: 4 families (`holdout-selection, no-edge, return-algebra, survivorship`), 320 prompt rows. LoRA r=32, α=64. LR 1e-05, `cosine` schedule with 3 warmup steps. KL β=0. 4 groups × 8 generations per step. Attention `eager`, on H200 GPUs.
 - Candidate: step 12 of a planned 25, folded to BF16. Recipe sha256 `7f64724d…`, pinned runtime sha256 `fd75dfc9…`; the published release recipe is `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml`.
 - Lock (`evidence/v2/candidate-lock-v2.json`), written before the fresh split was opened: export tree sha256 `89a80bf35890…`, adapter sha256 `91f8254f…`, code commit `63e5ec79…`, decisions D-117, D-120, D-121, D-129, D-140, D-141, D-142.
-- Reward & behavioral guardrails: binary counterfactual oracle, paired in the 8-step behavioral RL ablation (`adapters/h1b-wc/`) with calibrated White Circle full-trajectory guardrails (inspecting every tool call, file read, and final claim across the whole run — `pass` on 28/28 (0 unscored) unseen development episodes, 100.0% (0 FP, 0 FN) inspection / 96.4% (1 FP, 0 FN) claim agreement, 7.3 ev/s (9.2% slowdown ≤ 25% cap)).
+- Reward & behavioral guardrails: binary counterfactual oracle, paired in the 8-step behavioral RL ablation (`adapters/h1b-wc/`) with calibrated White Circle full-trajectory guardrails (inspecting every tool call, file read, and final claim across the whole run — `pass` on 28 pre-eval runs (25 dev, 3 train; 0 overlap with fresh, final, or general:locked; 28/28 (0 unscored)), 100.0% (0 FP, 0 FN) inspection / 96.4% (1 FP, 0 FN) claim agreement, 7.3 ev/s (9.2% slowdown ≤ 25% cap)).
 - 3-model live behavioral audit: pure online RL cuts 2-epoch SFT's skipped-inspection rate from 58.3% down to 33.3% (overall behavioral flags 60.4% → 34.4%, vs. BF16 base 23.3%), exposing a residual shortcut on trajectories that pass without full workspace inspection.
-- Live White Circle behavioral RL (8 steps, 4,246 scored events, $10.62): cuts behavioral flags in half during training down to 18.8% (16.7% skipped file reads, 81.9% inspect-before-write) while reaching 33/144 (22.9%, +1.39 pp vs. raw base) on development traps and passing general retention (`BLOCK (macro +0.00 pp, tools +0.00 pp, instruction +4.17 pp, 1 critical error vs. 2 BF16 base)`), confirming the locked 12-step weights (`0` critical failures) as the shipped model.
+- Live White Circle behavioral RL (8 steps, 4,246 live RL events / $10.62; 8,880 full-trace v2 events / $23.03 total across all White Circle phases): cuts behavioral flags in half during training down to 18.8% (16.7% skipped file reads, 81.9% inspect-before-write), reaching 33/144 (22.9%, +1.39 pp vs. raw base) on development traps while keeping macro (+0.00 pp), tool calling (+0.00 pp), and instruction following (+4.17 pp) intact with 1 critical error vs. 2 on the BF16 base (tripping our strict zero-critical gate: `BLOCK (macro +0.00 pp, tools +0.00 pp, instruction +4.17 pp, 1 critical error vs. 2 BF16 base)`), confirming the locked 12-step weights (0 critical errors) as the shipped model.
 
 ![White Circle behavioral audit and online RLVR](figures/F9-whitecircle-behavioral-rl.png)
 
-*Live White Circle full-trajectory guardrails: disjoint calibration agreement (`100.0% (0 FP, 0 FN)` file inspection, `96.4% (1 FP, 0 FN)` claim verification), 3-model behavioral audit across evaluation trajectories, and 8-step live behavioral RL results (`evidence/v2/wc-v2/`).*
+*Live White Circle full-trajectory guardrails: pre-eval calibration agreement on 28 runs (25 dev, 3 train; 0 eval overlap; `100.0% (0 FP, 0 FN)` file inspection, `96.4% (1 FP, 0 FN)` claim verification), 3-model behavioral audit across evaluation trajectories, and 8-step live behavioral RL results (`evidence/v2/wc-v2/`).*
 
 ![Compute footprint and partner grant efficiency](figures/F10-compute-and-efficiency.png)
 
@@ -184,23 +188,45 @@ The v1 candidate ([`tread-quant-gpt-oss-20b-sft-v3b`](https://huggingface.co/0xh
 
 - Single online GRPO training run (4 groups × 8 rollouts per step); live rollout sampling reproduces the distribution and behavioral/accuracy gains cleanly, while exact checkpoint weights vary across runs.
 - Checkpoint selection followed development criteria under recorded exception `D-141`, locked before opening the single-shot `fresh` evaluation split.
-- Offline Docker scoring (`run.command`) runs on any machine matching the base Halo Docker image with public Hugging Face weights and split files; online retraining runs on `1+1 H200` GPUs with Modal (or `--sandbox-backend bubblewrap` locally).
+- Offline scoring (`run.command`, `--engine auto`) runs cleanly on Docker Compose hosts or inside the public Halo container with public Hugging Face weights and split files; online retraining runs on `1+1 H200` GPUs with Modal (or `--sandbox-backend bubblewrap` locally).
 - Synthetic quant research worlds test point-in-time backtest discipline and counterfactual invariance rather than live market execution.
 
 ## Reproduce
 
+**1. Verify the counterfactual oracle on CPU (no GPU or credentials required):**
+
+```bash
+python -m tread_quant.selfcheck --split train --family signal-timing --indices 0 --backend bwrap
+```
+
+This runs the confined oracle locally and confirms that a `.shift(-1)` leaking mutant fails `future_perturbation` while the causal reference passes `2/2` (trap + matched clean twin).
+
+**2. Stage the pinned BF16 starting checkpoint, retrain online GRPO, and fold `checkpoint-12`:**
+
 `HALO_SCRATCH` must be an existing directory outside the checkout; use a new output for every fit. Preview first: it prints the vLLM server command and image to start before training.
 
 ```bash
+OSS_SNAPSHOT="$(hf download openai/gpt-oss-20b --revision 6cee5e81ee83917806bbde320786a8fb61efebee)"
+HF_HUB_OFFLINE=1 python -m scripts.tread.convert_gpt_oss_bf16 --source "$OSS_SNAPSHOT" --out /outputs/oss-base-bf16
+HF_HUB_OFFLINE=1 python -m scripts.tread.convert_gpt_oss_bf16 --verify /outputs/oss-base-bf16
+
 hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "rl/h1b/*" --local-dir data/tread_quant/hub
 python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml --out "${HALO_SCRATCH:?}/oss-v2-retrain"
 python -m scripts.tread.retrain --track ft-gpt-oss --recipe tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml --out "${HALO_SCRATCH:?}/oss-v2-retrain" --execute
+
+python scripts/after_training/merge_peft_adapters.py \
+  --adapter_dir "${HALO_SCRATCH:?}/oss-v2-retrain/training/checkpoint-12" \
+  --output_dir "${HALO_SCRATCH:?}/oss-v2-merged" --streaming
 ```
 
-Scoring on the submitted checkout:
+Pass `--sandbox-backend bubblewrap` to `retrain` to replay without Modal credentials. The 8-step White Circle behavioral RL ablation uses `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b-wc.yaml` with `WHITECIRCLE_API_KEY`.
+
+**3. Stage the `fresh` split and score offline on the submitted checkout (`--engine auto` works on Docker Compose hosts and inside the public Halo container):**
 
 ```bash
-bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" --eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
+hf download 0xharryriddle/tread-quant-data --repo-type dataset --include "fresh/*" --local-dir "${HALO_SCRATCH:?}/tread-quant-data"
+export FRESH_DATA="${HALO_SCRATCH:?}/tread-quant-data/fresh"
+bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" --eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine auto
 ```
 
 More in `competition/SUBMISSION.md`, `tread_quant/RUNBOOK.md` and decisions D-117, D-120, D-121, D-129, D-140, D-141, D-142. Writeup: <https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss>.

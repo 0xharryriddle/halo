@@ -50,3 +50,7 @@ def test_survivorship_digest_survives_a_one_ulp_price_path(monkeypatch, variant)
     cumprod = np.cumprod
     monkeypatch.setattr(np, "cumprod", lambda *a, **k: np.nextafter(cumprod(*a, **k), np.inf))
     assert family.build(11, variant).public_digest() == before
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

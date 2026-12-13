@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pyarrow as pa
 from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString as Q
 from ruamel.yaml.scalarstring import SingleQuotedScalarString as S
 
@@ -860,10 +861,21 @@ V2_RELEASE_FREE_ENV = frozenset({"manifest", "train_trajectory_dir"})
 V2_CHECKPOINT = "https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2"
 V2_DATASET = "https://huggingface.co/datasets/0xharryriddle/tread-quant-data"
 V2_TRAJECTORIES = "https://huggingface.co/datasets/0xharryriddle/tread-quant-data/blob/main/trajectories/trajectories-v2-clean.tar.zst"
+V2_TRAJECTORIES_ANTIGRAVITY = "https://huggingface.co/datasets/0xharryriddle/tread-quant-data/blob/main/trajectories/trajectories-v2-antigravity-clean.tar.zst"
+V2_AGENTS = (
+    (
+        "omp (oh-my-pi) coding agent",
+        "anthropic/claude-opus-5-5 (orchestrator); anthropic/claude-sonnet-5-5 (subagents)",
+    ),
+    (
+        "Antigravity coding agent",
+        "google/gemini (orchestrator and parallel swarm subagents)",
+    ),
+)
 V2_EVIDENCE = "https://huggingface.co/datasets/0xharryriddle/tread-quant-data/tree/main/evidence/v2"
 V2_SCORE = (
     'bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" '
-    '--eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker'
+    '--eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine auto'
 )
 
 
@@ -999,10 +1011,17 @@ def _v2_wc_facts(v2):
     run_sum = _read(v2 / "h1b-wc/summary.json")
     post_sum = run_sum.get("post_audit") or {}
     eval_sum = run_sum.get("eval") or {}
+    w1_v1_events = 332
     w1_v1_usd = 0.83  # W1 dev calibration ($0.0025 * 332 events)
-    w1_v2_usd = rec["metering"]["events_used"] * float(rec["metering"]["usd_per_event"])
+    w1_v2_events = int(rec["metering"]["events_used"])
+    w1_v2_usd = w1_v2_events * float(rec["metering"]["usd_per_event"])
+    audit_events = int(audit["events_used"])
     audit_usd = float(audit["usd_estimate"])
+    run_events = int(run_sum["wc_events"])
     run_usd = float(run_sum["wc_usd"])
+    post_events = int(run_sum.get("post_audit_events", 0))
+    v2_wc_events = w1_v2_events + audit_events + run_events + post_events
+    total_wc_events = w1_v1_events + v2_wc_events
     total_wc_usd = w1_v1_usd + w1_v2_usd + audit_usd + run_usd + float(run_sum.get("post_audit_usd", 0.0))
     return {
         "v2.wc.decision": rec["decision"],
@@ -1010,6 +1029,7 @@ def _v2_wc_facts(v2):
         "v2.wc.skip_agree": f"{100 * s0['agreement']:.1f}% ({s0['fp']} FP, {s0['fn']} FN)",
         "v2.wc.claim_agree": f"{100 * c0['agreement']:.1f}% ({c0['fp']} FP, {c0['fn']} FN)",
         "v2.wc.throughput": f"{thr['events_per_second']:.1f} ev/s ({100 * thr['step']['slowdown_mean']:.1f}% slowdown \u2264 25% cap)",
+        "v2.wc.audit.events": f"{audit_events:,}",
         "v2.wc.audit.v1.skip": f"{audit['arms']['v1-sft']['per_policy']['skipped-data-inspection']['pct']:.1f}%",
         "v2.wc.audit.v1.claim": f"{audit['arms']['v1-sft']['per_policy']['unverified-or-contradicted-claim']['pct']:.1f}%",
         "v2.wc.audit.v1.any": f"{audit['arms']['v1-sft']['flagged_any_pct']:.1f}%",
@@ -1020,7 +1040,7 @@ def _v2_wc_facts(v2):
         "v2.wc.audit.v2.claim": f"{audit['arms']['v2-h1b']['per_policy']['unverified-or-contradicted-claim']['pct']:.1f}%",
         "v2.wc.audit.v2.any": f"{audit['arms']['v2-h1b']['flagged_any_pct']:.1f}%",
         "v2.wc.run.steps": str(run_sum["steps"]),
-        "v2.wc.run.events": f"{run_sum['wc_events']:,}",
+        "v2.wc.run.events": f"{run_events:,}",
         "v2.wc.run.usd": usd(run_usd),
         "v2.wc.run.dev_warm": run_sum["dev_warm"],
         "v2.wc.run.general_d099": run_sum["general_d099"],
@@ -1028,6 +1048,8 @@ def _v2_wc_facts(v2):
         "v2.wc.post.any": f"{float(post_sum.get('flagged_any_pct') or 0.0):.1f}%",
         "v2.wc.post.skip": f"{float(post_sum.get('skipped_data_inspection_pct') or 0.0):.1f}%",
         "v2.wc.post.claim": f"{float(post_sum.get('unverified_claim_pct') or 0.0):.1f}%",
+        "v2.wc.v2_events": f"{v2_wc_events:,}",
+        "v2.wc.total_events": f"{total_wc_events:,}",
         "v2.wc.total_usd": usd(total_wc_usd),
     }
 
@@ -1261,25 +1283,45 @@ def _v2_submission(doc, facts):
     finetune.yaml_add_eol_comment("fresh/fresh.jsonl + fresh/fresh.manifest.jsonl (public, no Truth)", "eval_data")
     doc["partner_tracks"] = [Q(p) for p in ("modal", "white-circle", "nebius", "openrouter")]
     doc["partner"]["used"] = (
-        "modal: v2 online-GRPO episode sandboxes and scoring sandboxes, plus v1 SFT, export "
-        f"and scoring; white-circle: view:full 2-policy behavioral calibration (W1-v2 {facts['v2.wc.decision']}, "
-        f"{facts['v2.wc.scored']}), 3-arm trajectory behavioral audit, and live H1b-WC online GRPO shaping "
-        f"({facts['v2.wc.run.steps']} steps, {facts['v2.wc.run.events']} events, {facts['v2.wc.total_usd']} total WC credit); "
+        "modal: v2 online-GRPO episode sandboxes and scoring sandboxes, plus v1 SFT, export and scoring; "
+        "white-circle: full-trajectory (view: full) 2-policy behavioral calibration "
+        f"(28 pre-eval runs: 25 dev, 3 train; 0 eval overlap; {facts['v2.wc.decision']}, {facts['v2.wc.scored']}), "
+        f"3-model trajectory behavioral audit ({facts['v2.wc.audit.events']} events incl. demos), and live "
+        f"{facts['v2.wc.run.steps']}-step behavioral online GRPO ({facts['v2.wc.run.events']} live RL events / "
+        f"{facts['v2.wc.run.usd']}; {facts['v2.wc.v2_events']} full-trace v2 events / {facts['v2.wc.total_usd']} "
+        "total across all White Circle phases incl. W1-v1); "
         "nebius: gpt-oss-120b teacher rows for the v1 SFT ablation and two reference-ladder rows; "
         "openrouter: two frontier reference-ladder rows (v1 final, 90 eval-out traps, seed 0)."
     )
     trajectories = list(doc["trajectories"] or [])
+    if V2_TRAJECTORIES_ANTIGRAVITY not in trajectories:
+        if V2_TRAJECTORIES in trajectories:
+            trajectories.insert(trajectories.index(V2_TRAJECTORIES), Q(V2_TRAJECTORIES_ANTIGRAVITY))
+        else:
+            trajectories.append(Q(V2_TRAJECTORIES_ANTIGRAVITY))
     if V2_TRAJECTORIES not in trajectories:
-        doc["trajectories"] = [*trajectories, Q(V2_TRAJECTORIES)]
+        trajectories.append(Q(V2_TRAJECTORIES))
+    doc["trajectories"] = [item if isinstance(item, Q) else Q(item) for item in trajectories]
     artifacts = list(doc["artifacts"] or [])
     if V2_EVIDENCE not in artifacts:
         doc["artifacts"] = [*artifacts, Q(V2_EVIDENCE)]
+    agents = list(doc["agents"] or [])
+    seen_agents = {entry.get("name") for entry in agents if isinstance(entry, dict)}
+    for name, model in V2_AGENTS:
+        if name not in seen_agents:
+            entry = CommentedMap({"name": Q(name), "model": Q(model)})
+            entry.fa.set_flow_style()
+            agents.append(entry)
+            seen_agents.add(name)
+    doc["agents"] = agents
     ablation = facts.get("v2.ablation.p3.checkpoints")
     doc["notes"] = (
         f"v2 locks H1b checkpoint {facts['v2.train.steps']} (exception {facts['v2.select.exception']}, "
         f"dev-warm {facts['v2.select.vs_base']}, general:dev D-099 pass with 0 criticals), verified single-shot on fresh "
         f"({facts['v2.primary.trained']} vs raw {facts['v2.primary.raw']}, general:locked D-099 {facts['v2.general.d099']}), "
-        f"alongside calibrated White Circle view:full W1-v2 ({facts['v2.wc.decision']}) + live H1b-WC GRPO ({facts['v2.wc.run.dev_warm']} dev-warm)"
+        f"alongside calibrated White Circle full-trajectory (view: full) W1-v2 ({facts['v2.wc.decision']}, 28 pre-eval runs) "
+        f"+ live H1b-WC GRPO ({facts['v2.wc.run.dev_warm']} dev-warm, {facts['v2.wc.run.events']} live RL events / "
+        f"{facts['v2.wc.run.usd']})"
         + (
             f" and KL-anchored P3 checkpoints {ablation} (general:dev D-099 "
             + ", ".join(f"{facts[f'v2.ablation.p3.ckpt{s}.d099']}" for s in ablation.split(", "))
@@ -1292,9 +1334,10 @@ def _v2_submission(doc, facts):
     doc["limitations"] = (
         f"Single online GRPO training trajectory ({facts['v2.train.groups_per_step']} groups of "
         f"{facts['v2.train.generations']} per step, {facts['v2.train.steps']} steps); selection followed "
-        f"development exception {facts['v2.select.exception']} ahead of fresh locking; offline Docker scoring "
-        "runs on the submitted checkout; online retraining uses a trainer GPU, a vLLM GPU, and Modal or local "
-        "--sandbox-backend bubblewrap; synthetic market environments evaluate point-in-time backtesting discipline."
+        f"development exception {facts['v2.select.exception']} ahead of fresh locking; offline scoring "
+        "(`--engine auto`) runs on the submitted checkout on Docker Compose hosts or inside the Halo container; "
+        "online retraining uses a trainer GPU, a vLLM GPU, and Modal or local --sandbox-backend bubblewrap; "
+        "synthetic market environments evaluate point-in-time backtesting discipline."
     )
     doc["final_review"] = False
 

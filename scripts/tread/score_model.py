@@ -43,7 +43,10 @@ BASE_TRACKS = {"openai/gpt-oss-20b": "ft-gpt-oss", "Qwen/Qwen3-4B-Instruct-2507"
 MODEL_TYPES = {"gpt_oss": "ft-gpt-oss", "qwen3": "ft-hf"}
 SCORE_SPLITS = ("final", "fresh")
 HUB_ID = re.compile(r"[\w.-]+/[\w.-]+", re.ASCII)
-EVALUATOR_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell"
+EVALUATOR_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
+EVALUATOR_IMAGE_BLACKWELL = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
+EVALUATOR_IMAGE_ENV = "TREAD_EVALUATOR_IMAGE"
+_COMPUTE_CAP = re.compile(r"(\d+)(?:\.\d+)?")
 DOCKER_OUTPUT = Path("/tread-run")
 ENGINE_ERROR = (
     "No usable eval engine: provide vllm on PATH (--engine vllm) or a working Docker Compose daemon (--engine docker)."
@@ -78,6 +81,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="auto",
         choices=("auto", "vllm", "docker"),
         help="Use PATH vLLM or the Halo Docker Compose image",
+    )
+    parser.add_argument(
+        "--evaluator-image",
+        help=f"Docker image for the evaluator container (overrides {EVALUATOR_IMAGE_ENV} and GPU auto-detection)",
     )
     return parser.parse_args(argv)
 
@@ -123,6 +130,7 @@ def build_environment(inherited: Mapping[str, str], output: Path) -> dict[str, s
         "CURL_CA_BUNDLE",
         "DOCKER_HOST",
         "DOCKER_CONTEXT",
+        EVALUATOR_IMAGE_ENV,
     }
     cache = output / "hf"
     env = {key: value for key, value in inherited.items() if key in allowed}
@@ -167,6 +175,33 @@ def resolve_engine(requested: str, env: dict[str, str], family: str = "qwen") ->
     raise RuntimeError(ENGINE_ERROR)
 
 
+def resolve_evaluator_image(explicit: str | None = None, env: Mapping[str, str] | None = None) -> str:
+    """Select the pinned Halo evaluator image: CLI flag, env override, host GPU compute cap, else Hopper 1.3.0."""
+    if explicit is not None:
+        image = explicit.strip()
+        if not image:
+            raise ValueError("--evaluator-image must not be empty")
+        return image
+    source = os.environ if env is None else env
+    if (configured := source.get(EVALUATOR_IMAGE_ENV)) and configured.strip():
+        return configured.strip()
+    try:
+        probe = subprocess.run(
+            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+            env=dict(source),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return EVALUATOR_IMAGE
+    first = next((line.strip() for line in probe.stdout.splitlines() if line.strip()), "")
+    if (match := _COMPUTE_CAP.fullmatch(first)) and int(match.group(1)) >= 10:
+        return EVALUATOR_IMAGE_BLACKWELL
+    return EVALUATOR_IMAGE
+
+
 def model_mount(model: str) -> tuple[Path, str]:
     """Map a local model directory to its bind source and in-container path.
 
@@ -182,7 +217,15 @@ def model_mount(model: str) -> tuple[Path, str]:
 
 
 def build_server(
-    engine: str, model: str, family: str, port: int, output: Path, cache: Path, *, offline: bool = False
+    engine: str,
+    model: str,
+    family: str,
+    port: int,
+    output: Path,
+    cache: Path,
+    *,
+    offline: bool = False,
+    evaluator_image: str | None = None,
 ) -> ServerPlan:
     # A local engine reads the text tool parser from this checkout; the compose server gets that file mounted.
     argv = build_vllm_command(
@@ -250,9 +293,12 @@ def build_server(
         )
     if volumes:
         service["volumes"] = volumes
+    image = EVALUATOR_IMAGE if evaluator_image is None else evaluator_image.strip()
+    if not image:
+        raise ValueError("evaluator_image must not be empty")
     # The Docker host need not have Halo's Python stack. Run the evaluator in the public training image without GPU access.
     evaluator = {
-        "image": EVALUATOR_IMAGE,
+        "image": image,
         "network_mode": "host",
         "init": True,
         "cap_add": ["SYS_ADMIN"],
@@ -485,7 +531,13 @@ def main() -> None:
         ):
             raise ValueError(f"--offline needs a local checkpoint directory and a local {args.split} eval bundle")
         track = resolve_track(model, args.track)
-        engine = resolve_engine(args.engine, build_environment(os.environ, ROOT), TRACKS[track])
+        probe_env = build_environment(os.environ, ROOT)
+        engine = resolve_engine(args.engine, probe_env, TRACKS[track])
+        evaluator_image = (
+            resolve_evaluator_image(args.evaluator_image, probe_env)
+            if engine == "docker" or args.evaluator_image is not None
+            else None
+        )
         temp = Path(os.environ.get("TMPDIR") or "/tmp").resolve()
         out = create_output(args.out, temp)
         env = build_environment(os.environ, out)
@@ -502,7 +554,16 @@ def main() -> None:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         endpoint = f"http://127.0.0.1:{port}"
-        plan = build_server(engine, model, TRACKS[track], port, out, cache, offline=args.offline)
+        plan = build_server(
+            engine,
+            model,
+            TRACKS[track],
+            port,
+            out,
+            cache,
+            offline=args.offline,
+            evaluator_image=evaluator_image,
+        )
         family = TRACKS[track]
         contract = build_eval_contract(family)
         run = build_eval_run(

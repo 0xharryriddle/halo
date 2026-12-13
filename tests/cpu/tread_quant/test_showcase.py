@@ -160,3 +160,7 @@ def test_cli_dry_run_and_loopback_chat_write_the_review_artifacts(tmp_path):
     assert json.loads((run / "T1" / "transcript.json").read_text())["final_answer"] == "answer"
     receipt = json.loads((run / "receipt.json").read_text())
     assert receipt["responses"] == 1 and receipt["input_tokens"] == 10 and receipt["max_usd"] is None
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

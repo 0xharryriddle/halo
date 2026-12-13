@@ -1487,3 +1487,7 @@ def test_hf_refuses_fa4_for_gpt_oss_on_hopper_unless_overridden(tmp_path):
         hf.build_jobs(config, **kwargs)
     jobs = hf.build_jobs(config, attn_implementation="eager", trainer_gpus=1, servers=1, **kwargs)
     assert [job["alias"] for job in jobs] == ["vllm-1", "trainer"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

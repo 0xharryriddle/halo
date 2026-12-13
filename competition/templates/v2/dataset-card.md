@@ -20,11 +20,11 @@ Hub repo: [`0xharryriddle/tread-quant-data`](https://huggingface.co/datasets/0xh
 |---|---|---|
 | `sft/gpt-oss-v3b`, `sft/qwen-v4` | SFT bundles (below) | v1 SFT candidates |
 | `rl/h1b/` | Online GRPO prompt rows and manifests of the locked v2 run | v2 candidate |
-| `rl/h1b-wc/` | Online GRPO + calibrated White Circle full-trajectory (whole-conversation) behavioral RL receipts & ledger | White Circle track |
+| `rl/h1b-wc/` | Online GRPO + calibrated White Circle full-trajectory behavioral RL ablation (8 staged files: `grpo-online-gpt-oss-20b-v2-h1b-wc.yaml`, `summary.json`, `post-audit-traps.json`, `whitecircle-events.json`, `subset.json`, `trainer.log`, `launch-redacted.json`, `README.md`) | White Circle track |
 | `rl/p3-6fam/` | Prompt rows of the KL-anchored P3 continuation | ablation |
 | `fresh/` | The `fresh` evaluation split, its manifest and summary | v2 scoring |
-| `evidence/v2/` | v2 receipts: candidate lock, fresh analysis, general retention summary and details, decontamination receipt, timings, White Circle full-trajectory calibration & 3-model audit (`wc-v2/`), and online RL runtime and step logs | v2 card and writeup |
-| `trajectories/trajectories-v2-clean.tar.zst` | Coding-agent sessions that built v2, redacted and audited against the evaluation manifests (D-132) | provenance; not training data |
+| `evidence/v2/` | v2 receipts: candidate lock, fresh analysis, general retention summary and details, decontamination receipt, timings, White Circle full-trajectory calibration & 3-model audit (`wc-v2/`, including `calibration.jsonl` covering 28 pre-eval runs: 25 dev, 3 train; 0 eval overlap), and online RL runtime and step logs | v2 card and writeup |
+| `trajectories/` | Redacted coding-agent sessions audited against evaluation manifests (D-132): `tread-quant-agent-trajectories-audited.tar.zst` (v1), `trajectories-v2-clean.tar.zst` (v2 OMP), and `trajectories-v2-antigravity-clean.tar.zst` (v2 Antigravity) | provenance; not training data |
 
 ## Composition (counted from the bundle rows)
 
@@ -47,7 +47,7 @@ OpenAI API outputs are excluded (D-033). Replay sources and derivatives are excl
 
 ## Online RL prompts (v2)
 
-`rl/h1b/` holds the {{fact:v2.train.rows}} prompt rows of the locked GRPO run, from {{fact:v2.train.n_families}} families (`{{fact:v2.train.families}}`), with the training manifest and the manifest of the episodes up to the locked checkpoint. A row is a task prompt, not a completion: completions were sampled from the policy during training and graded by the oracle, whose pass/fail was the reward. `rl/p3-6fam/` holds the cleaned prompt rows of the P3 continuation, which was not locked. The recipe is `{{fact:v2.train.release}}` in the code repository.
+`rl/h1b/` holds the {{fact:v2.train.rows}} prompt rows of the locked GRPO run, from {{fact:v2.train.n_families}} families (`{{fact:v2.train.families}}`), with the training manifest and the manifest of the episodes up to the locked checkpoint. A row is a task prompt, not a completion: completions were sampled from the policy during training and graded by the oracle, whose pass/fail was the reward. `rl/h1b-wc/` holds the 8 staged artifacts of the companion 8-step White Circle full-trajectory behavioral RL run (`grpo-online-gpt-oss-20b-v2-h1b-wc.yaml`, `summary.json`, `post-audit-traps.json`, `whitecircle-events.json`, `subset.json`, `trainer.log`, `launch-redacted.json`, `README.md`), sharing the same 320-row prompt subset; `evidence/v2/wc-v2/calibration.jsonl` holds the 28 pre-eval calibration runs (25 dev, 3 train; 0 overlap with `fresh`, `final`, or `general:locked`). `rl/p3-6fam/` holds the cleaned prompt rows of the P3 continuation, which was not locked. The locked release recipe is `{{fact:v2.train.release}}` in the code repository.
 
 ## The fresh split
 

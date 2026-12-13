@@ -59,3 +59,7 @@ def test_stale_findings_and_second_apply_fail_closed(tmp_path: Path) -> None:
     second = _findings(tmp_path, "gate2.json", {"eval": "b1", "kind": "reference_exact", "train": "t"})
     with pytest.raises(ValueError, match="already filtered"):
         main(["--bundle", str(bundle), "--findings", str(second), "--apply"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

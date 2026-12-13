@@ -94,3 +94,7 @@ def test_shutdown_drains_in_flight_calls_before_the_receipt():
     receipt = proxy.receipt()
     assert receipt["responses"] == 1 and Decimal(receipt["reserved_usd"]) == 0
     client.join(5)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
