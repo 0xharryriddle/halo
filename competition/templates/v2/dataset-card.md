@@ -10,7 +10,7 @@ tags: [tread-quant, halo-competition, agentic, tool-use, quant-research, reinfor
 
 **Built for the White Circle Halo Competition 2026** · **Team lead:** `@0xharryriddle`
 
-Complete training corpora, online GRPO prompts, evaluation split, and verification receipts for Tread-Quant (`openai/gpt-oss-20b`): agent trajectories that write and execute `solution.py` inside isolated sandboxes on synthetic market-data worlds, graded by a counterfactual look-ahead oracle, alongside the archived v1 SFT bundles and White Circle `view: full` calibration and audit logs. Built by `tread_quant/traces.py` (`build`, `bundle`); task generators in `tread_quant/generate.py` and `tread_quant/families/`.
+Complete training corpora, online GRPO prompts, evaluation split, and verification receipts for Tread-Quant (`openai/gpt-oss-20b`): agent trajectories that write and execute `solution.py` inside isolated sandboxes on synthetic market-data worlds, graded by a counterfactual look-ahead oracle, alongside the archived v1 SFT bundles and White Circle full-trace (whole-conversation) calibration and audit logs. Built by `tread_quant/traces.py` (`build`, `bundle`); task generators in `tread_quant/generate.py` and `tread_quant/families/`.
 
 Hub repo: [`0xharryriddle/tread-quant-data`](https://huggingface.co/datasets/0xharryriddle/tread-quant-data). Licenses per component are in `LICENSES.md`; the full Halo License is in `LICENSE-HALO.md`.
 
@@ -20,10 +20,10 @@ Hub repo: [`0xharryriddle/tread-quant-data`](https://huggingface.co/datasets/0xh
 |---|---|---|
 | `sft/gpt-oss-v3b`, `sft/qwen-v4` | SFT bundles (below) | v1 SFT candidates |
 | `rl/h1b/` | Online GRPO prompt rows and manifests of the locked v2 run | v2 candidate |
-| `rl/h1b-wc/` | Online GRPO + calibrated White Circle `view: full` training receipts & ledger | White Circle track |
+| `rl/h1b-wc/` | Online GRPO + calibrated White Circle full-trajectory (whole-conversation) behavioral RL receipts & ledger | White Circle track |
 | `rl/p3-6fam/` | Prompt rows of the KL-anchored P3 continuation | ablation |
 | `fresh/` | The `fresh` evaluation split, its manifest and summary | v2 scoring |
-| `evidence/v2/` | v2 receipts: candidate lock, fresh analysis, `general:locked` summary and details, decontamination receipt, timings, White Circle `W1-v2` calibration & 3-arm audit (`wc-v2/`), and H1b/H1b-WC runtime and step logs | v2 card and writeup |
+| `evidence/v2/` | v2 receipts: candidate lock, fresh analysis, general retention summary and details, decontamination receipt, timings, White Circle full-trajectory calibration & 3-model audit (`wc-v2/`), and online RL runtime and step logs | v2 card and writeup |
 | `trajectories/trajectories-v2-clean.tar.zst` | Coding-agent sessions that built v2, redacted and audited against the evaluation manifests (D-132) | provenance; not training data |
 
 ## Composition (counted from the bundle rows)

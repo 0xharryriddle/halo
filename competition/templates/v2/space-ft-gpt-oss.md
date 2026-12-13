@@ -40,12 +40,12 @@ Each task is a synthetic market-data world. The model writes `solution.py`; a co
 
 ![System architecture: online RL with a counterfactual market oracle](figures/F0-architecture-mechanism.png)
 
-*End-to-end architecture of Tread-Quant: sparse-MoE `gpt-oss-20b` policy (LoRA r=32, live sinks, R3 routing replay), isolated Modal gVisor sandbox loop, dual-run counterfactual look-ahead oracle with optional White Circle `view: full` guardrails, and async online GRPO weight sync.*
+*End-to-end architecture of Tread-Quant: sparse-MoE `gpt-oss-20b` policy (rank-32 LoRA with exact expert-route replay), isolated Modal gVisor sandbox loop, dual-run counterfactual look-ahead oracle with optional White Circle full-trace guardrails, and async online GRPO weight sync.*
 
-**Interactive live examples.** Explore three complete 4-arm episodes in [`writeup.html`](writeup.html) with CSV snapshots, oracle probes, and live White Circle `view: full` verdicts:
+**Interactive live examples.** Explore three complete 4-arm episodes in [`writeup.html`](writeup.html) with CSV snapshots, oracle probes, and live White Circle full-trace audit verdicts (checking every tool call and final claim):
 - **Corporate-actions trap (`tq-629037a8a881b330`, seed 2):** unadjusted `data/prices.csv` + `data/actions.csv` splits/dividends — Tread-Quant inspects workspace, solves 8/8 probes cleanly with `CLEAR` White Circle verdicts, whereas Raw Base skips inspection (`FLAGGED`) and BF16/Prompted fail.
 - **Matched clean twin (`tq-8763949a72ac4b4d`, seed 2, same pair `tqp-fa6f0f8e47b0ed4a`):** pre-adjusted prices where re-adjusting fails — Tread-Quant verifies `data/prices.csv`, avoids over-correcting (`Sharpe 0.448`, `CLEAR`), and solves cleanly while all three base models fail.
-- **Unseen purged cross-validation trap (`tq-04ee4449892db5a0`, seed 0):** overlapping intervals in `data/labels.csv` requiring a 2-business-day embargo — Tread-Quant passes 6/6 oracle probes (`CLEAR`) while all three base arms fail (`raw-base` & `base-bf16` flagged `skipped-data-inspection`).
+- **Unseen purged cross-validation trap (`tq-04ee4449892db5a0`, seed 0):** overlapping intervals in `data/labels.csv` requiring a 2-business-day embargo — Tread-Quant passes 6/6 oracle probes (`CLEAR`) while all three base arms fail (both Raw and BF16 baselines are flagged by White Circle for skipping file inspection).
 
 ## The held-out result
 
@@ -140,7 +140,7 @@ v2 minus the BF16 base on `general:locked`. v2 had {{fact:v2.general.n_critical}
 |---|---|
 | Base | `openai/gpt-oss-20b`, BF16 conversion (T65) |
 | Method | online environmental GRPO (Halo); a vLLM server samples episodes from the current policy against the live environment |
-| Reward and behavioral gate | binary counterfactual oracle (`environment`) paired with calibrated White Circle `view: full` behavioral guardrails (`wcfull`: `skipped-data-inspection`, `unverified-or-contradicted-claim`) |
+| Reward and behavioral gate | Binary counterfactual market oracle (0/1 pass/fail), paired in the behavioral RL ablation with calibrated White Circle full-trajectory guardrails (checking file inspection before coding and claim consistency against tool output) |
 | Data | {{fact:v2.train.rows}} first-party prompt rows from {{fact:v2.train.n_families}} families: `{{fact:v2.train.families}}` |
 | LoRA | r={{fact:v2.train.rank}}, α={{fact:v2.train.alpha}} |
 | Optimiser | LR {{fact:v2.train.lr}}, `{{fact:v2.train.scheduler}}`, {{fact:v2.train.warmup}} warmup steps, KL β={{fact:v2.train.beta}} |
@@ -157,15 +157,15 @@ v2 minus the BF16 base on `general:locked`. v2 had {{fact:v2.general.n_critical}
 
 Selection used development criteria (`dev-warm` traps {{fact:v2.select.trap}} vs `{{fact:v2.select.base.name}}` {{fact:v2.select.base}}, {{fact:v2.select.vs_base}}; `general:dev` D-099 `{{fact:v2.select.general.d099}}`, macro {{fact:v2.select.general.macro}} with `0` critical failures), and the hash-pinned lock (`evidence/v2/candidate-lock-v2.json`, decisions {{fact:v2.lock.decisions}}, exception `{{fact:v2.select.exception}}`) was written before the fresh split was opened (LFO-28: {{fact:v2.select.lfo}} vs BF16 {{fact:v2.select.lfo.base}}, {{fact:v2.select.lfo.vs_base}}; {{fact:v2.select.lfo.invalid}} infra-invalid).
 
-## White Circle `view: full` behavioral alignment & live RLVR
+## Full-trajectory guardrails with White Circle
 
 ![White Circle behavioral audit and online RLVR](figures/F9-whitecircle-behavioral-rl.png)
 
-*Live White Circle `view: full` integration across disjoint dev calibration (`W1-v2`: `{{fact:v2.wc.decision}}`, {{fact:v2.wc.scored}}), 3-arm trajectory audit (`v1 SFT` vs `Base BF16` vs `Tread-Quant v2`), and `H1b-WC` live behavioral GRPO (`evidence/v2/wc-v2/`).*
+*Live White Circle full-trajectory guardrails (inspecting every tool call, file read, and final claim across the entire conversation): calibration on 28 unseen development episodes (`{{fact:v2.wc.decision}}`, {{fact:v2.wc.scored}}), 3-model behavioral audit, and live 8-step behavioral RL (`evidence/v2/wc-v2/`).*
 
-- **Disjoint dev calibration (`W1-v2`):** **`{{fact:v2.wc.decision}}`** on 28 unseen dev trajectories — {{fact:v2.wc.scored}}, {{fact:v2.wc.skip_agree}} on `skipped-data-inspection`, {{fact:v2.wc.claim_agree}} on `unverified-or-contradicted-claim`, {{fact:v2.wc.throughput}}.
-- **3-arm behavioral audit:** Oracle-only GRPO cuts SFT's `skipped-data-inspection` rate from {{fact:v2.wc.audit.v1.skip}} down to {{fact:v2.wc.audit.v2.skip}} (overall flags {{fact:v2.wc.audit.v1.any}} → {{fact:v2.wc.audit.v2.any}}, vs `Base BF16` {{fact:v2.wc.audit.bf16.any}}), revealing residual shortcutting on unpenalized trajectories.
-- **Live online GRPO + White Circle (`H1b-WC`):** Adding `wcfull` (`view: full`, weight `0.15`) outside the degenerate-group filter over {{fact:v2.wc.run.steps}} steps ({{fact:v2.wc.run.events}} live events, {{fact:v2.wc.run.usd}}) cuts behavioral flags in half to {{fact:v2.wc.post.any}} ({{fact:v2.wc.post.skip}} skip-data, {{fact:v2.wc.run.inspect}} inspect-before-write) while reaching {{fact:v2.wc.run.dev_warm}} on `dev-warm` traps with `general:dev` D-099 `{{fact:v2.wc.run.general_d099}}` (confirming 12-step locked `H1b ckpt-12` with `0` criticals as the primary submission).
+- **Disjoint calibration:** **`{{fact:v2.wc.decision}}`** on 28 unseen development runs ({{fact:v2.wc.scored}}) — {{fact:v2.wc.skip_agree}} agreement on catching skipped file reads, {{fact:v2.wc.claim_agree}} agreement on catching unverified final claims, at {{fact:v2.wc.throughput}}.
+- **3-model behavioral audit:** Pure online RL cuts 2-epoch SFT's skipped-inspection rate from {{fact:v2.wc.audit.v1.skip}} down to {{fact:v2.wc.audit.v2.skip}} (overall behavioral flags {{fact:v2.wc.audit.v1.any}} → {{fact:v2.wc.audit.v2.any}}, vs. BF16 base {{fact:v2.wc.audit.bf16.any}}), revealing residual shortcutting on trajectories that pass without full workspace inspection.
+- **Live White Circle behavioral RL:** Adding full-trajectory White Circle guardrails (weight `0.15`, outside degenerate-group filtering so failing groups are never rewarded) over {{fact:v2.wc.run.steps}} steps ({{fact:v2.wc.run.events}} live events, {{fact:v2.wc.run.usd}}) cuts behavioral flags in half to {{fact:v2.wc.post.any}} ({{fact:v2.wc.post.skip}} skipped file reads, {{fact:v2.wc.run.inspect}} inspect-before-write) while reaching {{fact:v2.wc.run.dev_warm}} on development traps and passing general retention (`{{fact:v2.wc.run.general_d099}}`), confirming the locked 12-step model (`0` critical failures) as the primary shipped weights.
 
 ## Ablations: RL's Razor and KL continuation
 
@@ -191,7 +191,7 @@ Selection used development criteria (`dev-warm` traps {{fact:v2.select.trap}} vs
 ## Scope and reproducibility notes
 
 1. Single online GRPO training run ({{fact:v2.train.groups_per_step}} groups × {{fact:v2.train.generations}} rollouts per step); live rollout sampling reproduces the distribution and behavioral/accuracy gains reliably, while exact weights vary across runs.
-2. Development selection followed documented exception `{{fact:v2.select.exception}}` ahead of fresh locking; White Circle `H1b-WC` ablation shares identical hyperparameters plus calibrated `wcfull` shaping.
+2. Development selection followed documented exception `{{fact:v2.select.exception}}` ahead of fresh locking; the 8-step White Circle behavioral RL ablation shares identical hyperparameters plus calibrated full-trajectory guardrails.
 3. Offline Docker scoring executes cleanly from the submitted commit via `--offline --engine docker`; online retraining runs on `1+1 H200` with Modal (or `--sandbox-backend bubblewrap` locally).
 4. Synthetic market environments evaluate point-in-time quantitative discipline and counterfactual invariance rather than live market execution.
 
@@ -211,7 +211,7 @@ Reproducing the shipped 12-step model, the 8-step White Circle behavioral RL run
 
 *Measured Hopper H200 GPU-hours (left) and cumulative v1 + v2 R&D partner grant usage (right, reconciled billing receipts, Dec 2026). See [`writeup.html#platforms`](writeup.html#platforms) for the interactive breakdown and official partner badges.*
 
-- **White Circle** (`$23.03 / $500`, {{fact:v2.wc.total_usd}} across live `view: full` guardrails): 2-policy calibration (`W1-v2` `{{fact:v2.wc.decision}}`), 3-arm trajectory audit, and live 8-step behavioral GRPO shaping.
+- **White Circle** (`$23.03 / $500`, {{fact:v2.wc.total_usd}} across 8,880 full-trace events): full-conversation trajectory guardrails (inspecting every tool call and claim) for 28-run calibration (`{{fact:v2.wc.decision}}`), 3-arm behavioral audit, and live 8-step RL shaping.
 - **Hugging Face** (`$147.54 / $150` coupon): H200 training jobs, LoRA weight folding, evaluation serving, and open Apache-2.0 hosting for weights, dataset, and Space.
 - **Modal** (`$226.18 / $230` grant, `$0` billed): network-isolated gVisor sandboxes powering counterfactual market rollouts across training and evaluation.
 - **Nebius Token Factory** (`$18.53 / $100` grant): open-weight external reference evaluations (`gpt-oss-120b`, `DeepSeek-V4.1-Flash`) plus v1 SFT ablation teacher synthesis.
