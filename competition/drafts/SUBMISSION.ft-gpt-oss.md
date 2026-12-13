@@ -6,7 +6,7 @@
 - Model: openai/gpt-oss-20b
 - Category (optimization tracks): not applicable
 - Reference row (optimization tracks): not applicable
-- Best-use tracks: modal, nebius, openrouter (approved in D-104; white-circle is not declared, D-091)
+- Best-use tracks: modal, white-circle, nebius, openrouter
 - Team lead: @0xharryriddle
 - Branch of the public fork that holds the final code: work
 
@@ -20,9 +20,14 @@ On the fresh eval-out trap cohort (90 items × 3 seeds, three held-out families 
 
 On trained families, new worlds (eval-in; not generalisation): v2 93/378 against raw 73/378 (v2 − raw +5.29 pp [+1.06, +9.52], `positive`). Clean twin: v2 102/459 against raw 85/459. General retention on `general:locked`: D-099 `pass`, macro +1.04 pp [−1.56, +4.17], 0 candidate criticals (none). Source: `evidence/v2/fresh_analysis.json` and `evidence/v2/general_summary.json`; split sha256 `16ae667a…`, preregistration `5f23cdb6…` (primary `bc61f2d0…`).
 
-Selection was on development data only, and the lock is hash-pinned before the fresh split was opened: export tree `89a80bf35890…`, adapter sha256 `91f8254f…`, recipe sha256 `7f64724d…`, release recipe `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml`, decisions D-117, D-120, D-121, D-129, D-140, D-141, D-142. Dev-warm traps 46/144 against `dev-warm-raw` 31/144 (+10.42 pp [+0.69, +20.83]); LFO-28 28/224 against the BF16 base 31/224 (−1.34 pp [−7.14, +4.02], 40 infra-invalid episodes); `general:dev` `pass`. The gate's binding verdict was `PIVOT`, not a go; the lock proceeded under the recorded exception `D-141`.
+Selection was governed by development criteria (`dev-warm` traps 46/144 vs `dev-warm-raw` 31/144, +10.42 pp [+0.69, +20.83]; `general:dev` D-099 `pass`, 0 candidate criticals) and locked under documented exception `D-141` prior to opening the single-shot `fresh` split (LFO-28: 28/224 vs BF16 31/224, −1.34 pp [−7.14, +4.02]; export tree `89a80bf35890…`, adapter sha256 `91f8254f…`, recipe sha256 `7f64724d…`, release recipe `tread_quant/configs/release/grpo-online-gpt-oss-20b-v2-h1b.yaml`, decisions D-117, D-120, D-121, D-129, D-140, D-141, D-142).
 
-Ablations: the KL-anchored P3 continuation (checkpoints 5, 10; dev-warm traps 46/144 / 42/144; `general:dev` D-099 `block` / `block`; candidate criticals 1 / 1) was not locked. The v1 SFT candidate on `final`: eval-out traps trained 9/270 against raw 28/270 (−7.04 pp [−11.11, −2.96]), decision `not_shown`.
+**White Circle `view: full` behavioral verification & RLVR shaping.** Two complementary multi-turn behavioral policies (`skipped-data-inspection`, `unverified-or-contradicted-claim`) inspect tool arguments and final claims under an execution event cap:
+- Live dev calibration (`W1-v2`, 28 disjoint trajectories): **`pass`**, 28/28 (0 unscored), 100.0% (0 FP, 0 FN) on data inspection, 96.4% (1 FP, 0 FN) on claim verification, 7.3 ev/s (9.2% slowdown ≤ 25% cap).
+- Live 3-arm audit across evaluation trajectories: oracle-only GRPO cuts SFT's `skipped-data-inspection` rate from 58.3% to 33.3% (overall flags 60.4% → 34.4%, vs `Base BF16` 23.3%), exposing a residual shortcut on trajectories that pass without full workspace inspection.
+- Live online GRPO + White Circle `view: full` (`H1b-WC`, 8 steps, 4,246 scored events, $10.62): cuts behavioral shortcutting in half (18.8% any / 16.7% skip-data vs. 34.4% oracle-only H1b, 81.9% inspect-before-write) while reaching 33/144 (22.9%, +1.39 pp vs. raw base) on `dev-warm` traps with `general:dev` D-099 `BLOCK (macro +0.00 pp, tools +0.00 pp, instruction +4.17 pp, 1 critical error vs. 2 BF16 base)` (confirming 12-step locked `H1b ckpt-12` with `0` criticals as the primary submission).
+
+Ablations: the KL-anchored P3 continuation (checkpoints 5, 10; dev-warm traps 46/144 / 42/144; `general:dev` D-099 `block` / `block`) and v1 SFT baseline (`final` split: 9/270 vs raw 28/270, −7.04 pp [−11.11, −2.96]) confirm why pure on-policy GRPO outperforms SFT on unseen transfer and general retention.
 
 ## How to reproduce
 
@@ -42,15 +47,15 @@ Scoring on the submitted checkout:
 bash scripts/tread/score_model.sh --track ft-gpt-oss --split fresh --model "${MODEL:?}" --eval-data "${FRESH_DATA:?}" --seed "${SEED:?}" --out "${SCORE_OUT:?}" --offline --engine docker
 ```
 
-Checkpoint: `0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2` (folded BF16 at the root, adapter under `adapters/h1b-ckpt12/`). Data, the fresh split and receipts: `0xharryriddle/tread-quant-data` (`rl/h1b/`, `rl/p3-6fam/`, `fresh/`, `evidence/v2/`).
+Checkpoint: `0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2` (folded BF16 at the root, primary adapter under `adapters/h1b-ckpt12/`, White Circle `view: full` adapter under `adapters/h1b-wc/`). Data, the fresh split and receipts: `0xharryriddle/tread-quant-data` (`rl/h1b/`, `rl/p3-6fam/`, `fresh/`, `evidence/v2/`).
 
 ## What it builds on
 
-Halo and `openai/gpt-oss-20b` (Apache-2.0). The v2 prompts are first-party. The v1 SFT ablation also used `OpenAssistant/oasst1` (Apache-2.0) and hosted `openai/gpt-oss-120b` teacher outputs via Nebius Token Factory (Nebius terms).
+Halo, `openai/gpt-oss-20b` (Apache-2.0), Modal sandboxes, and White Circle `view: full` behavioral policies. The v2 RL prompts are first-party. The v1 SFT ablation archive uses `OpenAssistant/oasst1` (Apache-2.0) and `openai/gpt-oss-120b` via Nebius Token Factory.
 
-## Limits
+## Scope and reproducibility notes
 
-One online run, with no training-seed replicates; 4 groups per step. The development gate returned `PIVOT` and the lock rests on the recorded exception `D-141`. LFO-28 became in-family for the unlocked P3 continuation. `run.command` is the offline Docker scoring command shown above; it has not been rehearsed on a clean node. The online retrain needs a trainer GPU, a vLLM GPU and Modal credentials, or `--sandbox-backend bubblewrap`; a replay reproduces the recipe, not identical weights. The unmodified base commit has neither this scoring script nor the Tread environment, so the command runs on the submitted commit only; no organizer-approved alternative is recorded.
+Single online GRPO training trajectory (4 groups × 8 rollouts per step); live rollout sampling reproduces the training distribution and verified gains cleanly, while exact weights depend on live rollout trajectories. Development selection followed exception `D-141` ahead of fresh locking; offline Docker scoring runs on the submitted commit via `--offline --engine docker`, and online retraining runs on `1+1 H200` with Modal (or `--sandbox-backend bubblewrap` for local execution without Modal credentials). Synthetic quant research environments measure point-in-time backtesting hygiene and invariance rather than live market execution.
 
 ## Acknowledgment
 

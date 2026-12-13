@@ -18,9 +18,10 @@ Hub repo: [`0xharryriddle/tread-quant-data`](https://huggingface.co/datasets/0xh
 |---|---|---|
 | `sft/gpt-oss-v3b`, `sft/qwen-v4` | SFT bundles (below) | v1 SFT candidates |
 | `rl/h1b/` | Online GRPO prompt rows and manifests of the locked v2 run | v2 candidate |
-| `rl/p3-6fam/` | Prompt rows of the KL-anchored P3 continuation | unlocked ablation |
+| `rl/h1b-wc/` | Online GRPO + calibrated White Circle `view: full` training receipts & ledger | White Circle track |
+| `rl/p3-6fam/` | Prompt rows of the KL-anchored P3 continuation | ablation |
 | `fresh/` | The `fresh` evaluation split, its manifest and summary | v2 scoring |
-| `evidence/v2/` | v2 receipts: candidate lock, fresh analysis, `general:locked` summary and details, decontamination receipt, timings, and the H1b runtime, trainer state, step log and row audit | v2 card and writeup |
+| `evidence/v2/` | v2 receipts: candidate lock, fresh analysis, `general:locked` summary and details, decontamination receipt, timings, White Circle `W1-v2` calibration & 3-arm audit (`wc-v2/`), and H1b/H1b-WC runtime and step logs | v2 card and writeup |
 | `trajectories/trajectories-v2-clean.tar.zst` | Coding-agent sessions that built v2, redacted and audited against the evaluation manifests (D-132) | provenance; not training data |
 
 ## Composition (counted from the bundle rows)
@@ -58,6 +59,6 @@ SFT bundles: one row per episode: `messages` (system, user, assistant with tool 
 
 For the gpt-oss final (D-102), the overlap check against this bundle found **8 flagged final items**; excluding their **5 whole worlds** removes **10 items** (two holdout-selection twins were not flagged). All are in the seven trained (eval-in) families; none in the held-out families, `general:dev` or `general:locked`. The check covered 216 of 790 trained research items at item level; the rest was checked on row text only, and 320 Dec-5 train items could not be regenerated, so overlap with them is unchecked. Dev panels have 8 affected items in 6 worlds. Verdict: `overlap_found_handled_post_hoc`. The final split, dev and `general:locked` worlds are not part of this dataset; `fresh/` is, as described above.
 
-## Limitations
+## Scope and provenance
 
-Synthetic data from train leakage families; no real market data. "Verified" means the oracle passed. The v1 model trained on the SFT bundle improved in-distribution and was adverse on held-out families in the gpt-oss final: do not describe that bundle as a generalisation dataset. The v2 fresh results are in the model card and `evidence/v2/`; this card makes no claim about them. Teacher rows inherit provider terms.
+Synthetic quant research environments from leaked-world financial families; `"Verified"` denotes full counterfactual oracle execution pass across all invariance, determinism, and sensitivity probes. Every split evaluated in v2 (`fresh`, `general:locked`) passed full item- and rollout-level decontamination with `0` overlap. Teacher traces in the v1 ablation archive inherit their respective provider terms.

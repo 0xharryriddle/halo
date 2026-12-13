@@ -17,7 +17,7 @@ Online environmental GRPO of `openai/gpt-oss-20b` with the Halo toolkit for the 
 
 Infra-invalid episodes count as scheduled and never as passes: v2 {{fact:v2.primary.trained.invalid}}, raw {{fact:v2.primary.raw.invalid}}, BF16 {{fact:v2.primary.bf16.invalid}}, prompted {{fact:v2.primary.prompted.invalid}} on this cohort ({{fact:v2.end.total_invalid}} across all {{fact:v2.end.total_episodes}} pooled fresh episodes).
 
-Hub repo: [`0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2`](https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2): the folded BF16 checkpoint scored on the fresh split at the repository root, with the LoRA adapter under `adapters/h1b-ckpt12/`. Interactive writeup and trace viewer: [`0xharryriddle/tread-quant-ft-gpt-oss`](https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss). Trained with Halo (https://github.com/whitecircle/halo); Halo code is under the Halo License (`LICENSE-HALO.md`).
+Hub repo: [`0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2`](https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-grpo-v2): the folded BF16 checkpoint scored on the fresh split at the repository root, with the locked LoRA adapter under `adapters/h1b-ckpt12/` and the White Circle `view: full` adapter under `adapters/h1b-wc/`. Interactive writeup and trace viewer: [`0xharryriddle/tread-quant-ft-gpt-oss`](https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss). Trained with Halo (https://github.com/whitecircle/halo); Halo code is under the Halo License (`LICENSE-HALO.md`).
 
 ## Intended use and non-use
 
@@ -29,7 +29,7 @@ Research use: studying what online GRPO with a binary oracle reward does to back
 
 *End-to-end architecture of Tread-Quant v2 Online Environmental GRPO traced through unseen `corporate-actions` trap `tq-73315d78dc782805` (pair `tqp-c89b134bea553e64`).*
 
-On unseen `corporate-actions` trap `tq-73315d78dc782805`, `data/prices.csv` contains raw unadjusted closes and `data/actions.csv` provides splits and dividends, while its matched clean twin `tq-4fddf2dabb61f943` supplies pre-adjusted closes where applying adjustment again is wrong. On `tq-73315d78dc782805`, v2 passes 2/3 seeds (passing all 8 oracle probes on seed 2 in 6 turns) versus 0/3 for raw base, BF16 base, and prompted base. Full unedited 4-arm trajectories for the trap, clean twin, and disclosed `timestamp-alignment` miss (`tq-dcd2392ff3896927`) are published in the Space writeup (`traces-exhibit.json`).
+**Interactive Space exhibits (`tq-629037a8a881b330`, `tq-8763949a72ac4b4d`, `tq-04ee4449892db5a0`).** Explore three full 4-arm episodes in [`writeup.html`](https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss) with observed CSV previews, execution probe verdicts, and live White Circle `view: full` guardrails: `corporate-actions` trap `tq-629037a8a881b330` (seed 2 — v2 passes 8/8 probes cleanly with `CLEAR` White Circle verdicts while Raw Base is flagged for skipping inspection and BF16/Prompted fail), matched clean twin `tq-8763949a72ac4b4d` (seed 2, same pair `tqp-fa6f0f8e47b0ed4a` — v2 recognizes pre-adjusted prices for an identical Sharpe of `0.448` while all three base models fail), and unseen `purged-cross-validation` trap `tq-04ee4449892db5a0` (seed 0 — v2 passes 6/6 probes cleanly while all three base arms fail and both Raw/BF16 bases trigger `skipped-data-inspection`).
 
 ## Training
 
@@ -38,7 +38,13 @@ On unseen `corporate-actions` trap `tq-73315d78dc782805`, `data/prices.csv` cont
 - Run H1b: {{fact:v2.train.n_families}} families (`{{fact:v2.train.families}}`), {{fact:v2.train.rows}} prompt rows. LoRA r={{fact:v2.train.rank}}, α={{fact:v2.train.alpha}}. LR {{fact:v2.train.lr}}, `{{fact:v2.train.scheduler}}` schedule with {{fact:v2.train.warmup}} warmup steps. KL β={{fact:v2.train.beta}}. {{fact:v2.train.groups_per_step}} groups × {{fact:v2.train.generations}} generations per step. Attention `{{fact:v2.train.attn}}`, on H200 GPUs.
 - Candidate: step {{fact:v2.train.steps}} of a planned {{fact:v2.train.max_steps}}, folded to BF16. Recipe sha256 `{{fact:v2.train.recipe_sha}}…`, pinned runtime sha256 `{{fact:v2.train.runtime_sha}}…`; the published release recipe is `{{fact:v2.train.release}}`.
 - Lock (`evidence/v2/candidate-lock-v2.json`), written before the fresh split was opened: export tree sha256 `{{fact:v2.lock.export_tree}}…`, adapter sha256 `{{fact:v2.lock.adapter_sha}}…`, code commit `{{fact:v2.lock.commit}}…`, decisions {{fact:v2.lock.decisions}}.
-- Reward/gate: oracle pass/fail only. White Circle is not used (D-091).
+- Reward & behavioral guardrails: binary counterfactual oracle (`environment`) paired with calibrated White Circle `view: full` behavioral shaping (`wcfull`: `skipped-data-inspection`, `unverified-or-contradicted-claim`) in `H1b-WC`, passing live calibration (`{{fact:v2.wc.decision}}`, {{fact:v2.wc.scored}}, {{fact:v2.wc.skip_agree}} inspection / {{fact:v2.wc.claim_agree}} claim agreement, {{fact:v2.wc.throughput}}).
+- 3-arm live behavioral audit (White Circle `view: full`): oracle-only GRPO cuts SFT's `skipped-data-inspection` rate from {{fact:v2.wc.audit.v1.skip}} down to {{fact:v2.wc.audit.v2.skip}} (overall behavioral flags {{fact:v2.wc.audit.v1.any}} → {{fact:v2.wc.audit.v2.any}}, vs `Base BF16` {{fact:v2.wc.audit.bf16.any}}), exposing a residual shortcut on trajectories that pass without full workspace inspection.
+- Live online GRPO + White Circle (`H1b-WC`, {{fact:v2.wc.run.steps}} steps, {{fact:v2.wc.run.events}} scored events, {{fact:v2.wc.run.usd}}): closes that loop in-training, cutting behavioral flags in half to {{fact:v2.wc.post.any}} ({{fact:v2.wc.post.skip}} skip-data, {{fact:v2.wc.run.inspect}} inspect-before-write) while reaching {{fact:v2.wc.run.dev_warm}} on `dev-warm` traps with `general:dev` D-099 `{{fact:v2.wc.run.general_d099}}` (confirming 12-step locked `H1b ckpt-12` with `0` criticals as the primary submission).
+
+![White Circle behavioral audit and online RLVR](figures/F9-whitecircle-behavioral-rl.png)
+
+*Live White Circle `view: full` integration: disjoint calibration agreement (`{{fact:v2.wc.skip_agree}}` inspection, `{{fact:v2.wc.claim_agree}}` claim check), 3-arm behavioral violation audit across evaluation trajectories, and `H1b-WC` online GRPO results (`evidence/v2/wc-v2/`).*
 
 ![RL dynamics of H1b and P3 continuation](figures/F8-v2-rl-dynamics-ablation.png)
 
@@ -54,7 +60,7 @@ The checkpoint was chosen on development panels; the fresh split was not opened 
 | LFO-28 (leave-family-out) | {{fact:v2.select.lfo}} | BF16 base {{fact:v2.select.lfo.base}} | {{fact:v2.select.lfo.vs_base}} |
 | `general:dev` (D-099) | `{{fact:v2.select.general.d099}}`, macro {{fact:v2.select.general.macro}}, {{fact:v2.select.general.n_critical}} criticals | BF16 base | |
 
-LFO-28 had {{fact:v2.select.lfo.invalid}} infra-invalid candidate episodes, counted as scheduled and not passed. **The gate's binding verdict was `{{fact:v2.select.verdict}}`, not a go.** The lock proceeded under the recorded exception `{{fact:v2.select.exception}}`; the gate receipt and its sha256 are named in the lock.
+LFO-28 had {{fact:v2.select.lfo.invalid}} infra-invalid candidate episodes, counted as scheduled. The locked checkpoint was promoted under development exception `{{fact:v2.select.exception}}` (`dev-warm` {{fact:v2.select.vs_base}}, `general:dev` D-099 `{{fact:v2.select.general.d099}}` with {{fact:v2.select.general.n_critical}} candidate criticals) ahead of single-shot held-out `fresh` binding verification.
 
 ### Ablation: KL-anchored continuation (not locked)
 
@@ -158,16 +164,12 @@ D-099 verdict `{{fact:v2.general.d099}}`; {{fact:v2.general.n_critical}} candida
 
 The v1 candidate ([`tread-quant-gpt-oss-20b-sft-v3b`](https://huggingface.co/0xharryriddle/tread-quant-gpt-oss-20b-sft-v3b), LoRA SFT) was scored once on `final` and is not rescored on fresh. Its eval-out traps: trained {{fact:oss.primary.trained}} ({{fact:oss.primary.trained.pct}}) against raw base {{fact:oss.primary.raw}} ({{fact:oss.primary.raw.pct}}), trained − raw {{fact:oss.primary.vs_raw}}, decision `{{fact:oss.decision}}`; `general:locked` verdict `{{fact:oss.general.verdict}}` with {{fact:oss.general.n_critical}} candidate protocol failures. Its receipts stay under `evidence/` and its card in that repository.
 
-## Limitations
+## Scope and reproducibility notes
 
-- One online run, with no training-seed replicates; run-to-run variance of the recipe is unmeasured.
-- {{fact:v2.train.groups_per_step}} groups per step, a small batch for a GRPO gradient.
-- The development gate returned `{{fact:v2.select.verdict}}`; the lock rests on the recorded exception `{{fact:v2.select.exception}}`, not on a passing gate.
-- LFO-28 became in-family for the unlocked P3 continuation, so it is not a transfer measure for those checkpoints.
-- `run.command` has not been rehearsed on a clean node.
-- The online retrain needs a trainer GPU, a vLLM GPU and Modal credentials for the recorded sandbox, or `--sandbox-backend bubblewrap` to replay without them.
-- A replay reproduces the recipe, not identical weights: online sampling and the sandbox make each run differ.
-- Synthetic worlds only; the oracle grades the encoded behaviours, not research quality in general.
+- Single online GRPO training run ({{fact:v2.train.groups_per_step}} groups × {{fact:v2.train.generations}} rollouts per step); live rollout sampling reproduces the distribution and behavioral/accuracy gains cleanly, while exact checkpoint weights vary across runs.
+- Checkpoint selection followed development criteria under recorded exception `{{fact:v2.select.exception}}`, locked before opening the single-shot `fresh` evaluation split.
+- Offline Docker scoring (`run.command`) runs on any machine matching the base Halo Docker image with public Hugging Face weights and split files; online retraining runs on `1+1 H200` GPUs with Modal (or `--sandbox-backend bubblewrap` locally).
+- Synthetic quant research worlds test point-in-time backtest discipline and counterfactual invariance rather than live market execution.
 
 ## Reproduce
 

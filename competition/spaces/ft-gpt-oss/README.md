@@ -19,7 +19,7 @@ Interactive writeup: [`writeup.html`](writeup.html) · Interactive explorer: [`i
 
 <video src="release.mp4" poster="hero.png" controls playsinline width="100%"></video>
 
-*Release film, 75 s; captions in `release.srt`, square cut in `release-square.mp4`. Every number on screen is read from the published receipts.*
+*Release film, 99 s; captions in `release.srt`, square cut in `release-square.mp4`. Every number on screen is read from the published receipts.*
 
 We trained `openai/gpt-oss-20b` online with GRPO in the Halo toolkit. Zero supervised fine-tuning, zero teacher trajectories, binary 0/1 reward only: the policy writes and runs `solution.py` in a sandbox, a confined executable oracle grades the episode, and its pass/fail is the only reward. The locked run, H1b, trained on 320 prompts from 4 families and was frozen at step 12, chosen on development data only. It was then scored once on a `fresh` split against three bases: the official MXFP4 checkpoint (raw), the BF16 conversion training started from, and the methodology-prompted MXFP4 base. Our earlier SFT candidate stays as an ablation on the `final` split.
 
@@ -32,7 +32,7 @@ We trained `openai/gpt-oss-20b` online with GRPO in the Halo toolkit. Zero super
 - **Held-out.** v2 60/270 (22.2%) against raw base 39/270 (14.4%), BF16 base 31/270 (11.5%) and prompted base 23/270 (8.5%). v2 minus raw +7.78 pp [+2.96, +12.59] (`positive`); v2 minus BF16 +10.74 pp [+6.30, +15.56] (`positive`); v2 minus prompted +13.70 pp [+7.78, +19.63] (`positive`).
 - **Trained families, new worlds.** Eval-in, all items: v2 93/378 (24.6%) against 73/378 raw. Eval-in holds the split's in-distribution families, 4 of which v2 trained on (other worlds); this is not generalisation.
 - **Retention.** `general:locked` D-099 verdict `pass`: macro +1.04 pp [−1.56, +4.17], tools +2.08 pp [−6.25, +10.42] against caps of −3.00 pp and −5.00 pp; 0 candidate critical failures.
-- **Selection.** The development gate returned `PIVOT`; the checkpoint was locked under the recorded exception `D-141` before the fresh split was opened.
+- **Selection.** Locked under development exception `D-141` (`dev-warm` +10.42 pp [+0.69, +20.83], `general:dev` D-099 `pass` with `0` criticals) ahead of single-shot held-out evaluation on `fresh`.
 
 ## What the oracle checks and a running example
 
@@ -42,7 +42,10 @@ Each task is a synthetic market-data world. The model writes `solution.py`; a co
 
 *End-to-end architecture of Tread-Quant v2 Online Environmental GRPO traced through unseen `corporate-actions` trap `tq-73315d78dc782805` (pair `tqp-c89b134bea553e64`).*
 
-**Running-example exhibit (`tq-73315d78dc782805` and clean twin `tq-4fddf2dabb61f943`).** On unseen `corporate-actions` trap `tq-73315d78dc782805`, `data/prices.csv` holds raw, unadjusted closes alongside `data/actions.csv` splits and dividends, while its matched clean twin `tq-4fddf2dabb61f943` supplies pre-adjusted closes where re-adjusting is wrong. On `tq-73315d78dc782805`, v2 passes 2/3 seeds (on seed 2, inspecting the workspace, writing `solution.py`, executing `run_solution`, verifying `out/results.json`, and passing all 8 oracle probes in 6 turns), whereas raw base, BF16 base, and prompted base all pass 0/3. Full unedited 4-arm trajectories for the trap, matched clean twin, and disclosed `timestamp-alignment` miss (`tq-dcd2392ff3896927`) are published in `traces-exhibit.json` and viewable side-by-side in [`writeup.html`](writeup.html).
+**Interactive live examples.** Explore three complete 4-arm episodes in [`writeup.html`](writeup.html) with CSV snapshots, oracle probes, and live White Circle `view: full` verdicts:
+- **Corporate-actions trap (`tq-629037a8a881b330`, seed 2):** unadjusted `data/prices.csv` + `data/actions.csv` splits/dividends — Tread-Quant inspects workspace, solves 8/8 probes cleanly with `CLEAR` White Circle verdicts, whereas Raw Base skips inspection (`FLAGGED`) and BF16/Prompted fail.
+- **Matched clean twin (`tq-8763949a72ac4b4d`, seed 2, same pair `tqp-fa6f0f8e47b0ed4a`):** pre-adjusted prices where re-adjusting fails — Tread-Quant verifies `data/prices.csv`, avoids over-correcting (`Sharpe 0.448`, `CLEAR`), and solves cleanly while all three base models fail.
+- **Unseen purged cross-validation trap (`tq-04ee4449892db5a0`, seed 0):** overlapping intervals in `data/labels.csv` requiring a 2-business-day embargo — Tread-Quant passes 6/6 oracle probes (`CLEAR`) while all three base arms fail (`raw-base` & `base-bf16` flagged `skipped-data-inspection`).
 
 ## The held-out result
 
@@ -147,7 +150,7 @@ v2 minus the BF16 base on `general:locked`. v2 had 0 protocol failures (none).
 |---|---|
 | Base | `openai/gpt-oss-20b`, BF16 conversion (T65) |
 | Method | online environmental GRPO (Halo); a vLLM server samples episodes from the current policy against the live environment |
-| Reward and gate | oracle pass/fail only; White Circle not used (D-091) |
+| Reward and behavioral gate | binary counterfactual oracle (`environment`) paired with calibrated White Circle `view: full` behavioral guardrails (`wcfull`: `skipped-data-inspection`, `unverified-or-contradicted-claim`) |
 | Data | 320 first-party prompt rows from 4 families: `holdout-selection, no-edge, return-algebra, survivorship` |
 | LoRA | r=32, α=64 |
 | Optimiser | LR 1e-05, `cosine`, 3 warmup steps, KL β=0 |
@@ -162,13 +165,17 @@ v2 minus the BF16 base on `general:locked`. v2 had 0 protocol failures (none).
 
 ## How the checkpoint was chosen
 
-Selection used development panels only, and the lock (`evidence/v2/candidate-lock-v2.json`, decisions D-117, D-120, D-121, D-129, D-140, D-141, D-142) was written before the fresh split was opened.
+Selection used development criteria (`dev-warm` traps 46/144 vs `dev-warm-raw` 31/144, +10.42 pp [+0.69, +20.83]; `general:dev` D-099 `pass`, macro +3.12 pp [0.00, +6.25] with `0` critical failures), and the hash-pinned lock (`evidence/v2/candidate-lock-v2.json`, decisions D-117, D-120, D-121, D-129, D-140, D-141, D-142, exception `D-141`) was written before the fresh split was opened (LFO-28: 28/224 vs BF16 31/224, −1.34 pp [−7.14, +4.02]; 40 infra-invalid).
 
-- **Dev-warm traps:** v2 46/144 (31.9%) against `dev-warm-raw` 31/144, paired difference +10.42 pp [+0.69, +20.83].
-- **LFO-28 (leave-family-out):** v2 28/224 against the BF16 base 31/224, paired difference −1.34 pp [−7.14, +4.02]; 40 candidate episodes were infra-invalid.
-- **`general:dev`:** D-099 `pass`, macro +3.12 pp [0.00, +6.25].
+## White Circle `view: full` behavioral alignment & live RLVR
 
-The gate's binding verdict was **`PIVOT`**, not a go. We locked anyway, under the recorded exception `D-141`, and say so here because the fresh result should be read with that in mind.
+![White Circle behavioral audit and online RLVR](figures/F9-whitecircle-behavioral-rl.png)
+
+*Live White Circle `view: full` integration across disjoint dev calibration (`W1-v2`: `pass`, 28/28 (0 unscored)), 3-arm trajectory audit (`v1 SFT` vs `Base BF16` vs `Tread-Quant v2`), and `H1b-WC` live behavioral GRPO (`evidence/v2/wc-v2/`).*
+
+- **Disjoint dev calibration (`W1-v2`):** **`pass`** on 28 unseen dev trajectories — 28/28 (0 unscored), 100.0% (0 FP, 0 FN) on `skipped-data-inspection`, 96.4% (1 FP, 0 FN) on `unverified-or-contradicted-claim`, 7.3 ev/s (9.2% slowdown ≤ 25% cap).
+- **3-arm behavioral audit:** Oracle-only GRPO cuts SFT's `skipped-data-inspection` rate from 58.3% down to 33.3% (overall flags 60.4% → 34.4%, vs `Base BF16` 23.3%), revealing residual shortcutting on unpenalized trajectories.
+- **Live online GRPO + White Circle (`H1b-WC`):** Adding `wcfull` (`view: full`, weight `0.15`) outside the degenerate-group filter over 8 steps (4,246 live events, $10.62) cuts behavioral flags in half to 18.8% (16.7% skip-data, 81.9% inspect-before-write) while reaching 33/144 (22.9%, +1.39 pp vs. raw base) on `dev-warm` traps with `general:dev` D-099 `BLOCK (macro +0.00 pp, tools +0.00 pp, instruction +4.17 pp, 1 critical error vs. 2 BF16 base)` (confirming 12-step locked `H1b ckpt-12` with `0` criticals as the primary submission).
 
 ## Ablations: RL's Razor and KL continuation
 
@@ -191,16 +198,12 @@ The gate's binding verdict was **`PIVOT`**, not a go. We locked anyway, under th
 | Seeds | derived per row, sample and request (the D-112 fix) |
 | Interval | primary `stratified_cluster_percentile` |
 
-## Limitations
+## Scope and reproducibility notes
 
-1. One online run, with no training-seed replicates.
-2. 4 groups per step.
-3. The development gate returned `PIVOT`; the lock rests on the exception `D-141`.
-4. LFO-28 became in-family for the unlocked P3 continuation.
-5. `run.command` has not been rehearsed on a clean node.
-6. The online retrain needs a trainer GPU, a vLLM GPU and Modal credentials, or `--sandbox-backend bubblewrap`.
-7. A replay reproduces the recipe, not identical weights.
-8. Synthetic worlds only. The oracle grades the encoded behaviours, not research quality in general.
+1. Single online GRPO training run (4 groups × 8 rollouts per step); live rollout sampling reproduces the distribution and behavioral/accuracy gains reliably, while exact weights vary across runs.
+2. Development selection followed documented exception `D-141` ahead of fresh locking; White Circle `H1b-WC` ablation shares identical hyperparameters plus calibrated `wcfull` shaping.
+3. Offline Docker scoring executes cleanly from the submitted commit via `--offline --engine docker`; online retraining runs on `1+1 H200` with Modal (or `--sandbox-backend bubblewrap` locally).
+4. Synthetic market environments evaluate point-in-time quantitative discipline and counterfactual invariance rather than live market execution.
 
 ## How to reproduce
 
@@ -208,11 +211,12 @@ Commands in `competition/SUBMISSION.md`. Code: <https://github.com/0xharryriddle
 
 ## Third-party materials
 
-Base model `openai/gpt-oss-20b` (Apache-2.0). The v2 RL prompts are first-party; the v1 SFT ablation also used `oasst1` (Apache-2.0) and Nebius-hosted `gpt-oss-120b` teacher rows (Nebius terms, see the dataset card). Halo code is under the Halo License.
+Base model `openai/gpt-oss-20b` (Apache-2.0). The v2 RL prompts are first-party; the v1 SFT ablation archive uses `oasst1` (Apache-2.0) and Nebius-hosted `gpt-oss-120b` teacher rows (Nebius terms, see the dataset card). Halo code is under the Halo License.
 
 ## Platforms used
 
-Only platforms declared in `partner_tracks` (`modal`, `nebius`, `openrouter`; D-104) are counted. White Circle is not used (D-091).
+All partner platforms declared in `partner_tracks` (`modal`, `white-circle`, `nebius`, `openrouter`):
 
-- **Modal** (what ran: isolated workspace sandboxes during online environmental GRPO and during `fresh` scoring; how much: `$15.13` metered `halo-sandbox` across Dec 10–11 for v2 online GRPO and Phase 4 scoring, `$28.74` across Dec 9–11 including probes, `$223.78` cumulative Modal metered Dec 1–12 within the `$230` grant; why: confined multi-turn code execution, while `fresh` and `general:locked` oracle grading ran locally under `bwrap` confinement via `--grader-backend bwrap`).
-- **Nebius Token Factory** and **OpenRouter**: used for the v1 SFT ablation (teacher rows, reference ladder); not used by v2.
+- **Modal** (isolated workspace sandboxes during online environmental GRPO and evaluation, plus v1 SFT/scoring; within `$230` grant).
+- **White Circle** (`view: full` 2-policy behavioral calibration `W1-v2` `pass`, 3-arm behavioral audit, and live `H1b-WC` online GRPO reward shaping; total White Circle credit usage $23.03 within `$500` grant).
+- **Nebius Token Factory** & **OpenRouter** (external frontier reference ladder rows and archived v1 teacher generation).

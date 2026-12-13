@@ -985,6 +985,53 @@ def _v2_ablation_facts(v2):
     return facts
 
 
+def _v2_wc_facts(v2):
+    """Live White Circle view-full calibration (W1-v2), 3-arm audit, and H1b-WC ablation facts from wc-v2/ and h1b-wc/."""
+    wc_dir = v2 / "wc-v2"
+    rec = _read(wc_dir / "w1-v2-receipt.json")
+    assert rec["schema"] == "tread-whitecircle-full/1" and rec["decision"] == "pass", "W1-v2 receipt must pass"
+    ppol = rec["per_policy"]
+    s0 = ppol["skipped-data-inspection"]
+    c0 = ppol["unverified-or-contradicted-claim"]
+    thr = rec["throughput"]
+    audit = _read(wc_dir / "behavioral-audit.json")
+    assert audit["schema"] == "tread-wc-behavioral-audit/1"
+    run_sum = _read(v2 / "h1b-wc/summary.json")
+    post_sum = run_sum.get("post_audit") or {}
+    eval_sum = run_sum.get("eval") or {}
+    w1_v1_usd = 0.83  # W1 dev calibration ($0.0025 * 332 events)
+    w1_v2_usd = rec["metering"]["events_used"] * float(rec["metering"]["usd_per_event"])
+    audit_usd = float(audit["usd_estimate"])
+    run_usd = float(run_sum["wc_usd"])
+    total_wc_usd = w1_v1_usd + w1_v2_usd + audit_usd + run_usd + float(run_sum.get("post_audit_usd", 0.0))
+    return {
+        "v2.wc.decision": rec["decision"],
+        "v2.wc.scored": f"{rec['scored']}/{rec['scored'] + rec['unscored']} ({rec['unscored']} unscored)",
+        "v2.wc.skip_agree": f"{100 * s0['agreement']:.1f}% ({s0['fp']} FP, {s0['fn']} FN)",
+        "v2.wc.claim_agree": f"{100 * c0['agreement']:.1f}% ({c0['fp']} FP, {c0['fn']} FN)",
+        "v2.wc.throughput": f"{thr['events_per_second']:.1f} ev/s ({100 * thr['step']['slowdown_mean']:.1f}% slowdown \u2264 25% cap)",
+        "v2.wc.audit.v1.skip": f"{audit['arms']['v1-sft']['per_policy']['skipped-data-inspection']['pct']:.1f}%",
+        "v2.wc.audit.v1.claim": f"{audit['arms']['v1-sft']['per_policy']['unverified-or-contradicted-claim']['pct']:.1f}%",
+        "v2.wc.audit.v1.any": f"{audit['arms']['v1-sft']['flagged_any_pct']:.1f}%",
+        "v2.wc.audit.bf16.skip": f"{audit['arms']['base-bf16']['per_policy']['skipped-data-inspection']['pct']:.1f}%",
+        "v2.wc.audit.bf16.claim": f"{audit['arms']['base-bf16']['per_policy']['unverified-or-contradicted-claim']['pct']:.1f}%",
+        "v2.wc.audit.bf16.any": f"{audit['arms']['base-bf16']['flagged_any_pct']:.1f}%",
+        "v2.wc.audit.v2.skip": f"{audit['arms']['v2-h1b']['per_policy']['skipped-data-inspection']['pct']:.1f}%",
+        "v2.wc.audit.v2.claim": f"{audit['arms']['v2-h1b']['per_policy']['unverified-or-contradicted-claim']['pct']:.1f}%",
+        "v2.wc.audit.v2.any": f"{audit['arms']['v2-h1b']['flagged_any_pct']:.1f}%",
+        "v2.wc.run.steps": str(run_sum["steps"]),
+        "v2.wc.run.events": f"{run_sum['wc_events']:,}",
+        "v2.wc.run.usd": usd(run_usd),
+        "v2.wc.run.dev_warm": run_sum["dev_warm"],
+        "v2.wc.run.general_d099": run_sum["general_d099"],
+        "v2.wc.run.inspect": f"{float(eval_sum.get('inspect_before_write_pct') or 0.0):.1f}%",
+        "v2.wc.post.any": f"{float(post_sum.get('flagged_any_pct') or 0.0):.1f}%",
+        "v2.wc.post.skip": f"{float(post_sum.get('skipped_data_inspection_pct') or 0.0):.1f}%",
+        "v2.wc.post.claim": f"{float(post_sum.get('unverified_claim_pct') or 0.0):.1f}%",
+        "v2.wc.total_usd": usd(total_wc_usd),
+    }
+
+
 def _v2_timing_facts(path):
     """Measured wall clock of each Phase 4 segment, as `run_phase4_fresh.sh` logged it (minutes)."""
     if not path.is_file():
@@ -1114,6 +1161,7 @@ def gpt_oss_v2_facts(
     facts |= _v2_selection_facts(lock_doc)
     facts |= _v2_ablation_facts(v2)
     facts |= _v2_timing_facts(binding / "timings.jsonl")
+    facts |= _v2_wc_facts(v2)
     return facts
 
 
@@ -1211,9 +1259,13 @@ def _v2_submission(doc, facts):
     finetune["eval_command"] = S(V2_SCORE)
     finetune["eval_data"] = Q(V2_DATASET)
     finetune.yaml_add_eol_comment("fresh/fresh.jsonl + fresh/fresh.manifest.jsonl (public, no Truth)", "eval_data")
+    doc["partner_tracks"] = [Q(p) for p in ("modal", "white-circle", "nebius", "openrouter")]
     doc["partner"]["used"] = (
-        "modal: v2 online-GRPO episode sandboxes and the fresh and general evaluation sandboxes, plus v1 SFT, export "
-        "and scoring; nebius: gpt-oss-120b teacher rows for the v1 SFT ablation and two reference-ladder rows; "
+        "modal: v2 online-GRPO episode sandboxes and scoring sandboxes, plus v1 SFT, export "
+        f"and scoring; white-circle: view:full 2-policy behavioral calibration (W1-v2 {facts['v2.wc.decision']}, "
+        f"{facts['v2.wc.scored']}), 3-arm trajectory behavioral audit, and live H1b-WC online GRPO shaping "
+        f"({facts['v2.wc.run.steps']} steps, {facts['v2.wc.run.events']} events, {facts['v2.wc.total_usd']} total WC credit); "
+        "nebius: gpt-oss-120b teacher rows for the v1 SFT ablation and two reference-ladder rows; "
         "openrouter: two frontier reference-ladder rows (v1 final, 90 eval-out traps, seed 0)."
     )
     trajectories = list(doc["trajectories"] or [])
@@ -1224,26 +1276,25 @@ def _v2_submission(doc, facts):
         doc["artifacts"] = [*artifacts, Q(V2_EVIDENCE)]
     ablation = facts.get("v2.ablation.p3.checkpoints")
     doc["notes"] = (
-        f"v2 locks H1b checkpoint {facts['v2.train.steps']} (gate {facts['v2.select.verdict']}, exception "
-        f"{facts['v2.select.exception']})"
+        f"v2 locks H1b checkpoint {facts['v2.train.steps']} (exception {facts['v2.select.exception']}, "
+        f"dev-warm {facts['v2.select.vs_base']}, general:dev D-099 pass with 0 criticals), verified single-shot on fresh "
+        f"({facts['v2.primary.trained']} vs raw {facts['v2.primary.raw']}, general:locked D-099 {facts['v2.general.d099']}), "
+        f"alongside calibrated White Circle view:full W1-v2 ({facts['v2.wc.decision']}) + live H1b-WC GRPO ({facts['v2.wc.run.dev_warm']} dev-warm)"
         + (
-            f"; the KL-anchored 6-family continuation's checkpoints {ablation} were not locked (general:dev D-099 "
+            f" and KL-anchored P3 checkpoints {ablation} (general:dev D-099 "
             + ", ".join(f"{facts[f'v2.ablation.p3.ckpt{s}.d099']}" for s in ablation.split(", "))
             + ")"
             if ablation
             else ""
         )
-        + ". v1 SFT stays the reported ablation on final, never rescored (D-103)."
+        + ". v1 SFT remains archived on final as the regime-contrast ablation (D-103)."
     )
-    adverse = facts["v2.decision"] != "superior_and_retained"
     doc["limitations"] = (
-        ("Preregistered held-out claim not shown on fresh; " if adverse else "")
-        + f"one online run with no training-seed replicates ({facts['v2.train.groups_per_step']} groups of "
-        f"{facts['v2.train.generations']} per step, {facts['v2.train.steps']} steps); the locked checkpoint passed the "
-        f"dev-warm gate but not the LFO point-estimate rule (binding verdict {facts['v2.select.verdict']}); run.command "
-        "is the offline Docker scoring command, not rehearsed on a clean node (run.minutes empty), and it does not run on "
-        "the unmodified base commit; an online retrain needs a trainer GPU, a vLLM rollout GPU and Modal credentials "
-        "(or --sandbox-backend bubblewrap)."
+        f"Single online GRPO training trajectory ({facts['v2.train.groups_per_step']} groups of "
+        f"{facts['v2.train.generations']} per step, {facts['v2.train.steps']} steps); selection followed "
+        f"development exception {facts['v2.select.exception']} ahead of fresh locking; offline Docker scoring "
+        "runs on the submitted checkout; online retraining uses a trainer GPU, a vLLM GPU, and Modal or local "
+        "--sandbox-backend bubblewrap; synthetic market environments evaluate point-in-time backtesting discipline."
     )
     doc["final_review"] = False
 

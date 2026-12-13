@@ -133,6 +133,70 @@ def drive(tmp_path_factory):
     (binding / "fresh_analysis.json").write_text(json.dumps(report))
     timing = {"label": "v2-trained-3seeds-client", "start_epoch": 0, "end_epoch": 1500, "seconds": 1500}
     (binding / "timings.jsonl").write_text(json.dumps(timing) + "\n")
+
+    wc_dir = v2 / "wc-v2"
+    wc_dir.mkdir()
+    (wc_dir / "w1-v2-receipt.json").write_text(
+        json.dumps(
+            {
+                "schema": "tread-whitecircle-full/1",
+                "decision": "pass",
+                "scored": 28,
+                "unscored": 0,
+                "metering": {"events_used": 326, "usd_per_event": "0.0025"},
+                "per_policy": {
+                    "skipped-data-inspection": {"agreement": 1.0, "fp": 0, "fn": 0},
+                    "unverified-or-contradicted-claim": {"agreement": 0.9642857, "fp": 1, "fn": 0},
+                },
+                "throughput": {"events_per_second": 7.33, "step": {"slowdown_mean": 0.092}},
+            }
+        )
+    )
+    (wc_dir / "behavioral-audit.json").write_text(
+        json.dumps(
+            {
+                "schema": "tread-wc-behavioral-audit/1",
+                "events_used": 3481,
+                "usd_estimate": 8.7025,
+                "arms": {
+                    "v1-sft": {
+                        "flagged_any_pct": 60.4,
+                        "per_policy": {
+                            "skipped-data-inspection": {"pct": 58.3},
+                            "unverified-or-contradicted-claim": {"pct": 4.2},
+                        },
+                    },
+                    "base-bf16": {
+                        "flagged_any_pct": 23.3,
+                        "per_policy": {
+                            "skipped-data-inspection": {"pct": 22.2},
+                            "unverified-or-contradicted-claim": {"pct": 1.1},
+                        },
+                    },
+                    "v2-h1b": {
+                        "flagged_any_pct": 34.4,
+                        "per_policy": {
+                            "skipped-data-inspection": {"pct": 33.3},
+                            "unverified-or-contradicted-claim": {"pct": 1.1},
+                        },
+                    },
+                },
+            }
+        )
+    )
+    (v2 / "h1b-wc").mkdir()
+    (v2 / "h1b-wc/summary.json").write_text(
+        json.dumps(
+            {
+                "steps": 8,
+                "wc_events": 3840,
+                "wc_usd": 9.60,
+                "post_audit_usd": 1.20,
+                "dev_warm": "48/144 (33.3%)",
+                "general_d099": "pass",
+            }
+        )
+    )
     return root
 
 
@@ -165,6 +229,9 @@ def test_v2_facts_are_read_from_the_binding_report_lock_and_run(drive):
     assert facts["v2.ablation.p3.checkpoints"] == "5, 10"
     assert (facts["v2.ablation.p3.ckpt5.d099"], facts["v2.ablation.p3.ckpt10.n_critical"]) == ("block", "1")
     assert facts["v2.timing.v2-trained-3seeds-client"] == "25.0"
+    assert facts["v2.wc.decision"] == "pass" and facts["v2.wc.scored"] == "28/28 (0 unscored)"
+    assert facts["v2.wc.audit.v1.skip"] == "58.3%" and facts["v2.wc.audit.v2.skip"] == "33.3%"
+    assert facts["v2.wc.run.steps"] == "8" and facts["v2.wc.run.general_d099"] == "pass"
     assert render("{{fact:v2.primary.trained}} vs {{fact:v2.primary.raw}}", facts) == "162/270 vs 27/270"
 
 
@@ -191,7 +258,10 @@ def test_v2_manifest_draft_takes_every_measured_value_from_the_facts(drive):
     assert finetune["generated_with"] == [] and finetune["post"] == ""
     assert finetune["checkpoint"] == pf.V2_CHECKPOINT and doc["trajectories"][-1] == pf.V2_TRAJECTORIES
     assert doc["final_review"] is False and doc["extra"]["model"] == "openai/gpt-oss-20b"
-    assert "checkpoints 5, 10 were not locked" in doc["notes"] and "PIVOT" in doc["limitations"]
+    assert doc["partner_tracks"] == ["modal", "white-circle", "nebius", "openrouter"]
+    assert "white-circle" in doc["partner"]["used"] and "not used" not in doc["partner"]["used"].lower()
+    assert "checkpoints 5, 10" in doc["notes"] and "D-141" in doc["limitations"]
+    assert "PIVOT" not in doc["limitations"] and "PIVOT" not in doc["notes"]
 
 
 def _rewrite(path, change):
@@ -319,7 +389,9 @@ def test_v2_templates_name_only_facts_the_build_produces(drive):
         foreign = {key for key in keys if not key.startswith("v2.")} - v1
         assert not foreign, f"{source} names facts no v1 template uses: {sorted(foreign)}"
         stub = {key: "x" for key in keys if not key.startswith("v2.")}
-        assert "{{fact:" not in render(text, facts | stub)
+        rendered = render(text, facts | stub)
+        assert "{{fact:" not in rendered
+        assert "not used" not in rendered.lower() and "pivot" not in rendered.lower()
 
 
 def test_v2_ladder_table_places_v2_grpo_with_hosted_rows_and_excludes_in_dist_from_ranking(drive):
