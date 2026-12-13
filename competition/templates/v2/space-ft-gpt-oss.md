@@ -38,9 +38,9 @@ We trained `openai/gpt-oss-20b` with 12 steps of pure online GRPO in the Halo to
 
 Each task is a synthetic market-data world. The model writes `solution.py`; a confined oracle replays it in fresh sandboxes and grades probes for point-in-time access, accounting and holdout discipline. Every task comes as a *trap*, where a careless backtest leaks or mis-accounts, and a *clean twin*, where the same "fix" is wrong. The oracle returns 1 for pass and 0 for fail; nothing else is rewarded, in training or in evaluation. The three held-out families are purged cross-validation, corporate actions and timestamp alignment; v2 trained on none of them.
 
-![Architecture and running example](figures/F0-architecture-mechanism.png)
+![System architecture: online RL with a counterfactual market oracle](figures/F0-architecture-mechanism.png)
 
-*End-to-end architecture of Tread-Quant v2 Online Environmental GRPO traced through unseen `corporate-actions` trap `tq-73315d78dc782805` (pair `tqp-c89b134bea553e64`).*
+*End-to-end architecture of Tread-Quant: sparse-MoE `gpt-oss-20b` policy (LoRA r=32, live sinks, R3 routing replay), isolated Modal gVisor sandbox loop, dual-run counterfactual look-ahead oracle with optional White Circle `view: full` guardrails, and async online GRPO weight sync.*
 
 **Interactive live examples.** Explore three complete 4-arm episodes in [`writeup.html`](writeup.html) with CSV snapshots, oracle probes, and live White Circle `view: full` verdicts:
 - **Corporate-actions trap (`tq-629037a8a881b330`, seed 2):** unadjusted `data/prices.csv` + `data/actions.csv` splits/dividends — Tread-Quant inspects workspace, solves 8/8 probes cleanly with `CLEAR` White Circle verdicts, whereas Raw Base skips inspection (`FLAGGED`) and BF16/Prompted fail.

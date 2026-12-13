@@ -27,9 +27,9 @@ Research use: studying what online GRPO with a binary oracle reward does to back
 
 ## Architecture and running example
 
-![End-to-end architecture and running example](figures/F0-architecture-mechanism.png)
+![System architecture: online RL with a counterfactual market oracle](figures/F0-architecture-mechanism.png)
 
-*End-to-end architecture of Tread-Quant v2 Online Environmental GRPO traced through unseen `corporate-actions` trap `tq-73315d78dc782805` (pair `tqp-c89b134bea553e64`).*
+*End-to-end architecture of Tread-Quant: sparse-MoE `gpt-oss-20b` policy (LoRA r=32, live sinks, R3 routing replay), isolated Modal gVisor sandbox loop, dual-run counterfactual look-ahead oracle with optional White Circle `view: full` guardrails, and async online GRPO weight sync.*
 
 **Interactive Space exhibits (`tq-629037a8a881b330`, `tq-8763949a72ac4b4d`, `tq-04ee4449892db5a0`).** Explore three full 4-arm episodes in [`writeup.html`](https://huggingface.co/spaces/0xharryriddle/tread-quant-ft-gpt-oss) with observed CSV previews, execution probe verdicts, and live White Circle `view: full` guardrails: `corporate-actions` trap `tq-629037a8a881b330` (seed 2 — v2 passes 8/8 probes cleanly with `CLEAR` White Circle verdicts while Raw Base is flagged for skipping inspection and BF16/Prompted fail), matched clean twin `tq-8763949a72ac4b4d` (seed 2, same pair `tqp-fa6f0f8e47b0ed4a` — v2 recognizes pre-adjusted prices for an identical Sharpe of `0.448` while all three base models fail), and unseen `purged-cross-validation` trap `tq-04ee4449892db5a0` (seed 0 — v2 passes 6/6 probes cleanly while all three base arms fail and both Raw/BF16 bases trigger `skipped-data-inspection`).
 
