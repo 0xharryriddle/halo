@@ -1339,6 +1339,7 @@ def _v2_submission(doc, facts):
         "online retraining uses a trainer GPU, a vLLM GPU, and Modal or local --sandbox-backend bubblewrap; "
         "synthetic market environments evaluate point-in-time backtesting discipline."
     )
+    doc["finetune"]["post"] = Q("")
     doc["final_review"] = False
 
 

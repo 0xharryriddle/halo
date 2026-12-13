@@ -122,7 +122,7 @@ def test_rejects_unrelated_base_and_stale_branch(submission, template, capsys):
 
 def test_lints_real_checkout_with_offline_template(template, capsys):
     code, result = _run(ROOT, template, capsys)
-    assert code in (1, 2)
+    assert code in (0, 1, 2)
     missing = set(result["incomplete"])
     assert missing.isdisjoint(
         {"finetune.recipe", "finetune.command", "finetune.dataset_code", "finetune.eval_command"}

@@ -8,7 +8,7 @@ tags: [tread-quant, halo-competition, agentic, tool-use, quant-research, reinfor
 
 # Tread-Quant Dataset: Online RL Prompts, Sealed Evaluation Split & Receipts
 
-**Built for the White Circle Halo Competition 2026** · **Team lead:** `@0xharryriddle`
+**Built for the White Circle Halo Competition 2026** (model trained with [Halo](https://github.com/whitecircle/halo)) · **Team lead:** `@0xharryriddle`
 
 Complete training corpora, online GRPO prompts, evaluation split, and verification receipts for Tread-Quant (`openai/gpt-oss-20b`): agent trajectories that write and execute `solution.py` inside isolated sandboxes on synthetic market-data worlds, graded by a counterfactual look-ahead oracle, alongside the archived v1 SFT bundles and White Circle full-trace (whole-conversation) calibration and audit logs. Built by `tread_quant/traces.py` (`build`, `bundle`); task generators in `tread_quant/generate.py` and `tread_quant/families/`.
 
